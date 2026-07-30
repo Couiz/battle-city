@@ -82,15 +82,18 @@ test('attach podłącza zdarzenia klawiatury i blokuje przewijanie strony', () =
 });
 
 test('powtórka przyciśnięcia kierunku (auto-repeat) nie zmienia aktywnego kierunku', () => {
-  const input = createInput(fakeTarget());
-  // Przeglądarka powtarza zdarzenie keydown, gdy klawisz jest trzymany.
-  input.press('ArrowLeft');
-  input.press('ArrowUp');
+  const target = fakeTarget();
+  const input = createInput(target);
+  input.attach();
+  // Przeglądarka wysyła keydown ze statusem repeat=true, gdy klawisz jest trzymany.
+  target.emit('keydown', { code: 'ArrowLeft', preventDefault() {} });
+  target.emit('keydown', { code: 'ArrowUp', preventDefault() {} });
   assert.equal(input.direction(), DIR.UP);
-  // Auto-repeat ArrowLeft podczas trzymania Up — powinien być ignorowany.
-  input.press('ArrowLeft');
+  // Auto-repeat ArrowLeft: event.repeat=true, więc press() nie jest wywoływany.
+  target.emit('keydown', { code: 'ArrowLeft', repeat: true, preventDefault() {} });
   assert.equal(input.direction(), DIR.UP);
   // Po puszczeniu Up wraca do Left.
-  input.release('ArrowUp');
+  target.emit('keyup', { code: 'ArrowUp', preventDefault() {} });
   assert.equal(input.direction(), DIR.LEFT);
+  input.detach();
 });

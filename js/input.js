@@ -27,9 +27,19 @@ export function createInput(target) {
 
   const input = {
     press(code) {
-      if (held.has(code)) return;
-      held.add(code);
-      if (code in DIRECTION_KEYS) stack.push(code);
+      // onKeyDown filtruje powtórzenia, więc press zawsze znaczy nowe wciśnięcie.
+      if (code in DIRECTION_KEYS) {
+        if (held.has(code)) {
+          const index = stack.indexOf(code);
+          if (index !== -1) stack.splice(index, 1);
+        } else {
+          held.add(code);
+        }
+        stack.push(code);
+      } else {
+        if (held.has(code)) return;
+        held.add(code);
+      }
       const action = ACTION_KEYS[code];
       if (action) pending.add(action);
     },
@@ -69,6 +79,8 @@ export function createInput(target) {
   function onKeyDown(event) {
     if (!HANDLED.has(event.code)) return;
     event.preventDefault();
+    // Auto-repeat zdarzenia keydown nie są nowym wciśnięciem — ignoruj je.
+    if (event.repeat) return;
     input.press(event.code);
   }
 
