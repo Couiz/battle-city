@@ -42,6 +42,13 @@ function applyBulletEvent(state, bullet, event) {
   }
 }
 
+// Jedna reguła numeru planszy dla całej gry: liczony od 1 i zapętlony po
+// STAGE_COUNT. Trzyma `createGameState`, `startStage` i `stageNumber` w zgodzie,
+// żeby żadna z nich nie pokazała numeru 36.
+function stageLabel(stageIndex) {
+  return (stageIndex % STAGE_COUNT) + 1;
+}
+
 export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
   const mapIndex = stageIndex % STAGE_MAPS.length;
   const player = createTank({
@@ -51,7 +58,7 @@ export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
   return {
     rng,
     stageIndex,
-    level: parseLevel(STAGE_MAPS[mapIndex], stageIndex + 1),
+    level: parseLevel(STAGE_MAPS[mapIndex], stageLabel(stageIndex)),
     spawner: createSpawner(STAGE_ENEMY_MIX[mapIndex], rng),
     score: 0,
     lives: PLAYER_LIVES,
@@ -75,7 +82,7 @@ export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
 }
 
 export function stageNumber(state) {
-  return (state.stageIndex % STAGE_COUNT) + 1;
+  return stageLabel(state.stageIndex);
 }
 
 export function isStageCleared(state) {
@@ -86,6 +93,8 @@ export function isGameOver(state) {
   return !state.eagleAlive || (state.lives <= 0 && state.player.dead);
 }
 
+// Podsumowanie zestrzeleń na ekranie między planszami: ile czołgów każdego typu
+// i za ile punktów. Liczone wyłącznie z `state.kills`.
 export function stageTally(state) {
   return ['basic', 'fast', 'power', 'armor'].map((kind) => ({
     kind,
@@ -94,6 +103,11 @@ export function stageTally(state) {
   }));
 }
 
+// UWAGA: to NIE jest przyrost wyniku na planszy. Sumuje tylko punkty za
+// zestrzelenia z `state.kills` i celowo pomija POWERUP_POINTS za podniesione
+// bonusy, które `applyPowerup` dolicza wprost do `state.score`. Ekran
+// podsumowania pokazuje właśnie tę sumę — tak jak w oryginale. Kto potrzebuje
+// faktycznej różnicy wyniku, musi zapamiętać `state.score` przy `startStage`.
 export function totalPoints(state) {
   return stageTally(state).reduce((sum, row) => sum + row.points, 0);
 }

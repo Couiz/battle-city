@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STAGE_COUNT, CELL, DIR, KILL_POINTS } from '../js/constants.js';
+import { STAGE_COUNT, CELL, DIR, KILL_POINTS, POWERUP_POINTS } from '../js/constants.js';
 import { STAGE_MAPS } from '../js/levels-data.js';
 import { createTank } from '../js/entities/tank.js';
+import { applyPowerup } from '../js/entities/powerup.js';
 import {
   createGameState, tick, isStageCleared, isGameOver, startStage,
   stageNumber, stageTally, totalPoints, hitTank,
@@ -82,6 +83,21 @@ test('numer planszy zapętla się po 35', () => {
   startStage(state, STAGE_COUNT);
   assert.equal(stageNumber(state), 1, 'po planszy 35 wracamy do 1');
   assert.equal(state.stageIndex, STAGE_COUNT);
+});
+
+test('nowa gra od planszy za ostatnią też dostaje numer z zakresu 1..35', () => {
+  const state = createGameState({ stageIndex: STAGE_COUNT });
+  assert.equal(stageNumber(state), 1);
+  assert.equal(state.level.stage, 1, 'numer planszy w danych zgadza się ze stageNumber');
+});
+
+test('totalPoints liczy tylko zestrzelenia i pomija punkty za bonusy', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.kills = { basic: 1, fast: 0, power: 0, armor: 0 };
+  state.score = KILL_POINTS.basic;
+  applyPowerup(state, 'helmet');
+  assert.equal(state.score, KILL_POINTS.basic + POWERUP_POINTS);
+  assert.equal(totalPoints(state), KILL_POINTS.basic, 'bonus nie wchodzi do podsumowania');
 });
 
 test('podsumowanie planszy zawiera liczbę i wartość zestrzeleń każdego typu', () => {
