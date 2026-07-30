@@ -5,7 +5,7 @@ import {
   ENEMY_SPAWNS, FLASHING_INDEXES, SPAWN_BLINK_MS,
 } from '../js/constants.js';
 import { parseLevel } from '../js/level.js';
-import { createTank } from '../js/entities/tank.js';
+import { createTank, moveTank, updateTimers } from '../js/entities/tank.js';
 import {
   buildQueue, createSpawner, trySpawn, remainingEnemies,
   updateEnemyAI, hasLineOfFire, chooseDirection,
@@ -26,6 +26,18 @@ function mapText(overrides = {}) {
 function seededRng(values) {
   let i = 0;
   return () => values[i++ % values.length];
+}
+
+// Deterministyczny generator o pełnym rozrzucie wartości — potrzebny tam, gdzie
+// AI ma realnie błądzić po planszy, a nie powtarzać kilku ustalonych liczb.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 const MIX = { basic: 10, fast: 4, power: 4, armor: 2 };
@@ -50,6 +62,49 @@ test('spawner wypuszcza maksymalnie czterech wrogów naraz', () => {
   }
   const alive = tanks.filter((t) => !t.dead).length;
   assert.equal(alive, MAX_ENEMIES_ON_FIELD);
+});
+
+// Test wyżej rusza czołgami ręcznie, więc pilnuje samego bramkowania w trySpawn.
+// Ten prowadzi je pełną ścieżką gry — AI wybiera kierunek, moveTank go realizuje —
+// i dlatego wychwyci regresję, w której wrogowie utknęliby na punkcie startowym
+// (np. po zmianie AI_EAGLE_BIAS, AI_TURN_*_MS albo chooseDirection).
+test('czterech wrogów prowadzonych przez AI mieści się na planszy naraz', () => {
+  const level = parseLevel(mapText(), 1);
+  const rng = mulberry32(20260730);
+  const spawner = createSpawner(MIX, rng);
+  const target = { x: 12 * CELL, y: 24 * CELL, w: TANK_PX, h: TANK_PX };
+  const tanks = [];
+  let maxAlive = 0;
+  let distance = 0;
+
+  // Kolejność kroków jak w tick() z game.js: spawn → AI → ruch → timery.
+  for (let i = 0; i < 1200; i += 1) {
+    const spawned = trySpawn(spawner, level, tanks, 16);
+    if (spawned) tanks.push(spawned);
+    for (const tank of tanks) updateEnemyAI(tank, level, target, rng, 16);
+    for (const tank of tanks) {
+      const { x, y } = tank.rect;
+      moveTank(tank, level, tanks, 16);
+      distance += Math.abs(tank.rect.x - x) + Math.abs(tank.rect.y - y);
+    }
+    for (const tank of tanks) updateTimers(tank, 16);
+    maxAlive = Math.max(maxAlive, tanks.filter((t) => !t.dead).length);
+  }
+
+  assert.ok(distance > 0, 'AI faktycznie prowadzi czołgi');
+  assert.equal(
+    maxAlive,
+    MAX_ENEMIES_ON_FIELD,
+    `wrogowie prowadzeni przez AI nigdy nie osiągnęli limitu ${MAX_ENEMIES_ON_FIELD}`
+    + ` naraz (maksimum ${maxAlive}) — punkty startowe nie zwalniają się na czas`,
+  );
+});
+
+test('mieszanka nie sumująca się do 20 jest błędem danych planszy', () => {
+  const expected = new RegExp(`sumuje się do 13, oczekiwano ${ENEMIES_PER_STAGE}`);
+  assert.throws(() => buildQueue({ basic: 10, fast: 3 }, seededRng([0.5])), expected);
+  // Ten sam błąd musi wyjść przy tworzeniu spawnera, a nie dopiero przy spawnie.
+  assert.throws(() => createSpawner({ basic: 10, fast: 3 }, seededRng([0.5])), expected);
 });
 
 test('po zniszczeniu wroga spawner wypuszcza następnego', () => {

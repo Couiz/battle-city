@@ -13,11 +13,18 @@ export function buildQueue(mix, rng = Math.random) {
   for (const [kind, count] of Object.entries(mix)) {
     for (let i = 0; i < count; i += 1) queue.push(kind);
   }
+  // Błąd w danych planszy musi się ujawnić tutaj. Ciche przycięcie kolejki
+  // dałoby planszę z inną liczbą wrogów niż zakładają zasady gry.
+  if (queue.length !== ENEMIES_PER_STAGE) {
+    throw new Error(
+      `mieszanka wrogów sumuje się do ${queue.length}, oczekiwano ${ENEMIES_PER_STAGE}`,
+    );
+  }
   for (let i = queue.length - 1; i > 0; i -= 1) {
     const j = Math.floor(rng() * (i + 1));
     [queue[i], queue[j]] = [queue[j], queue[i]];
   }
-  return queue.slice(0, ENEMIES_PER_STAGE);
+  return queue;
 }
 
 export function createSpawner(mix, rng = Math.random) {
@@ -26,7 +33,6 @@ export function createSpawner(mix, rng = Math.random) {
     queue: buildQueue(mix, rng),
     spawnedCount: 0,
     cooldownMs: 0,
-    spawnPointIndex: 0,
   };
 }
 

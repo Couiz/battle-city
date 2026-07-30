@@ -4,6 +4,8 @@ import {
 } from './constants.js';
 import { parseLevel, eagleCells } from './level.js';
 import { STAGE_MAPS, STAGE_ENEMY_MIX } from './levels-data.js';
+// remainingEnemies nie jest jeszcze wywoływane w tym pliku — czeka na warunek
+// zaliczenia planszy (`stageCleared`) w Zadaniu 12.
 import { createSpawner, trySpawn, updateEnemyAI, remainingEnemies } from './enemy-ai.js';
 // upgradeTank nie jest jeszcze wywoływane w tym pliku — czeka na obsługę
 // bonusu-gwiazdy (podniesienie stopnia gracza) w Zadaniu 11.
@@ -60,6 +62,7 @@ export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
     powerups: [],
     effects: [],
     eagleAlive: true,
+    pendingPowerup: false,   // zestrzelono błyskającego wroga — bonus czeka na wystawienie
     elapsedMs: 0,
     kills: { basic: 0, fast: 0, power: 0, armor: 0 },
     phase: 'playing',
