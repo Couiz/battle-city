@@ -48,6 +48,23 @@ export function createRenderer(ctx, sheet) {
       }
     },
 
+    drawBullets(bullets) {
+      for (const bullet of bullets) {
+        if (bullet.dead) continue;
+        sheet.draw(ctx, 'bullet', Math.round(bullet.rect.x), Math.round(bullet.rect.y), bullet.dir);
+      }
+    },
+
+    drawEffects(effects) {
+      for (const effect of effects) {
+        const total = effect.kind === 'bigboom' ? 400 : 150;
+        const frames = effect.kind === 'bigboom' ? 2 : 3;
+        const index = Math.min(frames - 1, Math.floor((1 - effect.msLeft / total) * frames));
+        const name = effect.kind === 'bigboom' ? `bigboom-${index}` : `boom-${index}`;
+        sheet.draw(ctx, name, Math.round(effect.x), Math.round(effect.y));
+      }
+    },
+
     drawForestOverlay(level) {
       for (let cy = 0; cy < GRID; cy += 1) {
         for (let cx = 0; cx < GRID; cx += 1) {

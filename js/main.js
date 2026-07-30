@@ -65,7 +65,9 @@ startLoop(
     renderer.clear();
     renderer.drawTerrain(state.level, waterFrame);
     renderer.drawTanks(state.tanks);
+    renderer.drawBullets(state.bullets);
     renderer.drawEagle(state.level, state.eagleAlive);
     renderer.drawForestOverlay(state.level);
+    renderer.drawEffects(state.effects);
   },
 );

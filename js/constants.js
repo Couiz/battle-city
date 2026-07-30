@@ -57,6 +57,8 @@ export const SPEED = {
   power: 0.036,
   armor: 0.036,
 };
+export const BULLET_SPEED = 0.18;        // px/ms — pocisk podstawowy
+export const BULLET_SPEED_FAST = 0.27;   // px/ms — po pierwszym ulepszeniu
 export const ICE_SLIDE_MS = 250;
 // Dociąganie osi prostopadłej do ruchu. Czołg ma 16 px, a korytarze są
 // wielokrotnością 8 px, więc snap do 8 px gwarantuje wjazd w każdy korytarz.
