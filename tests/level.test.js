@@ -1,0 +1,169 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { TILE, GRID, CELL } from '../js/constants.js';
+import {
+  parseLevel, tileAt, setTile, destroyCell,
+  blocksTank, blocksBullet, eagleCells, cellRect,
+} from '../js/level.js';
+
+// Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
+function mapText(overrides = {}) {
+  const rows = Array.from({ length: GRID }, () => Array(GRID).fill(' '));
+  rows[24][12] = 'E'; rows[24][13] = 'E';
+  rows[25][12] = 'E'; rows[25][13] = 'E';
+  for (const [key, char] of Object.entries(overrides)) {
+    const [cx, cy] = key.split(',').map(Number);
+    rows[cy][cx] = char;
+  }
+  return rows.map((r) => r.join('')).join('\n');
+}
+
+test('parser czyta wszystkie rodzaje kafli', () => {
+  const level = parseLevel(mapText({
+    '0,0': '#', '1,0': '@', '2,0': '~', '3,0': '%', '4,0': '-',
+  }), 1);
+  assert.equal(tileAt(level, 0, 0), TILE.BRICK);
+  assert.equal(tileAt(level, 1, 0), TILE.STEEL);
+  assert.equal(tileAt(level, 2, 0), TILE.WATER);
+  assert.equal(tileAt(level, 3, 0), TILE.FOREST);
+  assert.equal(tileAt(level, 4, 0), TILE.ICE);
+  assert.equal(tileAt(level, 5, 0), TILE.EMPTY);
+  assert.equal(level.stage, 1);
+});
+
+test('parser odrzuca złą liczbę wierszy', () => {
+  const short = mapText().split('\n').slice(0, 25).join('\n');
+  assert.throws(() => parseLevel(short, 7), /plansza 7.*25 wierszy/i);
+});
+
+test('parser odrzuca zły długość wiersza', () => {
+  const rows = mapText().split('\n');
+  rows[3] = rows[3].slice(0, 25);
+  assert.throws(() => parseLevel(rows.join('\n'), 4), /plansza 4.*wiersz 3/i);
+});
+
+test('parser odrzuca nieznany znak i wskazuje pozycję', () => {
+  assert.throws(() => parseLevel(mapText({ '5,6': 'X' }), 9), /plansza 9.*'X'.*\(5, 6\)/);
+});
+
+test('parser wymaga dokładnie jednego bloku bazy 2x2', () => {
+  const rows = mapText().split('\n').map((r) => r.split(''));
+  rows[24][12] = ' ';
+  assert.throws(() => parseLevel(rows.map((r) => r.join('')).join('\n'), 2), /plansza 2.*baza/i);
+});
+
+test('poza planszą kafel zachowuje się jak stal', () => {
+  const level = parseLevel(mapText(), 1);
+  assert.equal(tileAt(level, -1, 0), TILE.STEEL);
+  assert.equal(tileAt(level, GRID, 0), TILE.STEEL);
+  assert.equal(tileAt(level, 0, GRID), TILE.STEEL);
+});
+
+test('blocksTank i blocksBullet zgodne z tabelą terenu', () => {
+  assert.deepEqual(
+    [TILE.EMPTY, TILE.BRICK, TILE.STEEL, TILE.WATER, TILE.FOREST, TILE.ICE, TILE.EAGLE].map(blocksTank),
+    [false, true, true, true, false, false, true],
+  );
+  assert.deepEqual(
+    [TILE.EMPTY, TILE.BRICK, TILE.STEEL, TILE.WATER, TILE.FOREST, TILE.ICE, TILE.EAGLE].map(blocksBullet),
+    [false, true, true, false, false, false, true],
+  );
+});
+
+test('cegła znika po trafieniu, stal tylko przy maksymalnym ulepszeniu', () => {
+  const level = parseLevel(mapText({ '3,3': '#', '4,3': '@' }), 1);
+  assert.equal(destroyCell(level, 3, 3, false), true);
+  assert.equal(tileAt(level, 3, 3), TILE.EMPTY);
+  assert.equal(destroyCell(level, 4, 3, false), false);
+  assert.equal(tileAt(level, 4, 3), TILE.STEEL);
+  assert.equal(destroyCell(level, 4, 3, true), true);
+  assert.equal(tileAt(level, 4, 3), TILE.EMPTY);
+});
+
+test('woda, las i lód są niezniszczalne', () => {
+  const level = parseLevel(mapText({ '1,1': '~', '2,1': '%', '3,1': '-' }), 1);
+  for (const cx of [1, 2, 3]) {
+    assert.equal(destroyCell(level, cx, 1, true), false);
+  }
+});
+
+test('setTile i eagleCells operują na tych samych współrzędnych', () => {
+  const level = parseLevel(mapText(), 1);
+  assert.deepEqual(eagleCells(level), [
+    { cx: 12, cy: 24 }, { cx: 13, cy: 24 }, { cx: 12, cy: 25 }, { cx: 13, cy: 25 },
+  ]);
+  setTile(level, 0, 0, TILE.STEEL);
+  assert.equal(tileAt(level, 0, 0), TILE.STEEL);
+});
+
+test('cellRect przelicza komórkę na piksele', () => {
+  assert.deepEqual(cellRect(2, 3), { x: 2 * CELL, y: 3 * CELL, w: CELL, h: CELL });
+});
+
+// Import for stage map tests
+import { STAGE_MAPS, STAGE_ENEMY_MIX } from '../js/levels-data.js';
+import { ENEMIES_PER_STAGE, TANK_PX, PLAYER_SPAWN, ENEMY_SPAWNS } from '../js/constants.js';
+
+// Sprawdza, czy z któregokolwiek punktu startu wrogów da się dojechać do bazy.
+// Przejezdność liczona na siatce komórek, czołg zajmuje 2×2 komórki.
+function reachesEagle(level) {
+  const passable = (cx, cy) => {
+    for (let dx = 0; dx < 2; dx += 1) {
+      for (let dy = 0; dy < 2; dy += 1) {
+        const tile = tileAt(level, cx + dx, cy + dy);
+        // Cegła jest przejezdna, ponieważ czołg ją niszczy.
+        // Blokujące to tylko: stal, woda i baza.
+        if (tile === TILE.STEEL || tile === TILE.WATER || tile === TILE.EAGLE) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  const target = eagleCells(level)[0];
+  const seen = new Set();
+  const queue = ENEMY_SPAWNS
+    .map((p) => ({ cx: p.x / CELL, cy: p.y / CELL }))
+    .filter((c) => passable(c.cx, c.cy));
+  while (queue.length) {
+    const { cx, cy } = queue.pop();
+    const key = `${cx},${cy}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // Baza blokuje ruch, więc dojazd oznaczamy dotknięciem komórki nad nią.
+    if (cx <= target.cx + 1 && cx + 1 >= target.cx && cy + 2 >= target.cy && cy < target.cy) {
+      return true;
+    }
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx; const ny = cy + dy;
+      if (nx >= 0 && ny >= 0 && nx + 1 < GRID && ny + 1 < GRID && passable(nx, ny)) {
+        queue.push({ cx: nx, cy: ny });
+      }
+    }
+  }
+  return false;
+}
+
+test('każda zdefiniowana plansza przechodzi walidację i jest grywalna', () => {
+  assert.equal(STAGE_MAPS.length, STAGE_ENEMY_MIX.length);
+  STAGE_MAPS.forEach((text, index) => {
+    const level = parseLevel(text, index + 1);
+    const mix = STAGE_ENEMY_MIX[index];
+    const total = mix.basic + mix.fast + mix.power + mix.armor;
+    assert.equal(total, ENEMIES_PER_STAGE, `plansza ${index + 1}: mieszanka sumuje się do ${total}`);
+    assert.ok(reachesEagle(level), `plansza ${index + 1}: brak drogi od wrogów do bazy`);
+  });
+});
+
+test('pozycja startowa gracza jest wolna na każdej planszy', () => {
+  STAGE_MAPS.forEach((text, index) => {
+    const level = parseLevel(text, index + 1);
+    const cx = PLAYER_SPAWN.x / CELL; const cy = PLAYER_SPAWN.y / CELL;
+    for (let dx = 0; dx < TANK_PX / CELL; dx += 1) {
+      for (let dy = 0; dy < TANK_PX / CELL; dy += 1) {
+        assert.equal(tileAt(level, cx + dx, cy + dy), TILE.EMPTY,
+          `plansza ${index + 1}: pozycja startowa gracza zajęta`);
+      }
+    }
+  });
+});
