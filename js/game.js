@@ -1,8 +1,10 @@
 import {
   PLAYER_LIVES, PLAYER_SPAWN, SPAWN_SHIELD_MS, RESPAWN_DELAY_MS, DIR,
+  KILL_POINTS, CELL, TANK_PX,
 } from './constants.js';
-import { parseLevel } from './level.js';
-import { STAGE_MAPS } from './levels-data.js';
+import { parseLevel, eagleCells } from './level.js';
+import { STAGE_MAPS, STAGE_ENEMY_MIX } from './levels-data.js';
+import { createSpawner, trySpawn, updateEnemyAI, remainingEnemies } from './enemy-ai.js';
 // upgradeTank nie jest jeszcze wywoływane w tym pliku — czeka na obsługę
 // bonusu-gwiazdy (podniesienie stopnia gracza) w Zadaniu 11.
 import {
@@ -49,6 +51,7 @@ export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
     rng,
     stageIndex,
     level: parseLevel(STAGE_MAPS[mapIndex], stageIndex + 1),
+    spawner: createSpawner(STAGE_ENEMY_MIX[mapIndex], rng),
     score: 0,
     lives: PLAYER_LIVES,
     player,
@@ -79,7 +82,21 @@ export function hitTank(state, tank) {
     state.lives -= 1;
     state.respawnMs = RESPAWN_DELAY_MS;
   }
+  if (tank.side === 'enemy') {
+    state.kills[tank.kind] += 1;
+    state.score += KILL_POINTS[tank.kind];
+    if (tank.flashing) state.pendingPowerup = true;
+  }
   return true;
+}
+
+// Prostokąt bazy — cel zastępczy dla AI, gdy gracz akurat nie żyje.
+function eagleRect(state) {
+  const cells = eagleCells(state.level);
+  if (!cells.length) return state.player.rect;
+  const x = Math.min(...cells.map((c) => c.cx)) * CELL;
+  const y = Math.min(...cells.map((c) => c.cy)) * CELL;
+  return { x, y, w: TANK_PX, h: TANK_PX };
 }
 
 export function respawnPlayer(state) {
@@ -102,6 +119,17 @@ export function respawnPlayer(state) {
 export function tick(state, dtMs) {
   state.elapsedMs += dtMs;
   state.player.moveDir = state.controls.dir;
+
+  const spawned = trySpawn(state.spawner, state.level, state.tanks, dtMs);
+  if (spawned) state.tanks.push(spawned);
+
+  const targetRect = state.player.dead ? eagleRect(state) : state.player.rect;
+  for (const tank of state.tanks) {
+    if (tank.side !== 'enemy') continue;
+    const { shoot: wantsShoot } = updateEnemyAI(tank, state.level, targetRect, state.rng, dtMs);
+    if (wantsShoot) shoot(state, tank);
+  }
+
   for (const tank of state.tanks) moveTank(tank, state.level, state.tanks, dtMs);
   for (const tank of state.tanks) updateTimers(tank, dtMs);
 
@@ -120,4 +148,7 @@ export function tick(state, dtMs) {
 
   for (const effect of state.effects) effect.msLeft -= dtMs;
   state.effects = state.effects.filter((e) => e.msLeft > 0);
+
+  // Gracz zostaje na liście nawet martwy — czeka na respawn.
+  state.tanks = state.tanks.filter((t) => t.side === 'player' || !t.dead);
 }

@@ -112,6 +112,9 @@ test('respawn na zajętym punkcie startowym pozwala się rozjechać zamiast zama
   const blocker = createTank({
     side: 'enemy', kind: 'basic', x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y, dir: DIR.DOWN,
   });
+  // Blocker musi stać nieruchomo: od Zadania 10 wrogami steruje AI i goniłby
+  // gracza, a ten test sprawdza wyłącznie wyjście z nałożenia, nie zachowanie AI.
+  blocker.frozenMs = 10000;
   state.tanks.push(blocker);
   state.player.shieldMs = 0;
   hitTank(state, state.player);

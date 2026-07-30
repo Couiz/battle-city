@@ -40,11 +40,24 @@ export function createRenderer(ctx, sheet) {
     drawTanks(tanks) {
       for (const tank of tanks) {
         if (tank.dead) continue;
+        if (tank.spawnBlinkMs > 0) {
+          // W fazie pojawiania się rysujemy tylko migającą gwiazdkę zamiast czołgu.
+          const frame = Math.floor(tank.spawnBlinkMs / 100) % 2;
+          sheet.draw(ctx, frame === 0 ? 'boom-0' : 'boom-1',
+            Math.round(tank.rect.x), Math.round(tank.rect.y));
+          continue;
+        }
         const frame = tank.treadPhase === 0 ? 'a' : 'b';
         const name = tank.side === 'player'
           ? `player-${tank.tier ?? 0}-${frame}`
           : `enemy-${tank.kind}-${frame}`;
+        // Pancerny jaśnieje w miarę tracenia wytrzymałości: 4 trafienia → 1.0,
+        // 1 trafienie → 0.55.
+        ctx.globalAlpha = tank.kind === 'armor'
+          ? 0.4 + 0.15 * tank.armorHits
+          : 1;
         sheet.draw(ctx, name, Math.round(tank.rect.x), Math.round(tank.rect.y), tank.dir);
+        ctx.globalAlpha = 1;
       }
     },
 

@@ -71,3 +71,12 @@ export const SPAWN_SHIELD_MS = 3000;  // nietykalność po respawnie
 export const RESPAWN_DELAY_MS = 1000;
 export const ARMOR_HITS = 4;
 export const SHIELD_BLINK_MS = 80;
+
+// Numery kolejnych wrogów na planszy, którzy upuszczają bonus (licząc od 1).
+export const FLASHING_INDEXES = [4, 11, 18];
+export const SPAWN_BLINK_MS = 1000;
+export const SPAWN_INTERVAL_MS = 3000;
+export const AI_TURN_MIN_MS = 500;    // minimalny czas jazdy w jednym kierunku
+export const AI_TURN_MAX_MS = 2500;
+export const AI_SHOOT_CHANCE = 0.02;  // szansa losowego strzału na krok logiki
+export const AI_EAGLE_BIAS = 0.6;     // jak często AI wybiera kierunek ku bazie
