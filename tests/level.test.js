@@ -126,6 +126,26 @@ function blockedForTank(level, cx, cy) {
   return false;
 }
 
+// Zbiór pozycji czołgu 2×2 osiągalnych z podanej pozycji. Klucz to lewy górny
+// róg czołgu, więc pozycji jest (GRID-1)² — o jedną mniej w każdej osi niż komórek.
+function reachableWindows(level, startCx, startCy) {
+  const seen = new Set();
+  const queue = [{ cx: startCx, cy: startCy }];
+  while (queue.length) {
+    const { cx, cy } = queue.pop();
+    const key = `${cx},${cy}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx; const ny = cy + dy;
+      if (nx >= 0 && ny >= 0 && nx + 1 < GRID && ny + 1 < GRID && !blockedForTank(level, nx, ny)) {
+        queue.push({ cx: nx, cy: ny });
+      }
+    }
+  }
+  return seen;
+}
+
 function reachesEagle(level) {
   const passable = (cx, cy) => !blockedForTank(level, cx, cy);
   const target = eagleCells(level)[0];
@@ -257,14 +277,24 @@ test('zestaw zawiera dokładnie 35 plansz', () => {
 // Osłony bazy nie sprawdzamy listą stałych komórek — każda plansza rysuje ją
 // po swojemu, a `parseLevel` wylicza jej kształt do `level.wallCells`.
 // Pusty mur oznaczałby, że łopata na tej planszy nic nie robi.
-test('każda plansza ma niepusty mur bazy z cegły lub stali', () => {
+test('osłona bazy jest szczelna na każdej planszy', () => {
   STAGE_MAPS.forEach((text, index) => {
     const level = parseLevel(text, index + 1);
+    // Niepusty mur to warunek działania łopaty: łopata zamienia `wallCells`
+    // w stal, więc pusty zbiór oznaczałby bonus, który na tej planszy nic nie robi.
     assert.ok(level.wallCells.length > 0, `plansza ${index + 1}: baza bez osłony`);
-    for (const { cx, cy } of level.wallCells) {
-      const tile = tileAt(level, cx, cy);
-      assert.ok(tile === TILE.BRICK || tile === TILE.STEEL,
-        `plansza ${index + 1}: mur bazy na (${cx}, ${cy}) to kafel ${tile}`);
+    // Szczelność sprawdzamy niezależnie od kształtu osłony (mamy warianty
+    // 8-, 14- i 20-komórkowe): żadna komórka stykająca się bokiem z orłem nie
+    // może być pusta ani przestrzeliwalna na wylot, bo wtedy jeden strzał
+    // z zewnątrz kończy grę.
+    for (const { cx, cy } of eagleCells(level)) {
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cx + dx; const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= GRID || ny >= GRID) continue;
+        const tile = tileAt(level, nx, ny);
+        assert.ok(tile === TILE.BRICK || tile === TILE.STEEL || tile === TILE.EAGLE,
+          `plansza ${index + 1}: dziura w osłonie bazy na (${nx}, ${ny}), kafel ${tile}`);
+      }
     }
   });
 });
@@ -272,7 +302,6 @@ test('każda plansza ma niepusty mur bazy z cegły lub stali', () => {
 test('punkty startu wrogów są wolne na każdej planszy', () => {
   STAGE_MAPS.forEach((text, index) => {
     const level = parseLevel(text, index + 1);
-    let free = 0;
     for (const point of ENEMY_SPAWNS) {
       const cx = point.x / CELL; const cy = point.y / CELL;
       for (let dx = 0; dx < 2; dx += 1) {
@@ -281,11 +310,7 @@ test('punkty startu wrogów są wolne na każdej planszy', () => {
             `plansza ${index + 1}: punkt startu (${cx}, ${cy}) zajęty`);
         }
       }
-      free += 1;
     }
-    // Choćby jeden wolny punkt startu wystarczy, żeby spawner nie zablokował
-    // się na stałe — tu wymagamy wszystkich trzech, jak w oryginale.
-    assert.ok(free >= 1, `plansza ${index + 1}: brak wolnego punktu startu wrogów`);
   });
 });
 
@@ -301,25 +326,34 @@ test('każda plansza ma dojazd 2×2 do pola nad bazą', () => {
 test('gracz dojeżdża z pozycji startowej do każdego punktu startu wrogów', () => {
   STAGE_MAPS.forEach((text, index) => {
     const level = parseLevel(text, index + 1);
-    const seen = new Set();
-    const queue = [{ cx: PLAYER_SPAWN.x / CELL, cy: PLAYER_SPAWN.y / CELL }];
-    while (queue.length) {
-      const { cx, cy } = queue.pop();
-      const key = `${cx},${cy}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = cx + dx; const ny = cy + dy;
-        if (nx >= 0 && ny >= 0 && nx + 1 < GRID && ny + 1 < GRID
-          && !blockedForTank(level, nx, ny)) {
-          queue.push({ cx: nx, cy: ny });
-        }
-      }
-    }
+    const seen = reachableWindows(level, PLAYER_SPAWN.x / CELL, PLAYER_SPAWN.y / CELL);
     for (const point of ENEMY_SPAWNS) {
       assert.ok(seen.has(`${point.x / CELL},${point.y / CELL}`),
         `plansza ${index + 1}: gracz nie dojedzie do startu wroga (${point.x / CELL}, ${point.y / CELL})`);
     }
+  });
+});
+
+// Sam dojazd do bazy i do startów wrogów nie wystarcza: mapa może zamknąć całe
+// wnętrze stalą i zostawić przejezdne tylko obrzeże, a testy dojazdu i tak
+// przejdą krawędzią planszy. Taki był pierwszy szkic planszy 31. Miarą jest
+// udział wolnych pozycji czołgu 2×2, do których gracz faktycznie dojedzie.
+const MIN_REACHABLE_RATIO = 0.9;
+
+test('wnętrze planszy jest przejezdne — gracz dojeżdża do prawie każdej wolnej pozycji', () => {
+  STAGE_MAPS.forEach((text, index) => {
+    const level = parseLevel(text, index + 1);
+    let open = 0;
+    for (let cy = 0; cy + 1 < GRID; cy += 1) {
+      for (let cx = 0; cx + 1 < GRID; cx += 1) {
+        if (!blockedForTank(level, cx, cy)) open += 1;
+      }
+    }
+    const seen = reachableWindows(level, PLAYER_SPAWN.x / CELL, PLAYER_SPAWN.y / CELL);
+    const ratio = seen.size / open;
+    assert.ok(ratio >= MIN_REACHABLE_RATIO,
+      `plansza ${index + 1}: gracz dojeżdża tylko do ${seen.size} z ${open} wolnych pozycji `
+      + `(${(ratio * 100).toFixed(1)}%, wymagane ${MIN_REACHABLE_RATIO * 100}%)`);
   });
 });
 
