@@ -1,3 +1,5 @@
+import { ink } from './sprites/palette.js';
+
 // Wymiary logiczne. Siatka 26×26 komórek po 8 px — komórka to ćwiartka
 // dużego kafla 16×16, w takich jednostkach niszczona jest cegła.
 export const CELL = 8;
@@ -12,7 +14,7 @@ export const BULLET_PX = 4;
 // Tło bocznego panelu. Ta sama szarość co ramka wokół pola gry. Panel maluje się
 // dwa razy w klatce: raz w `clear`, raz na końcu w HUD — to drugie malowanie
 // przycina wybuchy 32×32, które przy prawej krawędzi pola wychodzą poza FIELD_PX.
-export const HUD_BG_COLOR = '#6b6b6b';
+export const HUD_BG_COLOR = ink('darkGray');
 
 // Pętla gry
 export const TICK_MS = 1000 / 60;

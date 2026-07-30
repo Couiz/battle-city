@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS,
+  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS, HUD_BG_COLOR,
 } from '../js/constants.js';
 import { parseLevel, tileAt } from '../js/level.js';
 import { createRenderer } from '../js/renderer.js';
@@ -464,6 +464,6 @@ test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
     y: 0,
     w: CANVAS_W - FIELD_PX,
     h: CANVAS_H,
-    fillStyle: '#6b6b6b',
+    fillStyle: HUD_BG_COLOR,
   });
 });

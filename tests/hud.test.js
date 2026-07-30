@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ENEMIES_PER_STAGE, HUD_W, CANVAS_H, CANVAS_W, FIELD_PX,
+  ENEMIES_PER_STAGE, HUD_W, CANVAS_H, CANVAS_W, FIELD_PX, HUD_BG_COLOR,
 } from '../js/constants.js';
 import { enemyIconLayout, createHud } from '../js/hud.js';
 import { BITMAPS } from '../js/sprites.js';
@@ -229,6 +229,6 @@ test('draw maluje tło panelu na całej jego szerokości', () => {
   const { ctx } = renderHud(playingState());
 
   assert.deepEqual(ctx.fillRectCalls, [{
-    x: FIELD_PX, y: 0, w: HUD_W, h: CANVAS_H, fillStyle: '#6b6b6b',
+    x: FIELD_PX, y: 0, w: HUD_W, h: CANVAS_H, fillStyle: HUD_BG_COLOR,
   }]);
 });

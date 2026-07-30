@@ -7,6 +7,7 @@ import {
 } from '../js/constants.js';
 import { createApp, createScreenRenderer } from '../js/screens.js';
 import { BITMAPS } from '../js/sprites.js';
+import { ink } from '../js/sprites/palette.js';
 
 // Atrapa wejścia: kolejkuje akcje do skonsumowania w kolejnym kroku.
 function fakeInput() {
@@ -330,7 +331,7 @@ test('kurtyna zasuwa się w pierwszej połowie, a numer planszy pokazuje po zamk
 
     assert.equal(ctx.fillRectCalls.length, 2, 'zawsze dwie zasłony');
     const [top, bottom] = ctx.fillRectCalls;
-    assert.equal(top.fillStyle, '#6b6b6b');
+    assert.equal(top.fillStyle, ink('darkGray'), 'kurtyna w szarości z palety, nie w literale');
     assert.deepEqual({ x: top.x, y: top.y, w: top.w }, { x: 0, y: 0, w: FIELD_PX });
     assert.equal(top.h, bottom.h, 'obie zasłony tej samej wysokości');
     assert.equal(bottom.y, FIELD_PX - bottom.h, 'dolna zasłona wjeżdża od dołu');
@@ -596,7 +597,11 @@ test('js/screens.js nie sięga do DOM ani do modułów przeglądarki', () => {
     assert.ok(!source.includes(forbidden), `screens.js odwołuje się do ${forbidden}`);
   }
   const imports = [...source.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(imports, ['./constants.js', './game.js'], 'lista importów musi zostać wąska');
+  assert.deepEqual(
+    imports,
+    ['./constants.js', './game.js', './sprites/palette.js'],
+    'lista importów musi zostać wąska',
+  );
 });
 
 test('logika ekranów nie sięga po Math.random poza wstrzykniętym rng', () => {

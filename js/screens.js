@@ -3,6 +3,7 @@ import {
   CANVAS_W, CANVAS_H, FIELD_PX, KILL_POINTS, PAUSE_BLINK_MS,
 } from './constants.js';
 import { createGameState, tick, startStage, stageNumber, stageTally, totalPoints } from './game.js';
+import { ink } from './sprites/palette.js';
 
 // Akcje jednorazowe, które przy zmianie ekranu tracą ważność. `consumeAction`
 // jest kolejką: klawisz wciśnięty i nieskonsumowany czeka w nieskończoność, więc
@@ -142,7 +143,7 @@ export function createScreenRenderer(ctx, sheet) {
       const half = FIELD_PX / 2;
       const progress = Math.min(1, view.screenMs / (curtainMs / 2));
       const cover = view.screenMs < curtainMs / 2 ? progress : 1;
-      ctx.fillStyle = '#6b6b6b';
+      ctx.fillStyle = ink('darkGray');
       ctx.fillRect(0, 0, FIELD_PX, half * cover);
       ctx.fillRect(0, FIELD_PX - half * cover, FIELD_PX, half * cover);
       if (cover >= 1) centeredText(`STAGE ${view.stageNumber}`, half - 4);
