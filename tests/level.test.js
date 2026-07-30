@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TILE, GRID, CELL } from '../js/constants.js';
+import { TILE, GRID, CELL, ENEMIES_PER_STAGE, TANK_PX, PLAYER_SPAWN, ENEMY_SPAWNS } from '../js/constants.js';
 import {
   parseLevel, tileAt, setTile, destroyCell,
   blocksTank, blocksBullet, eagleCells, cellRect,
 } from '../js/level.js';
+import { STAGE_MAPS, STAGE_ENEMY_MIX } from '../js/levels-data.js';
 
 // Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
 function mapText(overrides = {}) {
@@ -87,6 +88,13 @@ test('woda, las i lód są niezniszczalne', () => {
   }
 });
 
+test('poza planszą destroyCell zwraca false (brak rzeczywistego zniszczenia)', () => {
+  const level = parseLevel(mapText(), 1);
+  assert.equal(destroyCell(level, -1, 0, true), false);
+  assert.equal(destroyCell(level, GRID, 0, true), false);
+  assert.equal(destroyCell(level, 0, GRID, true), false);
+});
+
 test('setTile i eagleCells operują na tych samych współrzędnych', () => {
   const level = parseLevel(mapText(), 1);
   assert.deepEqual(eagleCells(level), [
@@ -99,10 +107,6 @@ test('setTile i eagleCells operują na tych samych współrzędnych', () => {
 test('cellRect przelicza komórkę na piksele', () => {
   assert.deepEqual(cellRect(2, 3), { x: 2 * CELL, y: 3 * CELL, w: CELL, h: CELL });
 });
-
-// Import for stage map tests
-import { STAGE_MAPS, STAGE_ENEMY_MIX } from '../js/levels-data.js';
-import { ENEMIES_PER_STAGE, TANK_PX, PLAYER_SPAWN, ENEMY_SPAWNS } from '../js/constants.js';
 
 // Sprawdza, czy z któregokolwiek punktu startu wrogów da się dojechać do bazy.
 // Przejezdność liczona na siatce komórek, czołg zajmuje 2×2 komórki.

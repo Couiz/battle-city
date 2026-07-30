@@ -49,12 +49,7 @@ export function parseLevel(text, stageNumber) {
 }
 
 function validateEagle(level, stageNumber) {
-  const found = [];
-  for (let cy = 0; cy < GRID; cy += 1) {
-    for (let cx = 0; cx < GRID; cx += 1) {
-      if (tileAt(level, cx, cy) === TILE.EAGLE) found.push({ cx, cy });
-    }
-  }
+  const found = eagleCells(level);
   if (found.length !== 4) {
     throw new Error(
       `plansza ${stageNumber}: baza musi zajmować dokładnie 4 komórki, znaleziono ${found.length}`,
@@ -82,6 +77,7 @@ export function setTile(level, cx, cy, tile) {
 
 // Zwraca true, jeśli komórka faktycznie zniknęła.
 export function destroyCell(level, cx, cy, canBreakSteel) {
+  if (cx < 0 || cy < 0 || cx >= GRID || cy >= GRID) return false;
   const tile = tileAt(level, cx, cy);
   if (tile === TILE.BRICK || (tile === TILE.STEEL && canBreakSteel)) {
     setTile(level, cx, cy, TILE.EMPTY);
