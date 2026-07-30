@@ -10,7 +10,7 @@ import { createGameState, tick, startStage, stageNumber, stageTally, totalPoints
 // z rozgrywki przesuwałyby wybór planszy po powrocie na ekran tytułowy.
 // `mute` celowo poza listą — wyciszenie jest globalne i nie należy do żadnego
 // ekranu, więc wciśnięte w trakcie przejścia musi dojść do warstwy audio.
-const SCREEN_ACTIONS = ['start', 'up', 'down'];
+export const SCREEN_ACTIONS = ['start', 'up', 'down'];
 
 export function createApp({ storage, rng = Math.random }) {
   const app = {
@@ -29,6 +29,10 @@ export function createApp({ storage, rng = Math.random }) {
         paused: stepPaused, cleared: stepCleared, gameover: stepGameOver,
       };
       handlers[app.screen](dtMs, input);
+      // Rekord musi nadążać za bieżącym wynikiem. `storage.set` zapisuje go
+      // dopiero na koniec gry, a ekran podsumowania gracz ogląda po każdej
+      // planszy — bez tego pokazywałby HI-SCORE, który dawno pobił.
+      if (app.state && app.state.score > app.hiScore) app.hiScore = app.state.score;
       // Wyłącznie na granicy ekranów: cokolwiek zostało w kolejce, wciśnięto
       // patrząc jeszcze na poprzedni ekran. Klawisz wciśnięty już po zmianie
       // trafia do kolejki później i zostanie odczytany normalnie.

@@ -122,6 +122,10 @@ startLoop(
       screens.drawCleared(view);
       return;
     }
+    // Poniżej rysujemy pole gry, więc stan musi istnieć. Dziś jedynym ekranem
+    // bez stanu jest `title`, obsłużony wyżej — ta osłona pilnuje, żeby kolejny
+    // taki ekran skończył się pustą klatką, a nie TypeError co klatkę.
+    if (!app.state) return;
 
     const state = app.state;
     const waterFrame = Math.floor(state.elapsedMs / 300) % 2;

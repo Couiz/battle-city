@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DIR } from '../js/constants.js';
-import { createInput } from '../js/input.js';
+import { createInput, ACTION_KEYS } from '../js/input.js';
+import { SCREEN_ACTIONS } from '../js/screens.js';
 
 // Atrapa źródła zdarzeń — pozwala testować wejście bez DOM.
 function fakeTarget() {
@@ -122,4 +123,23 @@ test('detach czyści stan trzymanych klawiszy, stosu i akcji', () => {
   input.attach();
   assert.equal(input.consumeAction('start'), false);
   assert.equal(input.direction(), null);
+});
+
+// Maszyna ekranów czyści zaległe akcje jednorazowe na granicy ekranu, ale robi
+// to po własnej liście. Gdyby ktoś dopisał tu nową akcję, wymknęłaby się
+// czyszczeniu i przeciekała między ekranami — bez ani jednego czerwonego testu.
+// Test jest po stronie wejścia, bo tests/screens.test.js pilnuje, żeby maszyna
+// ekranów nie wiedziała nic o module wejścia.
+test('maszyna ekranów zna cały słownik akcji poza globalnym mute', () => {
+  const vocabulary = new Set(Object.values(ACTION_KEYS));
+  assert.deepEqual(
+    [...vocabulary].sort(),
+    [...new Set([...SCREEN_ACTIONS, 'mute'])].sort(),
+    'nowa akcja musi trafić do SCREEN_ACTIONS albo zostać świadomie zwolniona jak mute',
+  );
+  assert.ok(!SCREEN_ACTIONS.includes('mute'),
+    'mute jest globalne — zmiana ekranu nie może go kasować');
+  for (const action of SCREEN_ACTIONS) {
+    assert.ok(vocabulary.has(action), `SCREEN_ACTIONS wymienia nieistniejącą akcję ${action}`);
+  }
 });

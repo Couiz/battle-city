@@ -766,3 +766,147 @@ test('pauza dopisuje dźwięk do istniejącej tablicy, a nie podmienia jej', () 
   assert.equal(instance.state.sounds, held, 'ta sama tablica, nie nowa');
   assert.deepEqual(held, ['pause']);
 });
+
+// --- rozdział ekranów w pętli rysowania -----------------------------------
+// `main.js` nie da się zaimportować w Node (sięga do `document` przy wczytaniu),
+// więc jego kontrakt wobec ekranów pinujemy na poziomie źródła — tym samym
+// wzorcem, co osłonę audio w tests/audio.test.js. Bez tego skasowanie gałęzi
+// `paused` gasi nakładkę PAUSE i nie rusza ani jednego testu.
+
+// Zbiór ekranów, w które maszyna naprawdę wchodzi — nie lista przepisana ręcznie.
+function screensVisitedInFullRun() {
+  const instance = app();
+  const input = fakeInput();
+  const visited = new Set([instance.screen]);
+  const frames = (count) => {
+    for (let i = 0; i < count; i += 1) {
+      instance.step(16, input);
+      visited.add(instance.screen);
+    }
+  };
+
+  input.queue('start');
+  frames(Math.ceil(CURTAIN_MS / 16) + 4);
+  input.queue('start');
+  frames(4);
+  input.queue('start');
+  frames(4);
+  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
+  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  frames(Math.ceil((CLEARED_HOLD_MS + CURTAIN_MS) / 16) + 8);
+  instance.state.eagleAlive = false;
+  frames(Math.ceil(GAMEOVER_MS / 16) + 8);
+  return visited;
+}
+
+function mainDrawCallback() {
+  const source = readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+  const match = source.match(/\n {2}\(\) => \{\n([\s\S]*?)\n {2}\},\n\);/);
+  assert.ok(match, 'nie znaleziono callbacku rysowania w main.js');
+  return match[1];
+}
+
+test('przebieg gry odwiedza dokładnie sześć ekranów maszyny', () => {
+  assert.deepEqual([...screensVisitedInFullRun()].sort(), [
+    'cleared', 'curtain', 'gameover', 'paused', 'playing', 'title',
+  ]);
+});
+
+test('pętla rysowania w main.js obsługuje każdy ekran, w który wchodzi maszyna', () => {
+  const body = mainDrawCallback();
+  // Ekran -> metoda renderera ekranów. `playing` nie ma własnej gałęzi: to
+  // ścieżka domyślna, która rysuje samo pole gry.
+  const OVERLAYS = {
+    title: 'drawTitle',
+    cleared: 'drawCleared',
+    curtain: 'drawCurtain',
+    paused: 'drawPause',
+    gameover: 'drawGameOver',
+  };
+
+  for (const screen of screensVisitedInFullRun()) {
+    if (screen === 'playing') {
+      assert.ok(body.includes('renderer.drawTerrain('),
+        'domyślna ścieżka musi rysować pole gry');
+      assert.ok(body.includes('hud.draw('), 'domyślna ścieżka musi rysować panel');
+      continue;
+    }
+    const method = OVERLAYS[screen];
+    assert.ok(method, `ekran ${screen} nie ma przypisanej metody rysowania`);
+    assert.ok(body.includes(`view.screen === '${screen}'`),
+      `pętla rysowania nie rozpoznaje ekranu ${screen}`);
+    assert.ok(body.includes(`screens.${method}(`),
+      `pętla rysowania nie woła screens.${method} dla ekranu ${screen}`);
+  }
+});
+
+test('pętla rysowania osłania się przed brakiem stanu gry', () => {
+  const body = mainDrawCallback();
+  assert.ok(/if \(!app\.state\) return;/.test(body),
+    'brak wyjścia z klatki, gdy nie ma stanu gry');
+  const guard = body.indexOf('if (!app.state) return;');
+  assert.ok(guard < body.indexOf('const state = app.state;'),
+    'osłona musi stać przed pierwszym użyciem stanu');
+  assert.ok(guard > body.indexOf("view.screen === 'cleared'"),
+    'ekrany bez pola gry obsługujemy wcześniej, osłona jest siatką bezpieczeństwa');
+});
+
+// --- rekord widoczny w trakcie gry ----------------------------------------
+
+test('podsumowanie planszy pokazuje rekord pobity w tej właśnie grze', () => {
+  const storage = memoryStorage();
+  storage.set(1000);
+  const instance = createApp({ storage, rng: () => 0.5 });
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.view().hiScore, 1000, 'na starcie rekord z magazynu');
+
+  instance.state.score = 5000;
+  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
+  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  instance.step(16, input);
+
+  assert.equal(instance.screen, 'cleared');
+  assert.equal(instance.view().hiScore, 5000,
+    'rekord na podsumowaniu nie może być niższy od wyniku, który gracz właśnie ma');
+
+  const { sheet, screens } = recorder();
+  screens.drawCleared(instance.view());
+  assert.deepEqual(sheet.textCalls.slice(0, 2).map((c) => c.string), ['HI-SCORE', '5000']);
+});
+
+test('rekord rośnie w trakcie planszy, nie dopiero po jej zaliczeniu', () => {
+  const storage = memoryStorage();
+  storage.set(300);
+  const instance = createApp({ storage, rng: () => 0.5 });
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+
+  instance.state.score = 900;
+  instance.step(16, input);
+  assert.equal(instance.view().hiScore, 900);
+  assert.equal(instance.screen, 'playing', 'bez zmiany ekranu');
+});
+
+test('wynik niższy od rekordu nie obniża pokazywanego rekordu', () => {
+  const storage = memoryStorage();
+  storage.set(9000);
+  const instance = createApp({ storage, rng: () => 0.5 });
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+
+  instance.state.score = 120;
+  advance(instance, input, 100);
+  assert.equal(instance.view().hiScore, 9000);
+
+  instance.state.eagleAlive = false;
+  advance(instance, input, GAMEOVER_MS + 64);
+  assert.equal(instance.view().hiScore, 9000);
+  assert.equal(storage.get(), 9000, 'magazyn nietknięty');
+});

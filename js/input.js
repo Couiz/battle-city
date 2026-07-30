@@ -7,7 +7,9 @@ const DIRECTION_KEYS = {
   ArrowLeft: DIR.LEFT, KeyA: DIR.LEFT,
 };
 
-const ACTION_KEYS = {
+// Eksportowane, żeby test mógł sprawdzić, czy maszyna ekranów zna cały słownik
+// akcji — nowa pozycja tutaj nie może po cichu ominąć czyszczenia na granicy ekranu.
+export const ACTION_KEYS = {
   Enter: 'start',
   KeyM: 'mute',
   ArrowUp: 'up',
