@@ -39,7 +39,7 @@ export function createRenderer(ctx, sheet) {
       sheet.draw(ctx, alive ? 'eagle' : 'eagle-dead', ox, oy);
     },
 
-    drawTanks(tanks) {
+    drawTanks(tanks, elapsedMs = 0) {
       for (const tank of tanks) {
         if (tank.dead) continue;
         if (tank.spawnBlinkMs > 0) {
@@ -50,16 +50,19 @@ export function createRenderer(ctx, sheet) {
           continue;
         }
         const frame = tank.treadPhase === 0 ? 'a' : 'b';
-        const name = tank.side === 'player'
-          ? `player-${tank.tier ?? 0}-${frame}`
-          : `enemy-${tank.kind}-${frame}`;
-        // Pancerny jaśnieje w miarę tracenia wytrzymałości: 4 trafienia → 1.0,
-        // 1 trafienie → 0.55.
-        ctx.globalAlpha = tank.kind === 'armor'
-          ? 0.4 + 0.15 * tank.armorHits
-          : 1;
+        let name;
+        if (tank.side === 'player') {
+          name = `player-${tank.tier ?? 0}-${frame}`;
+        } else if (tank.flashing && Math.floor(elapsedMs / 150) % 2 === 1) {
+          // Wróg z bonusem miga czerwienią, jak w oryginale.
+          name = `enemy-${tank.kind}-flash-${frame}`;
+        } else if (tank.kind === 'armor') {
+          // Pancerny pokazuje pozostałą wytrzymałość barwą, nie przezroczystością.
+          name = `enemy-armor-${tank.armorHits}-${frame}`;
+        } else {
+          name = `enemy-${tank.kind}-${frame}`;
+        }
         sheet.draw(ctx, name, Math.round(tank.rect.x), Math.round(tank.rect.y), tank.dir);
-        ctx.globalAlpha = 1;
       }
     },
 

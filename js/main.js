@@ -132,7 +132,7 @@ startLoop(
     renderer.clear();
     renderer.drawTerrain(state.level, waterFrame);
     renderer.drawPowerups(state.powerups, state.elapsedMs);
-    renderer.drawTanks(state.tanks);
+    renderer.drawTanks(state.tanks, state.elapsedMs);
     renderer.drawShields(state.tanks, state.elapsedMs);
     renderer.drawBullets(state.bullets);
     renderer.drawEagle(state.level, state.eagleAlive);

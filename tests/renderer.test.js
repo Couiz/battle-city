@@ -5,6 +5,7 @@ import {
 } from '../js/constants.js';
 import { parseLevel, tileAt } from '../js/level.js';
 import { createRenderer } from '../js/renderer.js';
+import { DIRECTIONAL } from '../js/sprites.js';
 
 // Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
 function mapText(overrides = {}) {
@@ -466,4 +467,78 @@ test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
     h: CANVAS_H,
     fillStyle: HUD_BG_COLOR,
   });
+});
+
+// --- czołgi: nazwy sprite'ów kierunkowych ---
+
+// Minimalny czołg dla drawTanks (renderer czyta tylko te pola).
+function tankStub(over = {}) {
+  return {
+    side: 'enemy', kind: 'basic', tier: 0, armorHits: 1, flashing: false,
+    treadPhase: 0, dir: 0, spawnBlinkMs: 0, dead: false, rect: { x: 32, y: 48 }, ...over,
+  };
+}
+
+function drawnNames(tanks, elapsedMs = 0) {
+  const sheet = new RecordingSheet();
+  createRenderer(new RecordingContext(), sheet).drawTanks(tanks, elapsedMs);
+  return sheet.drawCalls;
+}
+
+test('drawTanks wybiera sprite gracza po tierze i klatce gąsienic', () => {
+  assert.equal(drawnNames([tankStub({ side: 'player', tier: 2 })])[0].name, 'player-2-a');
+  assert.equal(
+    drawnNames([tankStub({ side: 'player', tier: 3, treadPhase: 1 })])[0].name,
+    'player-3-b',
+  );
+});
+
+test('drawTanks przekazuje kierunek czołgu jako quarterTurns i zaokrągla pozycję', () => {
+  const call = drawnNames([tankStub({ dir: 3, rect: { x: 12.7, y: 40.2 } })])[0];
+  assert.deepEqual(call, {
+    name: 'enemy-basic-a', dx: 13, dy: 40, quarterTurns: 3,
+  });
+});
+
+test('drawTanks pokazuje wytrzymałość pancernego osobnym sprite\'em, bez przezroczystości', () => {
+  const ctx = new RecordingContext();
+  const sheet = new RecordingSheet();
+  createRenderer(ctx, sheet).drawTanks([4, 3, 2, 1].map((armorHits) => tankStub({ kind: 'armor', armorHits })));
+  assert.deepEqual(sheet.drawCalls.map((c) => c.name), [
+    'enemy-armor-4-a', 'enemy-armor-3-a', 'enemy-armor-2-a', 'enemy-armor-1-a',
+  ]);
+  assert.equal(ctx.globalAlpha, undefined, 'renderer nie rusza globalAlpha');
+});
+
+test('drawTanks miga czerwonym wariantem wroga z bonusem', () => {
+  const flashing = [tankStub({ kind: 'power', flashing: true })];
+  assert.equal(drawnNames(flashing, 0)[0].name, 'enemy-power-a', 'faza widoczna: zwykła barwa');
+  assert.equal(drawnNames(flashing, 150)[0].name, 'enemy-power-flash-a', 'faza migania: czerwień');
+  // Pancerny z bonusem miga zamiast pokazywać stan trafień.
+  const armor = [tankStub({ kind: 'armor', armorHits: 4, flashing: true })];
+  assert.equal(drawnNames(armor, 150)[0].name, 'enemy-armor-flash-a');
+});
+
+test('drawTanks pomija martwe i rysuje gwiazdkę zamiast pojawiającego się czołgu', () => {
+  const calls = drawnNames([
+    tankStub({ dead: true }),
+    tankStub({ spawnBlinkMs: 120 }),
+  ]);
+  assert.deepEqual(calls.map((c) => c.name), ['boom-1']);
+});
+
+test('każda nazwa, jaką drawTanks potrafi wygenerować, istnieje w arkuszu', () => {
+  const tanks = [];
+  for (const treadPhase of [0, 1]) {
+    for (const tier of [0, 1, 2, 3]) tanks.push(tankStub({ side: 'player', tier, treadPhase }));
+    for (const kind of ['basic', 'fast', 'power', 'armor']) {
+      tanks.push(tankStub({ kind, treadPhase, flashing: true }));
+      for (const armorHits of [4, 3, 2, 1]) tanks.push(tankStub({ kind, armorHits, treadPhase }));
+    }
+  }
+  for (const elapsedMs of [0, 150]) {
+    for (const { name } of drawnNames(tanks, elapsedMs)) {
+      assert.ok(DIRECTIONAL[name], `drawTanks rysuje nieznany sprite: ${name}`);
+    }
+  }
 });

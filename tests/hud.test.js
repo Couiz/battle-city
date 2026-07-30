@@ -4,7 +4,7 @@ import {
   ENEMIES_PER_STAGE, HUD_W, CANVAS_H, CANVAS_W, FIELD_PX, HUD_BG_COLOR,
 } from '../js/constants.js';
 import { enemyIconLayout, createHud } from '../js/hud.js';
-import { BITMAPS } from '../js/sprites.js';
+import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
 import { createGameState } from '../js/game.js';
 
 test('brak wrogów to brak ikon', () => {
@@ -76,13 +76,19 @@ function playingState({ left = ENEMIES_PER_STAGE, lives = 3, stageIndex = 0 } = 
   return state;
 }
 
+// Sprite’y kierunkowe (czołgi) mieszkają w DIRECTIONAL — HUD rysuje je bez obrotu,
+// więc bierzemy klatkę „góra".
+function spriteBitmap(name) {
+  return BITMAPS[name] ?? DIRECTIONAL[name]?.[0];
+}
+
 // Szerokość sprite’a i napisu liczone z prawdziwych bitmap arkusza.
 function spriteWidth(name) {
-  return BITMAPS[name][0].length;
+  return spriteBitmap(name)[0].length;
 }
 
 function spriteHeight(name) {
-  return BITMAPS[name].length;
+  return spriteBitmap(name).length;
 }
 
 // Metryka czcionki brana z prawdziwego glifu, nie przepisana z pamięci.
@@ -168,7 +174,7 @@ test('draw używa wyłącznie znanych sprite’ów i glifów z czcionki arkusza'
   for (const state of states) {
     const { sheet } = renderHud(state);
     for (const { name } of sheet.drawCalls) {
-      assert.ok(BITMAPS[name], `nieznany sprite: ${name}`);
+      assert.ok(spriteBitmap(name), `nieznany sprite: ${name}`);
     }
     for (const { string } of sheet.textCalls) {
       assert.match(string, /^[A-Z0-9 -]+$/, `napis spoza alfabetu czcionki: ${string}`);

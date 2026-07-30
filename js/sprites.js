@@ -1,6 +1,6 @@
 import { PALETTE } from './sprites/palette.js';
 import { FONT_BITMAPS } from './sprites/font.js';
-import { TANK_BITMAPS } from './sprites/tanks.js';
+import { TANK_DIRECTIONAL } from './sprites/tanks.js';
 import { TERRAIN_BITMAPS } from './sprites/terrain.js';
 import { EFFECT_BITMAPS } from './sprites/effects.js';
 import { POWERUP_BITMAPS } from './sprites/powerups.js';
@@ -42,13 +42,13 @@ export function drawBitmap(ctx, bitmap, ox, oy) {
 export const BITMAPS = {
   ...TERRAIN_BITMAPS,
   ...EFFECT_BITMAPS,
-  ...TANK_BITMAPS,
   ...POWERUP_BITMAPS,
   ...FONT_BITMAPS,
 };
 
-// Mapowanie kierunkowe (do uzupełnienia w kolejnych zadaniach wiernego odwzorowania).
-export const DIRECTIONAL = {};
+// Sprite'y, dla których cztery kierunki to osobne rysunki z arkusza, a nie obroty
+// jednej klatki: nazwa → [góra, prawo, dół, lewo] (indeks = DIR / quarterTurns).
+export const DIRECTIONAL = { ...TANK_DIRECTIONAL };
 
 // Renderuje wszystkie bitmapy (w czterech obrotach) na jeden offscreen canvas,
 // żeby w pętli gry rysować gotowe piksele zamiast pojedynczych fillRect.
@@ -62,6 +62,16 @@ export function buildSpriteSheet(createCanvas) {
       const rotated = rotateBitmap(bitmap, turns);
       const { w, h } = bitmapSize(rotated);
       layout.push({ key: `${name}#${turns}`, bitmap: rotated, x, w, h });
+      frames.set(`${name}#${turns}`, { x, y: 0, w, h });
+      x += w;
+      height = Math.max(height, h);
+    }
+  }
+  for (const [name, variants] of Object.entries(DIRECTIONAL)) {
+    for (let turns = 0; turns < 4; turns += 1) {
+      const bitmap = variants[turns];
+      const { w, h } = bitmapSize(bitmap);
+      layout.push({ key: `${name}#${turns}`, bitmap, x, w, h });
       frames.set(`${name}#${turns}`, { x, y: 0, w, h });
       x += w;
       height = Math.max(height, h);

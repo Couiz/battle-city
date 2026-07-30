@@ -1,18 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PALETTE, BITMAPS, rotateBitmap, bitmapSize, buildSpriteSheet, drawBitmap } from '../js/sprites.js';
+import {
+  PALETTE, BITMAPS, DIRECTIONAL, rotateBitmap, bitmapSize, buildSpriteSheet, drawBitmap,
+} from '../js/sprites.js';
 import { INK, ink } from '../js/sprites/palette.js';
 
 const REQUIRED = [
   'tile-brick', 'tile-steel', 'tile-water-0', 'tile-water-1', 'tile-forest', 'tile-ice',
   'eagle', 'eagle-dead', 'bullet', 'shield-0', 'shield-1', 'hud-enemy',
-  ...[0, 1, 2, 3].flatMap((t) => [`player-${t}-a`, `player-${t}-b`]),
-  ...['basic', 'fast', 'power', 'armor'].flatMap((k) => [`enemy-${k}-a`, `enemy-${k}-b`]),
   ...['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank'].map((p) => `powerup-${p}`),
   'boom-0', 'boom-1', 'boom-2', 'bigboom-0', 'bigboom-1',
   ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-${c}`),
   'glyph--',
 ];
+
+// Czołgi mają w oryginale osobny rysunek na każdy kierunek, więc żyją w DIRECTIONAL.
+const REQUIRED_TANKS = ['a', 'b'].flatMap((f) => [
+  ...[0, 1, 2, 3].map((t) => `player-${t}-${f}`),
+  ...['basic', 'fast', 'power'].map((k) => `enemy-${k}-${f}`),
+  ...[4, 3, 2, 1].map((h) => `enemy-armor-${h}-${f}`),
+  ...['basic', 'fast', 'power', 'armor'].map((k) => `enemy-${k}-flash-${f}`),
+]);
 
 const EXPECTED_SIZE = {
   tile: { w: 8, h: 8 }, tank: { w: 16, h: 16 }, bullet: { w: 4, h: 4 },
@@ -22,11 +30,16 @@ const EXPECTED_SIZE = {
 test('wszystkie wymagane sprite\'y są zdefiniowane', () => {
   const missing = REQUIRED.filter((name) => !BITMAPS[name]);
   assert.deepEqual(missing, [], `brakujące sprite'y: ${missing.join(', ')}`);
+  const missingTanks = REQUIRED_TANKS.filter((name) => !DIRECTIONAL[name]);
+  assert.deepEqual(missingTanks, [], `brakujące czołgi: ${missingTanks.join(', ')}`);
 });
 
 test('każda bitmapa jest prostokątna i używa wyłącznie indeksów palety', () => {
   const allowed = new Set(['.', ...PALETTE.map((_, i) => i.toString(36))]);
-  for (const [name, bitmap] of Object.entries(BITMAPS)) {
+  const all = Object.entries(BITMAPS)
+    .concat(Object.entries(DIRECTIONAL).flatMap(([name, variants]) => variants
+      .map((bitmap, dir) => [`${name}#${dir}`, bitmap])));
+  for (const [name, bitmap] of all) {
     const width = bitmap[0].length;
     bitmap.forEach((row, y) => {
       assert.equal(row.length, width, `${name}: wiersz ${y} ma inną długość`);
@@ -40,8 +53,10 @@ test('każda bitmapa jest prostokątna i używa wyłącznie indeksów palety', (
 test('rozmiary sprite\'ów zgodne z rolą', () => {
   const check = (name, size) => assert.deepEqual(bitmapSize(BITMAPS[name]), size, name);
   for (const name of REQUIRED.filter((n) => n.startsWith('tile-'))) check(name, EXPECTED_SIZE.tile);
-  for (const name of REQUIRED.filter((n) => n.startsWith('player-') || n.startsWith('enemy-'))) {
-    check(name, EXPECTED_SIZE.tank);
+  for (const name of REQUIRED_TANKS) {
+    for (let dir = 0; dir < 4; dir += 1) {
+      assert.deepEqual(bitmapSize(DIRECTIONAL[name][dir]), EXPECTED_SIZE.tank, `${name}#${dir}`);
+    }
   }
   check('bullet', EXPECTED_SIZE.bullet);
   check('bigboom-0', EXPECTED_SIZE.big);
@@ -68,7 +83,7 @@ test('rotateBitmap obraca zgodnie z ruchem wskazówek zegara i wraca po czterech
 });
 
 test('obrót zachowuje wymiary sprite\'ów kwadratowych', () => {
-  for (const name of ['player-0-a', 'bullet', 'shield-0']) {
+  for (const name of ['eagle', 'bullet', 'shield-0']) {
     assert.deepEqual(bitmapSize(rotateBitmap(BITMAPS[name], 1)), bitmapSize(BITMAPS[name]), name);
   }
 });
@@ -106,9 +121,9 @@ test('buildSpriteSheet rezerwuje frame dla każdego sprite\'a w czterech obrotac
     return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
   }
   const sheet = buildSpriteSheet(createStubCanvas);
-  const expectedFrameCount = Object.keys(BITMAPS).length * 4;
+  const expectedFrameCount = Object.keys(BITMAPS).length * 4 + Object.keys(DIRECTIONAL).length * 4;
   assert.equal(sheet.frames.size, expectedFrameCount, `frames count should be ${expectedFrameCount}`);
-  for (const name of REQUIRED) {
+  for (const name of [...REQUIRED, ...REQUIRED_TANKS]) {
     for (let turn = 0; turn < 4; turn += 1) {
       const key = `${name}#${turn}`;
       const frame = sheet.frames.get(key);
@@ -232,6 +247,19 @@ test('sheet.text rysuje tekst i przesunięcia kursor o 5+spacing na znak', () =>
   assert.equal(calls[0].dx, 0, 'X at dx=0');
   // Y at dx=0+(5+2)=7
   assert.equal(calls[1].dx, 7, 'Y at dx=7 (0+5+2)');
+});
+
+test('sprite kierunkowy dostaje jawne klatki zamiast obrotów', () => {
+  const stub = (w, h) => ({ width: w, height: h, getContext: () => ({ fillStyle: 0, fillRect: () => {}, drawImage: () => {} }) });
+  const name = Object.keys(DIRECTIONAL)[0];
+  assert.ok(name, 'rejestr DIRECTIONAL nie może być pusty');
+  const variants = DIRECTIONAL[name];
+  assert.equal(variants.length, 4, `${name}: cztery kierunki`);
+  const sheet = buildSpriteSheet(stub);
+  for (let turn = 0; turn < 4; turn += 1) {
+    const frame = sheet.frames.get(`${name}#${turn}`);
+    assert.deepEqual({ w: frame.w, h: frame.h }, bitmapSize(variants[turn]), `${name}#${turn}`);
+  }
 });
 
 test('drawBitmap rysuje fillRect dla każdego nieprzezroczystego piksela', () => {
