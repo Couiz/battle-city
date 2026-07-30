@@ -1,12 +1,11 @@
 import {
   PLAYER_LIVES, PLAYER_SPAWN, SPAWN_SHIELD_MS, DIR, CELL, TANK_PX,
+  STAGE_COUNT, KILL_POINTS,
 } from './constants.js';
 import { parseLevel, eagleCells } from './level.js';
 import { destroyTank } from './kill.js';
 import { rectsOverlap } from './collision.js';
 import { STAGE_MAPS, STAGE_ENEMY_MIX } from './levels-data.js';
-// remainingEnemies nie jest jeszcze wywoływane w tym pliku — czeka na warunek
-// zaliczenia planszy (`stageCleared`) w Zadaniu 12.
 import { createSpawner, trySpawn, updateEnemyAI, remainingEnemies } from './enemy-ai.js';
 import {
   createTank, moveTank, giveShield, isShielded, updateTimers,
@@ -69,9 +68,34 @@ export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
     elapsedMs: 0,
     kills: { basic: 0, fast: 0, power: 0, armor: 0 },
     phase: 'playing',
+    phaseMs: 0,
     controls: { dir: null, shoot: false },
     respawnMs: 0,
   };
+}
+
+export function stageNumber(state) {
+  return (state.stageIndex % STAGE_COUNT) + 1;
+}
+
+export function isStageCleared(state) {
+  return remainingEnemies(state.spawner, state.tanks) === 0;
+}
+
+export function isGameOver(state) {
+  return !state.eagleAlive || (state.lives <= 0 && state.player.dead);
+}
+
+export function stageTally(state) {
+  return ['basic', 'fast', 'power', 'armor'].map((kind) => ({
+    kind,
+    count: state.kills[kind],
+    points: state.kills[kind] * KILL_POINTS[kind],
+  }));
+}
+
+export function totalPoints(state) {
+  return stageTally(state).reduce((sum, row) => sum + row.points, 0);
 }
 
 // Zwraca true, jeśli czołg zginął od tego trafienia.
@@ -110,9 +134,34 @@ export function respawnPlayer(state) {
   state.respawnMs = 0;
 }
 
+// Przygotowuje kolejną planszę, zachowując wynik i życia. Stopień ulepszenia
+// resetuje się — tak jak w oryginale.
+export function startStage(state, stageIndex) {
+  const mapIndex = stageIndex % STAGE_MAPS.length;
+  state.stageIndex = stageIndex;
+  state.level = parseLevel(STAGE_MAPS[mapIndex], (stageIndex % STAGE_COUNT) + 1);
+  state.spawner = createSpawner(STAGE_ENEMY_MIX[mapIndex], state.rng);
+  state.bullets = [];
+  state.powerups = [];
+  state.effects = [];
+  state.kills = { basic: 0, fast: 0, power: 0, armor: 0 };
+  state.tanks = [state.player];
+  state.eagleAlive = true;
+  state.freezeMs = 0;
+  state.shovelMs = 0;
+  state.shovelRestore = null;
+  state.pendingPowerup = false;
+  state.respawnMs = 0;
+  state.phase = 'playing';
+  state.phaseMs = 0;
+  respawnPlayer(state);
+}
+
 // Jeden krok logiki o stałej długości. Kolejne zadania dopisują tu aktualizacje
 // czołgów, pocisków i bonusów.
 export function tick(state, dtMs) {
+  state.phaseMs += dtMs;
+  if (state.phase !== 'playing') return;
   state.elapsedMs += dtMs;
   state.player.moveDir = state.controls.dir;
 
@@ -169,4 +218,14 @@ export function tick(state, dtMs) {
 
   // Gracz zostaje na liście nawet martwy — czeka na respawn.
   state.tanks = state.tanks.filter((t) => t.side === 'player' || !t.dead);
+
+  // Kolejność ma znaczenie: przegrana ma pierwszeństwo nad zaliczeniem planszy,
+  // żeby jednoczesne zniszczenie bazy i ostatniego wroga kończyło grę.
+  if (isGameOver(state)) {
+    state.phase = 'gameover';
+    state.phaseMs = 0;
+  } else if (isStageCleared(state)) {
+    state.phase = 'cleared';
+    state.phaseMs = 0;
+  }
 }
