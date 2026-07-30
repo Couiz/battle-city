@@ -334,13 +334,22 @@ test('gracz dojeżdża z pozycji startowej do każdego punktu startu wrogów', (
   });
 });
 
-// Sam dojazd do bazy i do startów wrogów nie wystarcza: mapa może zamknąć całe
-// wnętrze stalą i zostawić przejezdne tylko obrzeże, a testy dojazdu i tak
-// przejdą krawędzią planszy. Taki był pierwszy szkic planszy 31. Miarą jest
-// udział wolnych pozycji czołgu 2×2, do których gracz faktycznie dojedzie.
-const MIN_REACHABLE_RATIO = 0.9;
+// Zgrubny bezpiecznik: czy plansza nie ma dużego obszaru odciętego od reszty.
+// Miarą jest udział wolnych pozycji czołgu 2×2, do których gracz faktycznie
+// dojedzie. Łapie kieszeń zamkniętą murem — nic więcej.
+//
+// Czego ten test NIE sprawdza: wnętrza zabetonowanego stalą, czyli układu, w którym
+// przejezdne zostaje samo obrzeże planszy (taki był pierwszy szkic planszy 31).
+// Zapieczętowanie wnętrza stalą **usuwa** te pozycje z mianownika, zamiast czynić je
+// nieosiągalnymi, więc udział nawet rośnie: odrzucona wersja planszy 31 dawała 93,8%,
+// a poprawiona daje 90,4%. Ta klasa wad nie ma dziś żadnego testu — kto będzie dopisywał
+// plansze, niech nie zakłada, że zestaw go przed nią obroni.
+//
+// Próg dobrany tak, żeby nie był pułapką na dane, które przechodzą: najniższa plansza
+// zestawu (31) ma 90,4%, a mutacja z komnatą zamurowaną stalą schodzi do 77,5%.
+const MIN_REACHABLE_RATIO = 0.85;
 
-test('wnętrze planszy jest przejezdne — gracz dojeżdża do prawie każdej wolnej pozycji', () => {
+test('żadna plansza nie ma dużego obszaru odciętego od reszty', () => {
   STAGE_MAPS.forEach((text, index) => {
     const level = parseLevel(text, index + 1);
     let open = 0;
@@ -353,7 +362,9 @@ test('wnętrze planszy jest przejezdne — gracz dojeżdża do prawie każdej wo
     const ratio = seen.size / open;
     assert.ok(ratio >= MIN_REACHABLE_RATIO,
       `plansza ${index + 1}: gracz dojeżdża tylko do ${seen.size} z ${open} wolnych pozycji `
-      + `(${(ratio * 100).toFixed(1)}%, wymagane ${MIN_REACHABLE_RATIO * 100}%)`);
+      + `(${(ratio * 100).toFixed(1)}%, wymagane ${MIN_REACHABLE_RATIO * 100}%) — `
+      + 'część planszy jest odcięta',
+    );
   });
 });
 
