@@ -7,7 +7,7 @@ import { INK, ink } from '../js/sprites/palette.js';
 
 const REQUIRED = [
   'tile-brick', 'tile-steel', 'tile-water-0', 'tile-water-1', 'tile-forest', 'tile-ice',
-  'eagle', 'eagle-dead', 'bullet', 'shield-0', 'shield-1', 'hud-enemy',
+  'eagle', 'eagle-dead', 'shield-0', 'shield-1', 'hud-enemy',
   ...['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank'].map((p) => `powerup-${p}`),
   'boom-0', 'boom-1', 'boom-2', 'bigboom-0', 'bigboom-1',
   ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-${c}`),
@@ -22,6 +22,9 @@ const REQUIRED_TANKS = ['a', 'b'].flatMap((f) => [
   ...['basic', 'fast', 'power', 'armor'].map((k) => `enemy-${k}-flash-${f}`),
 ]);
 
+// Pocisk też ma osobny rysunek na kierunek (czubek z przodu), więc żyje w DIRECTIONAL.
+const REQUIRED_DIRECTIONAL = [...REQUIRED_TANKS, 'bullet'];
+
 const EXPECTED_SIZE = {
   tile: { w: 8, h: 8 }, tank: { w: 16, h: 16 }, bullet: { w: 4, h: 4 },
   glyph: { w: 5, h: 7 }, big: { w: 32, h: 32 },
@@ -30,8 +33,8 @@ const EXPECTED_SIZE = {
 test('wszystkie wymagane sprite\'y są zdefiniowane', () => {
   const missing = REQUIRED.filter((name) => !BITMAPS[name]);
   assert.deepEqual(missing, [], `brakujące sprite'y: ${missing.join(', ')}`);
-  const missingTanks = REQUIRED_TANKS.filter((name) => !DIRECTIONAL[name]);
-  assert.deepEqual(missingTanks, [], `brakujące czołgi: ${missingTanks.join(', ')}`);
+  const missingDirectional = REQUIRED_DIRECTIONAL.filter((name) => !DIRECTIONAL[name]);
+  assert.deepEqual(missingDirectional, [], `brakujące kierunkowe: ${missingDirectional.join(', ')}`);
 });
 
 test('każda bitmapa jest prostokątna i używa wyłącznie indeksów palety', () => {
@@ -58,7 +61,9 @@ test('rozmiary sprite\'ów zgodne z rolą', () => {
       assert.deepEqual(bitmapSize(DIRECTIONAL[name][dir]), EXPECTED_SIZE.tank, `${name}#${dir}`);
     }
   }
-  check('bullet', EXPECTED_SIZE.bullet);
+  for (let dir = 0; dir < 4; dir += 1) {
+    assert.deepEqual(bitmapSize(DIRECTIONAL.bullet[dir]), EXPECTED_SIZE.bullet, `bullet#${dir}`);
+  }
   check('bigboom-0', EXPECTED_SIZE.big);
   for (const name of REQUIRED.filter((n) => n.startsWith('glyph-'))) check(name, EXPECTED_SIZE.glyph);
 });
@@ -79,11 +84,11 @@ test('rotateBitmap obraca zgodnie z ruchem wskazówek zegara i wraca po czterech
   assert.deepEqual(rotateBitmap(bitmap, 1), ['31', '42']);
   assert.deepEqual(rotateBitmap(bitmap, 2), ['43', '21']);
   assert.deepEqual(rotateBitmap(bitmap, 4), bitmap);
-  assert.deepEqual(rotateBitmap(BITMAPS.bullet, 4), BITMAPS.bullet);
+  assert.deepEqual(rotateBitmap(BITMAPS['tile-steel'], 4), BITMAPS['tile-steel']);
 });
 
 test('obrót zachowuje wymiary sprite\'ów kwadratowych', () => {
-  for (const name of ['eagle', 'bullet', 'shield-0']) {
+  for (const name of ['eagle', 'tile-steel', 'shield-0']) {
     assert.deepEqual(bitmapSize(rotateBitmap(BITMAPS[name], 1)), bitmapSize(BITMAPS[name]), name);
   }
 });
@@ -123,7 +128,7 @@ test('buildSpriteSheet rezerwuje frame dla każdego sprite\'a w czterech obrotac
   const sheet = buildSpriteSheet(createStubCanvas);
   const expectedFrameCount = Object.keys(BITMAPS).length * 4 + Object.keys(DIRECTIONAL).length * 4;
   assert.equal(sheet.frames.size, expectedFrameCount, `frames count should be ${expectedFrameCount}`);
-  for (const name of [...REQUIRED, ...REQUIRED_TANKS]) {
+  for (const name of [...REQUIRED, ...REQUIRED_DIRECTIONAL]) {
     for (let turn = 0; turn < 4; turn += 1) {
       const key = `${name}#${turn}`;
       const frame = sheet.frames.get(key);

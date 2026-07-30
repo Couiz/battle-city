@@ -2,7 +2,7 @@ import { PALETTE } from './sprites/palette.js';
 import { FONT_BITMAPS } from './sprites/font.js';
 import { TANK_DIRECTIONAL } from './sprites/tanks.js';
 import { TERRAIN_BITMAPS } from './sprites/terrain.js';
-import { EFFECT_BITMAPS } from './sprites/effects.js';
+import { EFFECT_BITMAPS, BULLET_DIRECTIONAL } from './sprites/effects.js';
 import { POWERUP_BITMAPS } from './sprites/powerups.js';
 
 export { PALETTE };
@@ -48,7 +48,7 @@ export const BITMAPS = {
 
 // Sprite'y, dla których cztery kierunki to osobne rysunki z arkusza, a nie obroty
 // jednej klatki: nazwa → [góra, prawo, dół, lewo] (indeks = DIR / quarterTurns).
-export const DIRECTIONAL = { ...TANK_DIRECTIONAL };
+export const DIRECTIONAL = { ...TANK_DIRECTIONAL, ...BULLET_DIRECTIONAL };
 
 // Renderuje wszystkie bitmapy (w czterech obrotach) na jeden offscreen canvas,
 // żeby w pętli gry rysować gotowe piksele zamiast pojedynczych fillRect.
