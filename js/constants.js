@@ -48,3 +48,17 @@ export const ENEMY_SPAWNS = [
 
 export const KILL_POINTS = { basic: 100, fast: 200, power: 300, armor: 400 };
 export const POWERUP_POINTS = 500;
+
+// Prędkości w pikselach na milisekundę. Gracz ~2,9 px/klatkę przy 60 Hz.
+export const SPEED = {
+  player: 0.048,
+  basic: 0.036,
+  fast: 0.072,
+  power: 0.036,
+  armor: 0.036,
+};
+export const ICE_SLIDE_MS = 250;
+// Dociąganie osi prostopadłej do ruchu. Czołg ma 16 px, a korytarze są
+// wielokrotnością 8 px, więc snap do 8 px gwarantuje wjazd w każdy korytarz.
+export const SNAP_STEP = CELL;
+export const TREAD_MS = 60;          // czas jednej fazy animacji gąsienic

@@ -37,6 +37,17 @@ export function createRenderer(ctx, sheet) {
       sheet.draw(ctx, alive ? 'eagle' : 'eagle-dead', ox, oy);
     },
 
+    drawTanks(tanks) {
+      for (const tank of tanks) {
+        if (tank.dead) continue;
+        const frame = tank.treadPhase === 0 ? 'a' : 'b';
+        const name = tank.side === 'player'
+          ? `player-${tank.tier ?? 0}-${frame}`
+          : `enemy-${tank.kind}-${frame}`;
+        sheet.draw(ctx, name, Math.round(tank.rect.x), Math.round(tank.rect.y), tank.dir);
+      }
+    },
+
     drawForestOverlay(level) {
       for (let cy = 0; cy < GRID; cy += 1) {
         for (let cx = 0; cx < GRID; cx += 1) {

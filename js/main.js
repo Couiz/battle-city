@@ -2,6 +2,7 @@ import { CANVAS_W, CANVAS_H, TICK_MS, MAX_CATCHUP_TICKS } from './constants.js';
 import { buildSpriteSheet } from './sprites.js';
 import { createRenderer } from './renderer.js';
 import { createGameState, tick } from './game.js';
+import { createInput } from './input.js';
 
 // Skaluje canvas całkowitą wielokrotnością, żeby piksele pozostały ostre.
 export function scaleCanvas(canvas, viewport = window) {
@@ -50,12 +51,20 @@ const sheet = buildSpriteSheet((w, h) => {
 const renderer = createRenderer(ctx, sheet);
 const state = createGameState({ stageIndex: 0 });
 
+const input = createInput(window);
+input.attach();
+
 startLoop(
-  (dt) => tick(state, dt),
+  (dt) => {
+    state.controls.dir = input.direction();
+    state.controls.shoot = input.isShooting();
+    tick(state, dt);
+  },
   () => {
     const waterFrame = Math.floor(state.elapsedMs / 300) % 2;
     renderer.clear();
     renderer.drawTerrain(state.level, waterFrame);
+    renderer.drawTanks(state.tanks);
     renderer.drawEagle(state.level, state.eagleAlive);
     renderer.drawForestOverlay(state.level);
   },
