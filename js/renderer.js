@@ -71,8 +71,9 @@ export function createRenderer(ctx, sheet) {
     drawPowerups(powerups, elapsedMs) {
       for (const powerup of powerups) {
         if (powerup.taken) continue;
-        // Bonus miga, żeby był widoczny na tle cegieł.
-        if (Math.floor(elapsedMs / 200) % 2 === 0) continue;
+        // Bonus miga, żeby był widoczny na tle cegieł. Migotanie zaczyna się od
+        // fazy widocznej, więc świeżo upuszczony bonus nie znika na starcie.
+        if (Math.floor(elapsedMs / 200) % 2 !== 0) continue;
         sheet.draw(ctx, `powerup-${powerup.kind}`,
           Math.round(powerup.rect.x), Math.round(powerup.rect.y));
       }

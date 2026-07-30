@@ -379,27 +379,27 @@ test('drawPowerups rysuje sprite powerup-<rodzaj> w pozycji bonusu', () => {
     { kind: 'shovel', rect: { x: 88, y: 8, w: 16, h: 16 }, taken: false },
   ];
 
-  // 200 ms to widoczna faza migotania.
-  renderer.drawPowerups(powerups, 200);
+  // 0 ms to widoczna faza migotania — bonus widać od razu po upuszczeniu.
+  renderer.drawPowerups(powerups, 0);
 
   assert.equal(sheet.drawCalls.length, 2);
   assert.deepEqual(sheet.drawCalls[0], { name: 'powerup-star', dx: 24, dy: 40, quarterTurns: 0 });
   assert.deepEqual(sheet.drawCalls[1], { name: 'powerup-shovel', dx: 88, dy: 8, quarterTurns: 0 });
 });
 
-test('drawPowerups miga: co drugie okno 200 ms bonus jest niewidoczny', () => {
+test('drawPowerups miga od fazy widocznej: co drugie okno 200 ms bonus znika', () => {
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
   const powerup = { kind: 'clock', rect: { x: 16, y: 16, w: 16, h: 16 }, taken: false };
 
   const samples = [
-    { elapsedMs: 0, visible: false },
-    { elapsedMs: 199, visible: false },
-    { elapsedMs: 200, visible: true },
-    { elapsedMs: 399, visible: true },
-    { elapsedMs: 400, visible: false },
-    { elapsedMs: 600, visible: true },
+    { elapsedMs: 0, visible: true },     // start od fazy widocznej
+    { elapsedMs: 199, visible: true },
+    { elapsedMs: 200, visible: false },
+    { elapsedMs: 399, visible: false },
+    { elapsedMs: 400, visible: true },   // zawinięcie do fazy widocznej
+    { elapsedMs: 600, visible: false },
   ];
 
   for (const { elapsedMs, visible } of samples) {
@@ -422,7 +422,7 @@ test('drawPowerups nie rysuje bonusu już podniesionego', () => {
     { kind: 'tank', rect: { x: 32, y: 64, w: 16, h: 16 }, taken: false },
   ];
 
-  renderer.drawPowerups(powerups, 200);
+  renderer.drawPowerups(powerups, 0);
 
   assert.deepEqual(sheet.drawCalls, [{ name: 'powerup-tank', dx: 32, dy: 64, quarterTurns: 0 }]);
 });
@@ -433,7 +433,7 @@ test('drawPowerups zaokrągla ułamkowe współrzędne bonusu', () => {
   const renderer = createRenderer(ctx, sheet);
   const powerup = { kind: 'grenade', rect: { x: 10.4, y: 20.6, w: 16, h: 16 }, taken: false };
 
-  renderer.drawPowerups([powerup], 200);
+  renderer.drawPowerups([powerup], 0);
 
   assert.deepEqual(sheet.drawCalls, [{ name: 'powerup-grenade', dx: 10, dy: 21, quarterTurns: 0 }]);
 });

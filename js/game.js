@@ -1,8 +1,8 @@
 import {
-  PLAYER_LIVES, PLAYER_SPAWN, SPAWN_SHIELD_MS, RESPAWN_DELAY_MS, DIR,
-  KILL_POINTS, CELL, TANK_PX,
+  PLAYER_LIVES, PLAYER_SPAWN, SPAWN_SHIELD_MS, DIR, CELL, TANK_PX,
 } from './constants.js';
 import { parseLevel, eagleCells } from './level.js';
+import { destroyTank } from './kill.js';
 import { rectsOverlap } from './collision.js';
 import { STAGE_MAPS, STAGE_ENEMY_MIX } from './levels-data.js';
 // remainingEnemies nie jest jeszcze wywoływane w tym pliku — czeka na warunek
@@ -82,17 +82,7 @@ export function hitTank(state, tank) {
   tank.armorHits -= 1;
   if (tank.armorHits > 0) return false;
 
-  tank.dead = true;
-  state.effects.push({ kind: 'boom', x: tank.rect.x, y: tank.rect.y, msLeft: 150 });
-  if (tank.side === 'player') {
-    state.lives -= 1;
-    state.respawnMs = RESPAWN_DELAY_MS;
-  }
-  if (tank.side === 'enemy') {
-    state.kills[tank.kind] += 1;
-    state.score += KILL_POINTS[tank.kind];
-    if (tank.flashing) state.pendingPowerup = true;
-  }
+  destroyTank(state, tank);
   return true;
 }
 

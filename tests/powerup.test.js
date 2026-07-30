@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {
   TILE, CELL, GRID, DIR, MAX_TIER, PLAYER_LIVES, POWERUP_POINTS,
   SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, EAGLE_WALL_CELLS, TANK_PX,
+  ARMOR_HITS, KILL_POINTS, SPAWN_BLINK_MS,
 } from '../js/constants.js';
 import { parseLevel, tileAt } from '../js/level.js';
 import { createTank } from '../js/entities/tank.js';
 import {
   POWERUP_KINDS, createPowerup, randomPowerupSpot, applyPowerup, updateShovel,
 } from '../js/entities/powerup.js';
-import { createGameState } from '../js/game.js';
+import { createGameState, hitTank } from '../js/game.js';
 
 test('istnieje sześć rodzajów bonusów', () => {
   assert.deepEqual(POWERUP_KINDS, ['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank']);
@@ -37,6 +38,64 @@ test('granat niszczy wszystkich wrogów na ekranie i dolicza za nich punkty', ()
   assert.equal(state.kills.basic, 1);
   assert.equal(state.kills.fast, 1);
   assert.equal(state.player.dead, false, 'granat nie szkodzi graczowi');
+});
+
+test('granat po migającym wrogu zgłasza bonus do wystawienia', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const enemy = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  enemy.flashing = true;
+  state.tanks.push(enemy);
+  applyPowerup(state, 'grenade');
+  assert.equal(enemy.dead, true);
+  assert.equal(state.pendingPowerup, true, 'bonus po błyskającym wrogu nie może przepaść');
+});
+
+test('granat zabija pancernego wroga za jednym razem, mimo pełnego pancerza', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const armor = createTank({ side: 'enemy', kind: 'armor', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  state.tanks.push(armor);
+  assert.equal(armor.armorHits, ARMOR_HITS, 'test ma sens tylko przy pełnym pancerzu');
+  applyPowerup(state, 'grenade');
+  assert.equal(armor.dead, true);
+  assert.equal(state.kills.armor, 1);
+  assert.equal(state.score, POWERUP_POINTS + KILL_POINTS.armor);
+});
+
+test('granat pomija wroga jeszcze migającego przy pojawianiu się', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const blinking = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  blinking.spawnBlinkMs = SPAWN_BLINK_MS;
+  blinking.flashing = true;
+  state.tanks.push(blinking);
+  applyPowerup(state, 'grenade');
+  assert.equal(blinking.dead, false, 'w fazie pojawiania się czołg jest nietykalny');
+  assert.equal(state.kills.basic, 0);
+  assert.equal(state.score, POWERUP_POINTS, 'bez punktów za wroga, który nie zginął');
+  assert.equal(state.pendingPowerup, false, 'jego bonus wciąż czeka na zestrzelenie');
+});
+
+// Granat i pocisk muszą liczyć tak samo — inaczej punktacja rozjedzie się po cichu.
+test('granat nalicza punkty i zestrzelenia identycznie jak trafienia przez hitTank', () => {
+  const kinds = ['basic', 'fast', 'power', 'armor'];
+
+  const byGrenade = createGameState({ stageIndex: 0 });
+  kinds.forEach((kind, i) => {
+    byGrenade.tanks.push(createTank({
+      side: 'enemy', kind, x: (2 + i * 3) * CELL, y: 2 * CELL, dir: DIR.DOWN,
+    }));
+  });
+  applyPowerup(byGrenade, 'grenade');
+
+  const byBullet = createGameState({ stageIndex: 0 });
+  for (const kind of kinds) {
+    const enemy = createTank({ side: 'enemy', kind, x: 2 * CELL, y: 2 * CELL, dir: DIR.DOWN });
+    byBullet.tanks.push(enemy);
+    while (!enemy.dead) hitTank(byBullet, enemy);
+  }
+
+  assert.deepEqual(byGrenade.kills, byBullet.kills);
+  // Po odjęciu premii za sam bonus obie ścieżki dają ten sam wynik.
+  assert.equal(byGrenade.score - POWERUP_POINTS, byBullet.score);
 });
 
 test('hełm daje tarczę na pełny czas', () => {

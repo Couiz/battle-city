@@ -1,8 +1,9 @@
 import {
-  TANK_PX, CELL, GRID, TILE, MAX_TIER, SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS,
-  EAGLE_WALL_CELLS, POWERUP_POINTS, KILL_POINTS,
+  TANK_PX, CELL, GRID, TILE, SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS,
+  EAGLE_WALL_CELLS, POWERUP_POINTS,
 } from '../constants.js';
 import { tileAt, setTile } from '../level.js';
+import { destroyTank } from '../kill.js';
 import { upgradeTank, giveShield } from './tank.js';
 
 export const POWERUP_KINDS = ['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank'];
@@ -27,7 +28,7 @@ export function randomPowerupSpot(level, rng = Math.random) {
 }
 
 export function dropPowerup(state, rng = Math.random) {
-  const kind = POWERUP_KINDS[Math.floor(rng() * POWERUP_KINDS.length) % POWERUP_KINDS.length];
+  const kind = POWERUP_KINDS[Math.floor(rng() * POWERUP_KINDS.length)];
   const spot = randomPowerupSpot(state.level, rng);
   // Na planszy jest najwyżej jeden bonus, jak w oryginale.
   state.powerups.length = 0;
@@ -43,11 +44,13 @@ export function applyPowerup(state, kind) {
     upgradeTank(state.player);
   } else if (kind === 'grenade') {
     for (const tank of state.tanks) {
-      if (tank.side !== 'enemy' || tank.dead) continue;
-      tank.dead = true;
-      state.kills[tank.kind] += 1;
-      state.score += KILL_POINTS[tank.kind];
-      state.effects.push({ kind: 'boom', x: tank.rect.x, y: tank.rect.y, msLeft: 150 });
+      // Wróg jeszcze migający przy pojawianiu się jest nietykalny tak samo jak
+      // dla pocisków — granat go pomija, więc bonus po nim nie przepada.
+      if (tank.side !== 'enemy' || tank.dead || tank.spawnBlinkMs > 0) continue;
+      // Pancerz nie chroni przed granatem: ginie od razu, bez odliczania
+      // `armorHits`. Punkty i licznik zestrzeleń idą tą samą drogą co trafienie
+      // pociskiem, razem ze zgłoszeniem bonusu po migającym wrogu.
+      destroyTank(state, tank);
     }
   } else if (kind === 'helmet') {
     giveShield(state.player, SHIELD_MS);
