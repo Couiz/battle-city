@@ -1,0 +1,82 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DIR } from '../js/constants.js';
+import { createInput } from '../js/input.js';
+
+// Atrapa źródła zdarzeń — pozwala testować wejście bez DOM.
+function fakeTarget() {
+  const handlers = {};
+  return {
+    addEventListener(type, fn) { (handlers[type] ??= []).push(fn); },
+    removeEventListener(type, fn) {
+      handlers[type] = (handlers[type] ?? []).filter((h) => h !== fn);
+    },
+    emit(type, event) { for (const fn of handlers[type] ?? []) fn(event); },
+  };
+}
+
+test('kierunek odpowiada wciśniętym strzałkom i WSAD', () => {
+  const input = createInput(fakeTarget());
+  assert.equal(input.direction(), null);
+  input.press('ArrowUp');
+  assert.equal(input.direction(), DIR.UP);
+  input.release('ArrowUp');
+  input.press('KeyD');
+  assert.equal(input.direction(), DIR.RIGHT);
+});
+
+test('przy przeciwnych kierunkach wygrywa ostatnio wciśnięty klawisz', () => {
+  const input = createInput(fakeTarget());
+  input.press('ArrowLeft');
+  input.press('ArrowRight');
+  assert.equal(input.direction(), DIR.RIGHT);
+  input.press('ArrowLeft');
+  assert.equal(input.direction(), DIR.LEFT);
+  // Po puszczeniu późniejszego wraca wcześniej trzymany.
+  input.release('ArrowLeft');
+  assert.equal(input.direction(), DIR.RIGHT);
+  input.release('ArrowRight');
+  assert.equal(input.direction(), null);
+});
+
+test('strzał jest stanem trzymanym', () => {
+  const input = createInput(fakeTarget());
+  assert.equal(input.isShooting(), false);
+  input.press('Space');
+  assert.equal(input.isShooting(), true);
+  input.release('Space');
+  assert.equal(input.isShooting(), false);
+});
+
+test('akcje jednorazowe konsumują się przy odczycie', () => {
+  const input = createInput(fakeTarget());
+  input.press('Enter');
+  assert.equal(input.consumeAction('start'), true);
+  assert.equal(input.consumeAction('start'), false);
+  input.press('KeyM');
+  assert.equal(input.consumeAction('mute'), true);
+  assert.equal(input.consumeAction('mute'), false);
+});
+
+test('powtórzone zdarzenie wciśnięcia nie kolejkuje akcji dwukrotnie', () => {
+  const input = createInput(fakeTarget());
+  input.press('Enter');
+  input.press('Enter');
+  assert.equal(input.consumeAction('start'), true);
+  assert.equal(input.consumeAction('start'), false);
+});
+
+test('attach podłącza zdarzenia klawiatury i blokuje przewijanie strony', () => {
+  const target = fakeTarget();
+  const input = createInput(target);
+  input.attach();
+  let prevented = false;
+  target.emit('keydown', { code: 'ArrowDown', preventDefault() { prevented = true; } });
+  assert.equal(input.direction(), DIR.DOWN);
+  assert.equal(prevented, true);
+  target.emit('keyup', { code: 'ArrowDown', preventDefault() {} });
+  assert.equal(input.direction(), null);
+  input.detach();
+  target.emit('keydown', { code: 'ArrowUp', preventDefault() {} });
+  assert.equal(input.direction(), null);
+});
