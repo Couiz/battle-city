@@ -1,7 +1,7 @@
 import {
   DIR, DIR_VEC, TANK_PX, CELL, ENEMIES_PER_STAGE, MAX_ENEMIES_ON_FIELD,
   ENEMY_SPAWNS, FLASHING_INDEXES, SPAWN_BLINK_MS, SPAWN_INTERVAL_MS,
-  AI_TURN_MIN_MS, AI_TURN_MAX_MS, AI_SHOOT_CHANCE, AI_EAGLE_BIAS,
+  AI_TURN_MIN_MS, AI_TURN_MAX_MS, AI_SHOOT_CHANCE, AI_TARGET_BIAS,
 } from './constants.js';
 import { createTank } from './entities/tank.js';
 import { tankBlocked, firstTankOverlap } from './collision.js';
@@ -89,8 +89,9 @@ function canGo(tank, level, tanks, dir) {
   return !tankBlocked(probe, level) && !firstTankOverlap(probe, tanks, tank);
 }
 
-// Preferuje kierunek zbliżający do bazy gracza, ale z domieszką losowości —
-// tak jak w oryginale wrogowie „ciążą” w dół planszy.
+// Preferuje kierunek zbliżający do aktualnego celu — do gracza, dopóki żyje,
+// a do bazy dopiero po jego śmierci (`targetRect` wybiera `tick` w game.js) —
+// ale z domieszką losowości, tak jak w oryginale wrogowie „ciążą” ku celowi.
 export function chooseDirection(tank, level, tanks, targetRect, rng = Math.random) {
   const towards = [];
   if (targetRect.y > tank.rect.y) towards.push(DIR.DOWN);
@@ -102,7 +103,7 @@ export function chooseDirection(tank, level, tanks, targetRect, rng = Math.rando
   const preferred = towards.filter((dir) => canGo(tank, level, tanks, dir));
   const available = all.filter((dir) => canGo(tank, level, tanks, dir));
 
-  if (preferred.length && rng() < AI_EAGLE_BIAS) {
+  if (preferred.length && rng() < AI_TARGET_BIAS) {
     return preferred[Math.floor(rng() * preferred.length) % preferred.length];
   }
   if (available.length) {

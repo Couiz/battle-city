@@ -70,19 +70,33 @@ export function createInput(target) {
       return true;
     },
 
+    // Zapomina wszystko, co jest akurat trzymane. Wołane przy utracie focusu
+    // i przy odłączeniu — w obu wypadkach keyup już nie dotrze.
+    clear() {
+      held.clear();
+      stack.length = 0;
+      pending.clear();
+    },
+
     attach() {
       target.addEventListener('keydown', onKeyDown);
       target.addEventListener('keyup', onKeyUp);
+      // Gdy okno traci focus (Alt+Tab, przełączenie karty), przeglądarka nie
+      // dostarcza keyup trzymanych klawiszy — czołg jechałby i strzelał dalej
+      // po powrocie. `blur` i `visibilitychange` przychodzą z tego samego
+      // źródła zdarzeń co klawiatura, więc moduł nadal nie zna DOM-u.
+      target.addEventListener('blur', onLostFocus);
+      target.addEventListener('visibilitychange', onLostFocus);
     },
 
     detach() {
       target.removeEventListener('keydown', onKeyDown);
       target.removeEventListener('keyup', onKeyUp);
+      target.removeEventListener('blur', onLostFocus);
+      target.removeEventListener('visibilitychange', onLostFocus);
       // Klawisz zwolniony podczas odłączenia nigdy nie dostarczy keyup,
       // więc czyszczenie stanu zapobiega utknięciu kierunku po ponownym podłączeniu.
-      held.clear();
-      stack.length = 0;
-      pending.clear();
+      input.clear();
     },
   };
 
@@ -92,6 +106,13 @@ export function createInput(target) {
     // Auto-repeat zdarzenia keydown nie są nowym wciśnięciem — ignoruj je.
     if (event.repeat) return;
     input.press(event.code);
+  }
+
+  // Czyścimy bezwarunkowo, także przy powrocie widoczności: stan trzymanych
+  // klawiszy sprzed przerwy nie jest już wiarygodny. Klawisz faktycznie nadal
+  // wciśnięty trzeba wcisnąć ponownie — lepsze to niż czołg jadący sam.
+  function onLostFocus() {
+    input.clear();
   }
 
   function onKeyUp(event) {

@@ -12,7 +12,8 @@ function fakeTarget() {
     removeEventListener(type, fn) {
       handlers[type] = (handlers[type] ?? []).filter((h) => h !== fn);
     },
-    emit(type, event) { for (const fn of handlers[type] ?? []) fn(event); },
+    emit(type, event) { for (const fn of [...(handlers[type] ?? [])]) fn(event); },
+    count(type) { return (handlers[type] ?? []).length; },
   };
 }
 
@@ -122,6 +123,57 @@ test('detach czyści stan trzymanych klawiszy, stosu i akcji', () => {
   // Po ponownym podłączeniu, akcja nie powinna wrócić.
   input.attach();
   assert.equal(input.consumeAction('start'), false);
+  assert.equal(input.direction(), null);
+});
+
+// Przy utracie focusu przeglądarka nie dostarcza keyup trzymanych klawiszy —
+// bez tego czyszczenia czołg jechałby i strzelał sam po powrocie do gry.
+test('utrata focusu czyści trzymany kierunek i strzał', () => {
+  const target = fakeTarget();
+  const input = createInput(target);
+  input.attach();
+  target.emit('keydown', { code: 'ArrowLeft', preventDefault() {} });
+  target.emit('keydown', { code: 'Space', preventDefault() {} });
+  assert.equal(input.direction(), DIR.LEFT);
+  assert.equal(input.isShooting(), true);
+
+  target.emit('blur', {});
+  assert.equal(input.direction(), null, 'kierunek nie zostaje wciśnięty');
+  assert.equal(input.isShooting(), false, 'strzał nie zostaje wciśnięty');
+
+  // Wejście działa dalej normalnie — nasłuchy klawiatury zostały podłączone.
+  target.emit('keydown', { code: 'ArrowRight', preventDefault() {} });
+  assert.equal(input.direction(), DIR.RIGHT);
+  target.emit('keyup', { code: 'ArrowRight', preventDefault() {} });
+  assert.equal(input.direction(), null);
+  input.detach();
+});
+
+test('ukrycie karty czyści stan tak samo jak utrata focusu', () => {
+  const target = fakeTarget();
+  const input = createInput(target);
+  input.attach();
+  target.emit('keydown', { code: 'ArrowUp', preventDefault() {} });
+  target.emit('keydown', { code: 'Enter', preventDefault() {} });
+  target.emit('visibilitychange', {});
+  assert.equal(input.direction(), null);
+  assert.equal(input.consumeAction('start'), false, 'zaległa akcja też znika');
+  input.detach();
+});
+
+test('attach i detach podpinają i odpinają nasłuch utraty focusu symetrycznie', () => {
+  const target = fakeTarget();
+  const input = createInput(target);
+  assert.equal(target.count('blur'), 0);
+  assert.equal(target.count('visibilitychange'), 0);
+  input.attach();
+  assert.equal(target.count('blur'), 1);
+  assert.equal(target.count('visibilitychange'), 1);
+  input.detach();
+  assert.equal(target.count('blur'), 0, 'detach odpina blur');
+  assert.equal(target.count('visibilitychange'), 0, 'detach odpina visibilitychange');
+  // Po odłączeniu zdarzenie nie ma już do czego dotrzeć — i nic nie wybucha.
+  target.emit('blur', {});
   assert.equal(input.direction(), null);
 });
 

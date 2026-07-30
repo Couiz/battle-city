@@ -6,7 +6,7 @@ import { createGameState, tick, hitTank, shoot, startStage } from '../js/game.js
 import { applyPowerup } from '../js/entities/powerup.js';
 import { createTank } from '../js/entities/tank.js';
 import { setTile, tileAt } from '../js/level.js';
-import { DIR, CELL, TILE, PLAYER_SPAWN } from '../js/constants.js';
+import { DIR, CELL, TILE, PLAYER_SPAWN, TANK_PX, ARMOR_HITS } from '../js/constants.js';
 
 // Atrapa Web Audio — zapisuje, co gra próbowała odtworzyć.
 function fakeContext() {
@@ -587,6 +587,70 @@ test('trafienie bez zabicia nie zgłasza wybuchu', () => {
   state.sounds.length = 0;
   assert.equal(hitTank(state, armor), false);
   assert.deepEqual(state.sounds, []);
+});
+
+// Stawia wroga tuż nad graczem i zwalnia komórki między nimi, żeby pocisk
+// nie trafił po drodze w mur. Wróg stoi nieruchomo i nie strzela sam.
+function enemyAbovePlayer(state, kind) {
+  const cx = PLAYER_SPAWN.x / CELL;
+  const cy = PLAYER_SPAWN.y / CELL;
+  for (const dx of [0, 1]) {
+    for (const dy of [1, 2]) setTile(state.level, cx + dx, cy - dy, TILE.EMPTY);
+  }
+  const enemy = createTank({
+    side: 'enemy', kind, x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y - TANK_PX, dir: DIR.DOWN,
+  });
+  state.tanks.push(enemy);
+  return enemy;
+}
+
+// Kręci pętlą, aż pocisk w coś trafi. Zwraca wszystko, co było słychać.
+function runUntilHeard(state, name, steps = 40) {
+  const heard = [];
+  for (let i = 0; i < steps && !heard.includes(name); i += 1) {
+    tick(state, 16);
+    heard.push(...state.sounds);
+  }
+  return heard;
+}
+
+// Zanim pocisk zaczął zgłaszać trafienia nieśmiertelne, znikał bez śladu:
+// bez wybuchu i bez dźwięku. Na późnych planszach to kilkadziesiąt niemych
+// uderzeń w pancernego wroga na planszę, a gracz z tarczą nie wiedział, że obrywa.
+test('pocisk w pancernego wroga, który przeżył, daje wybuch i dźwięk', () => {
+  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
+  const armor = enemyAbovePlayer(state, 'armor');
+  armor.frozenMs = 10000;
+  shoot(state, state.player);
+  const heard = runUntilHeard(state, 'hit-steel');
+  assert.ok(heard.includes('hit-steel'), `nie usłyszano uderzenia: ${JSON.stringify(heard)}`);
+  assert.ok(!heard.includes('explode-enemy'), 'pancerny wróg jeszcze nie zginął');
+  assert.equal(armor.armorHits, ARMOR_HITS - 1, 'trafienie faktycznie zabrało wytrzymałość');
+  assert.ok(state.effects.some((e) => e.kind === 'boom'), 'trafienie zostawiło wybuch');
+});
+
+test('pocisk w migającego po pojawieniu się wroga daje wybuch i dźwięk', () => {
+  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
+  const blinking = enemyAbovePlayer(state, 'basic');
+  blinking.spawnBlinkMs = 10000;
+  shoot(state, state.player);
+  const heard = runUntilHeard(state, 'hit-steel');
+  assert.ok(heard.includes('hit-steel'), `nie usłyszano uderzenia: ${JSON.stringify(heard)}`);
+  assert.equal(blinking.dead, false, 'migający wróg jest nietykalny');
+  assert.ok(state.effects.some((e) => e.kind === 'boom'), 'trafienie zostawiło wybuch');
+});
+
+test('pocisk w gracza z tarczą daje wybuch i dźwięk', () => {
+  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
+  const enemy = enemyAbovePlayer(state, 'basic');
+  enemy.frozenMs = 10000;
+  assert.equal(state.player.shieldMs > 0, true, 'test setup: gracz ma tarczę startową');
+  shoot(state, enemy);
+  const heard = runUntilHeard(state, 'hit-steel');
+  assert.ok(heard.includes('hit-steel'), `nie usłyszano uderzenia: ${JSON.stringify(heard)}`);
+  assert.ok(!heard.includes('explode-player'), 'tarcza uratowała gracza');
+  assert.equal(state.player.dead, false);
+  assert.ok(state.effects.some((e) => e.kind === 'boom'), 'trafienie zostawiło wybuch');
 });
 
 // Ostatnie dwa nietknięte rozgałęzienia emisji: trafienie w stal i wystawienie

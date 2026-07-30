@@ -67,7 +67,7 @@ test('spawner wypuszcza maksymalnie czterech wrogów naraz', () => {
 // Test wyżej rusza czołgami ręcznie, więc pilnuje samego bramkowania w trySpawn.
 // Ten prowadzi je pełną ścieżką gry — AI wybiera kierunek, moveTank go realizuje —
 // i dlatego wychwyci regresję, w której wrogowie utknęliby na punkcie startowym
-// (np. po zmianie AI_EAGLE_BIAS, AI_TURN_*_MS albo chooseDirection).
+// (np. po zmianie AI_TARGET_BIAS, AI_TURN_*_MS albo chooseDirection).
 test('czterech wrogów prowadzonych przez AI mieści się na planszy naraz', () => {
   const level = parseLevel(mapText(), 1);
   const rng = mulberry32(20260730);

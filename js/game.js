@@ -42,7 +42,14 @@ function applyBulletEvent(state, bullet, event) {
     if (event.type === 'brick') state.sounds.push('hit-brick');
     else if (event.type === 'steel') state.sounds.push('hit-steel');
   } else if (event.type === 'tank') {
-    hitTank(state, event.tank);
+    // Trafienie, które nie zabija (tarcza, migotanie po pojawieniu się, pancerz
+    // z zapasem wytrzymałości), też musi dać znak — inaczej pocisk znikałby bez
+    // śladu i bez dźwięku. Zniszczenie czołgu ma własny wybuch i dźwięk
+    // w `destroyTank`, więc dokładamy sprzężenie tylko dla trafień nieśmiertelnych.
+    if (!hitTank(state, event.tank)) {
+      state.effects.push({ kind: 'boom', x: bullet.rect.x - 6, y: bullet.rect.y - 6, msLeft: 150 });
+      state.sounds.push('hit-steel');
+    }
   }
 }
 
@@ -53,12 +60,33 @@ function stageLabel(stageIndex) {
   return (stageIndex % STAGE_COUNT) + 1;
 }
 
+// Ustawia gracza na pozycji startowej i daje tarczę powitalną. Jedyne miejsce,
+// w którym opisujemy „jak wygląda gracz na starcie planszy” — używają go zarówno
+// start nowej gry i kolejnej planszy, jak i odrodzenie po stracie życia, żeby te
+// ścieżki nie rozjechały się w czasie. Celowo NIE dotyka `tier`: stopień
+// ulepszenia znika tylko przy stracie życia, o co dba `respawnPlayer`.
+function placePlayerAtSpawn(player) {
+  player.dead = false;
+  player.armorHits = 1;
+  player.rect.x = PLAYER_SPAWN.x;
+  player.rect.y = PLAYER_SPAWN.y;
+  player.dir = DIR.UP;
+  player.moveDir = null;
+  player.slide = null;
+  // Zerujemy przed nadaniem, bo `giveShield` bierze maksimum — resztka hełmu
+  // z poprzedniej planszy nie może przedłużać nietykalności startowej.
+  player.shieldMs = 0;
+  giveShield(player, SPAWN_SHIELD_MS);
+}
+
 export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
   const mapIndex = stageIndex % STAGE_MAPS.length;
   const player = createTank({
     side: 'player', kind: 'player',
     x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y, dir: DIR.UP,
   });
+  // Pierwsze życie jest chronione tak samo jak każde kolejne.
+  placePlayerAtSpawn(player);
   return {
     rng,
     stageIndex,
@@ -140,23 +168,19 @@ function eagleRect(state) {
   return { x, y, w: TANK_PX, h: TANK_PX };
 }
 
+// Odrodzenie po stracie życia. Poza wspólnym ustawieniem na pozycji startowej
+// kasuje stopień ulepszenia — to jedyna sytuacja, w której gracz traci gwiazdki.
 export function respawnPlayer(state) {
   if (state.lives <= 0) return;
   const player = state.player;
-  player.dead = false;
   player.tier = 0;
-  player.armorHits = 1;
-  player.rect.x = PLAYER_SPAWN.x;
-  player.rect.y = PLAYER_SPAWN.y;
-  player.dir = DIR.UP;
-  player.moveDir = null;
-  player.slide = null;
-  giveShield(player, SPAWN_SHIELD_MS);
+  placePlayerAtSpawn(player);
   state.respawnMs = 0;
 }
 
-// Przygotowuje kolejną planszę, zachowując wynik i życia. Stopień ulepszenia
-// resetuje się — tak jak w oryginale.
+// Przygotowuje kolejną planszę, zachowując wynik, życia i stopień ulepszenia.
+// Gwiazdki przenoszą się między planszami — traci się je wyłącznie razem
+// z życiem, w `respawnPlayer`.
 export function startStage(state, stageIndex) {
   const mapIndex = stageIndex % STAGE_MAPS.length;
   state.stageIndex = stageIndex;
@@ -179,7 +203,7 @@ export function startStage(state, stageIndex) {
   // podmiana tablicy unieważniłaby referencję trzymaną gdzie indziej.
   state.sounds.length = 0;
   state.sounds.push('stage-start');
-  respawnPlayer(state);
+  placePlayerAtSpawn(state.player);
 }
 
 // Jeden krok logiki o stałej długości. Kolejne zadania dopisują tu aktualizacje

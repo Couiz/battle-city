@@ -380,6 +380,9 @@ test('każda mieszanka wrogów sumuje się do 20', () => {
   });
 });
 
+// UWAGA: ten test opisuje łuk trudności TEGO zestawu danych, nie oryginału —
+// prawdziwe składy wrogów z Battle City nie są monotoniczne. Przy podmianie
+// `js/levels-data.js` na wierne dane trzeba go przepisać albo usunąć.
 test('trudność rośnie — udział słabych wrogów maleje, mocnych rośnie', () => {
   const weak = STAGE_ENEMY_MIX.map((m) => m.basic);
   const strong = STAGE_ENEMY_MIX.map((m) => m.power + m.armor);
@@ -402,6 +405,9 @@ test('żadna plansza nie jest identyczna z inną', () => {
   });
 });
 
+// UWAGA: kolejność wprowadzania terenu jest autorska dla TEGO zestawu danych.
+// W oryginale las jest już na planszy 2, a lód na 4, więc po podmianie
+// `js/levels-data.js` na wierne mapy ten test trzeba przepisać albo usunąć.
 test('kolejne plansze wprowadzają nowe rodzaje terenu', () => {
   const has = (index, tile) => {
     const level = parseLevel(STAGE_MAPS[index - 1], index);

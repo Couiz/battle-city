@@ -88,7 +88,9 @@ export const SPAWN_INTERVAL_MS = 3000;
 export const AI_TURN_MIN_MS = 500;    // minimalny czas jazdy w jednym kierunku
 export const AI_TURN_MAX_MS = 2500;
 export const AI_SHOOT_CHANCE = 0.02;  // szansa losowego strzału na krok logiki
-export const AI_EAGLE_BIAS = 0.6;     // jak często AI wybiera kierunek ku bazie
+// Jak często AI wybiera kierunek ku aktualnemu celowi: ku graczowi, dopóki żyje,
+// a ku bazie dopiero po jego śmierci (cel wyznacza `tick` w game.js).
+export const AI_TARGET_BIAS = 0.6;
 
 // Ekrany i przejścia między nimi.
 export const CURTAIN_MS = 1500;

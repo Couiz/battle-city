@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STAGE_COUNT, CELL, DIR, KILL_POINTS, POWERUP_POINTS } from '../js/constants.js';
+import {
+  STAGE_COUNT, CELL, DIR, KILL_POINTS, POWERUP_POINTS,
+  MAX_TIER, PLAYER_SPAWN, SPAWN_SHIELD_MS, SHIELD_MS,
+} from '../js/constants.js';
 import { STAGE_MAPS } from '../js/levels-data.js';
 import { createTank } from '../js/entities/tank.js';
 import { applyPowerup } from '../js/entities/powerup.js';
 import {
   createGameState, tick, isStageCleared, isGameOver, startStage,
-  stageNumber, stageTally, totalPoints, hitTank,
+  stageNumber, stageTally, totalPoints, hitTank, respawnPlayer,
 } from '../js/game.js';
 
 // Doprowadza planszę do stanu „wszyscy wrogowie zniszczeni”.
@@ -60,7 +63,7 @@ test('zaliczona plansza nie przechodzi w gameover przy żywej bazie', () => {
   assert.equal(state.phase, 'cleared');
 });
 
-test('startStage przenosi na kolejną planszę, zachowując wynik i życia', () => {
+test('startStage przenosi na kolejną planszę, zachowując wynik, życia i ulepszenia', () => {
   const state = createGameState({ stageIndex: 0 });
   state.score = 4200;
   state.lives = 2;
@@ -73,8 +76,46 @@ test('startStage przenosi na kolejną planszę, zachowując wynik i życia', () 
   assert.deepEqual(state.kills, { basic: 0, fast: 0, power: 0, armor: 0 });
   assert.deepEqual(state.bullets, []);
   assert.deepEqual(state.powerups, []);
-  assert.equal(state.player.tier, 0, 'stopień ulepszenia resetuje się na nowej planszy');
+  assert.equal(state.player.tier, 2, 'stopień ulepszenia przenosi się na nową planszę');
   assert.equal(state.eagleAlive, true);
+});
+
+test('gwiazdki przeżywają zmianę planszy, ale nie stratę życia', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.player.tier = MAX_TIER;
+  startStage(state, 1);
+  assert.equal(state.player.tier, MAX_TIER, 'zaliczenie planszy nie kasuje ulepszeń');
+  // Dopiero śmierć zabiera gwiazdki.
+  state.player.shieldMs = 0;
+  hitTank(state, state.player);
+  respawnPlayer(state);
+  assert.equal(state.player.tier, 0, 'strata życia kasuje ulepszenia');
+});
+
+test('startStage stawia gracza na pozycji startowej z tarczą powitalną', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.player.rect.x = 0;
+  state.player.rect.y = 0;
+  state.player.dir = DIR.LEFT;
+  state.player.moveDir = DIR.LEFT;
+  state.player.slide = { dir: DIR.LEFT, msLeft: 200 };
+  state.player.dead = true;
+  startStage(state, 1);
+  assert.deepEqual([state.player.rect.x, state.player.rect.y], [PLAYER_SPAWN.x, PLAYER_SPAWN.y]);
+  assert.equal(state.player.dir, DIR.UP);
+  assert.equal(state.player.moveDir, null);
+  assert.equal(state.player.slide, null);
+  assert.equal(state.player.dead, false);
+  assert.equal(state.player.shieldMs, SPAWN_SHIELD_MS);
+});
+
+test('hełm z poprzedniej planszy nie przedłuża tarczy powitalnej na nowej', () => {
+  const state = createGameState({ stageIndex: 0 });
+  applyPowerup(state, 'helmet');
+  assert.equal(state.player.shieldMs, SHIELD_MS, 'test setup: hełm dłuższy niż tarcza startowa');
+  startStage(state, 1);
+  assert.equal(state.player.shieldMs, SPAWN_SHIELD_MS,
+    'nowa plansza daje dokładnie tarczę startową, bez resztki hełmu');
 });
 
 test('numer planszy zapętla się po 35', () => {

@@ -70,7 +70,12 @@ drogi od gracza do każdego punktu startu wrogów.
 > Plansza 1 jest wzorowana na układzie pierwszej planszy oryginału. Mechanika, sprite'y, dźwięk
 > i struktura gry celują w wierność oryginałowi — układy plansz 2–35 takiej wierności nie
 > deklarują. Podmiana danych w `js/levels-data.js` na wierne mapy nie wymaga żadnych zmian
-> w kodzie; walidacja z `tests/level.test.js` przypilnuje formatu.
+> w kodzie: walidacja formatu, szczelności osłony bazy i grywalności z `tests/level.test.js`
+> przenosi się bez zmian. Uwaga jednak — dwa testy w `tests/level.test.js` (ok. wierszy
+> 386-426: „trudność rośnie…” i „kolejne plansze wprowadzają nowe rodzaje terenu”) opisują łuk
+> trudności i kolejność wprowadzania terenu **tego** zestawu danych, a nie oryginału
+> (w oryginale las jest już na planszy 2, lód na 4, a składy wrogów nie są monotoniczne).
+> Razem z podmianą danych trzeba je przepisać albo usunąć.
 
 ## Testy
 

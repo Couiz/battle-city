@@ -137,7 +137,6 @@ test('sheet.draw normalizuje quarterTurns jak rotateBitmap', () => {
     return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
   }
   const sheet = buildSpriteSheet(createStubCanvas);
-  const stubCtx = { fillStyle: undefined, fillRect: () => {}, drawImage: () => {} };
 
   // Verify frame resolution for different quarterTurns values
   const name = 'player-0-a';
