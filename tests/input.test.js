@@ -64,6 +64,12 @@ test('powtórzone zdarzenie wciśnięcia nie kolejkuje akcji dwukrotnie', () => 
   input.press('Enter');
   assert.equal(input.consumeAction('start'), true);
   assert.equal(input.consumeAction('start'), false);
+  // ArrowDown jest zarówno kierunkiem jak i akcją — sprawdź, że powtórzenie nie kolejkuje akcji.
+  input.press('ArrowDown');
+  assert.equal(input.consumeAction('down'), true);
+  assert.equal(input.consumeAction('down'), false);
+  input.press('ArrowDown');
+  assert.equal(input.consumeAction('down'), false);
 });
 
 test('attach podłącza zdarzenia klawiatury i blokuje przewijanie strony', () => {
@@ -96,4 +102,24 @@ test('powtórka przyciśnięcia kierunku (auto-repeat) nie zmienia aktywnego kie
   target.emit('keyup', { code: 'ArrowUp', preventDefault() {} });
   assert.equal(input.direction(), DIR.LEFT);
   input.detach();
+});
+
+test('detach czyści stan trzymanych klawiszy, stosu i akcji', () => {
+  const target = fakeTarget();
+  const input = createInput(target);
+  input.attach();
+  // Wciśnij ArrowLeft i akcję.
+  target.emit('keydown', { code: 'ArrowLeft', preventDefault() {} });
+  target.emit('keydown', { code: 'Enter', preventDefault() {} });
+  assert.equal(input.direction(), DIR.LEFT);
+  assert.equal(input.consumeAction('start'), true);
+  // Odłącz bez zwolnienia klawiszy — keyup nigdy nie dotrze.
+  input.detach();
+  // Stan powinien być czysty.
+  assert.equal(input.direction(), null);
+  assert.equal(input.consumeAction('start'), false);
+  // Po ponownym podłączeniu, akcja nie powinna wrócić.
+  input.attach();
+  assert.equal(input.consumeAction('start'), false);
+  assert.equal(input.direction(), null);
 });

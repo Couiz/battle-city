@@ -28,20 +28,23 @@ export function createInput(target) {
   const input = {
     press(code) {
       // onKeyDown filtruje powtórzenia, więc press zawsze znaczy nowe wciśnięcie.
+      const wasHeld = held.has(code);
+
       if (code in DIRECTION_KEYS) {
-        if (held.has(code)) {
+        if (wasHeld) {
           const index = stack.indexOf(code);
           if (index !== -1) stack.splice(index, 1);
-        } else {
-          held.add(code);
         }
         stack.push(code);
-      } else {
-        if (held.has(code)) return;
-        held.add(code);
       }
-      const action = ACTION_KEYS[code];
-      if (action) pending.add(action);
+
+      held.add(code);
+
+      // Akcje są kolejkowane tylko przy pierwszym wciśnięciu, nie przy powtórzeniach.
+      if (!wasHeld) {
+        const action = ACTION_KEYS[code];
+        if (action) pending.add(action);
+      }
     },
 
     release(code) {
@@ -73,6 +76,11 @@ export function createInput(target) {
     detach() {
       target.removeEventListener('keydown', onKeyDown);
       target.removeEventListener('keyup', onKeyUp);
+      // Klawisz zwolniony podczas odłączenia nigdy nie dostarczy keyup,
+      // więc czyszczenie stanu zapobiega utknięciu kierunku po ponownym podłączeniu.
+      held.clear();
+      stack.length = 0;
+      pending.clear();
     },
   };
 
