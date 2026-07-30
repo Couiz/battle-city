@@ -370,6 +370,74 @@ test('drawShields pomija martwy czołg, nawet z aktywną tarczą', () => {
   assert.equal(sheet.drawCalls.length, 0);
 });
 
+test('drawPowerups rysuje sprite powerup-<rodzaj> w pozycji bonusu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const powerups = [
+    { kind: 'star', rect: { x: 24, y: 40, w: 16, h: 16 }, taken: false },
+    { kind: 'shovel', rect: { x: 88, y: 8, w: 16, h: 16 }, taken: false },
+  ];
+
+  // 200 ms to widoczna faza migotania.
+  renderer.drawPowerups(powerups, 200);
+
+  assert.equal(sheet.drawCalls.length, 2);
+  assert.deepEqual(sheet.drawCalls[0], { name: 'powerup-star', dx: 24, dy: 40, quarterTurns: 0 });
+  assert.deepEqual(sheet.drawCalls[1], { name: 'powerup-shovel', dx: 88, dy: 8, quarterTurns: 0 });
+});
+
+test('drawPowerups miga: co drugie okno 200 ms bonus jest niewidoczny', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const powerup = { kind: 'clock', rect: { x: 16, y: 16, w: 16, h: 16 }, taken: false };
+
+  const samples = [
+    { elapsedMs: 0, visible: false },
+    { elapsedMs: 199, visible: false },
+    { elapsedMs: 200, visible: true },
+    { elapsedMs: 399, visible: true },
+    { elapsedMs: 400, visible: false },
+    { elapsedMs: 600, visible: true },
+  ];
+
+  for (const { elapsedMs, visible } of samples) {
+    sheet.drawCalls.length = 0;
+    renderer.drawPowerups([powerup], elapsedMs);
+    assert.deepEqual(
+      sheet.drawCalls,
+      visible ? [{ name: 'powerup-clock', dx: 16, dy: 16, quarterTurns: 0 }] : [],
+      `elapsedMs=${elapsedMs}`,
+    );
+  }
+});
+
+test('drawPowerups nie rysuje bonusu już podniesionego', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const powerups = [
+    { kind: 'helmet', rect: { x: 0, y: 0, w: 16, h: 16 }, taken: true },
+    { kind: 'tank', rect: { x: 32, y: 64, w: 16, h: 16 }, taken: false },
+  ];
+
+  renderer.drawPowerups(powerups, 200);
+
+  assert.deepEqual(sheet.drawCalls, [{ name: 'powerup-tank', dx: 32, dy: 64, quarterTurns: 0 }]);
+});
+
+test('drawPowerups zaokrągla ułamkowe współrzędne bonusu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const powerup = { kind: 'grenade', rect: { x: 10.4, y: 20.6, w: 16, h: 16 }, taken: false };
+
+  renderer.drawPowerups([powerup], 200);
+
+  assert.deepEqual(sheet.drawCalls, [{ name: 'powerup-grenade', dx: 10, dy: 21, quarterTurns: 0 }]);
+});
+
 test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
   const level = parseLevel(mapText(), 1);
   const sheet = new RecordingSheet();

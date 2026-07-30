@@ -71,6 +71,15 @@ export const SPAWN_SHIELD_MS = 3000;  // nietykalność po respawnie
 export const RESPAWN_DELAY_MS = 1000;
 export const ARMOR_HITS = 4;
 export const SHIELD_BLINK_MS = 80;
+export const CLOCK_FREEZE_MS = 8000;
+export const SHOVEL_MS = 20000;
+
+// Osłona bazy: górna krawędź i boki bloku 2×2 orła.
+export const EAGLE_WALL_CELLS = [
+  [11, 23], [12, 23], [13, 23], [14, 23],
+  [11, 24], [14, 24],
+  [11, 25], [14, 25],
+];
 
 // Numery kolejnych wrogów na planszy, którzy upuszczają bonus (licząc od 1).
 export const FLASHING_INDEXES = [4, 11, 18];

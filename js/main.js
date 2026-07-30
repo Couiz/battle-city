@@ -64,6 +64,7 @@ startLoop(
     const waterFrame = Math.floor(state.elapsedMs / 300) % 2;
     renderer.clear();
     renderer.drawTerrain(state.level, waterFrame);
+    renderer.drawPowerups(state.powerups, state.elapsedMs);
     renderer.drawTanks(state.tanks);
     renderer.drawShields(state.tanks, state.elapsedMs);
     renderer.drawBullets(state.bullets);

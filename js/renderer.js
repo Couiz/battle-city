@@ -68,6 +68,16 @@ export function createRenderer(ctx, sheet) {
       }
     },
 
+    drawPowerups(powerups, elapsedMs) {
+      for (const powerup of powerups) {
+        if (powerup.taken) continue;
+        // Bonus miga, żeby był widoczny na tle cegieł.
+        if (Math.floor(elapsedMs / 200) % 2 === 0) continue;
+        sheet.draw(ctx, `powerup-${powerup.kind}`,
+          Math.round(powerup.rect.x), Math.round(powerup.rect.y));
+      }
+    },
+
     drawEffects(effects) {
       for (const effect of effects) {
         const total = effect.kind === 'bigboom' ? 400 : 150;

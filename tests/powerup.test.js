@@ -1,0 +1,112 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  TILE, CELL, GRID, DIR, MAX_TIER, PLAYER_LIVES, POWERUP_POINTS,
+  SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, EAGLE_WALL_CELLS, TANK_PX,
+} from '../js/constants.js';
+import { parseLevel, tileAt } from '../js/level.js';
+import { createTank } from '../js/entities/tank.js';
+import {
+  POWERUP_KINDS, createPowerup, randomPowerupSpot, applyPowerup, updateShovel,
+} from '../js/entities/powerup.js';
+import { createGameState } from '../js/game.js';
+
+test('istnieje sześć rodzajów bonusów', () => {
+  assert.deepEqual(POWERUP_KINDS, ['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank']);
+});
+
+test('gwiazdka podnosi stopień, każdy bonus daje 500 punktów', () => {
+  const state = createGameState({ stageIndex: 0 });
+  applyPowerup(state, 'star');
+  assert.equal(state.player.tier, 1);
+  assert.equal(state.score, POWERUP_POINTS);
+  for (let i = 0; i < 5; i += 1) applyPowerup(state, 'star');
+  assert.equal(state.player.tier, MAX_TIER);
+});
+
+test('granat niszczy wszystkich wrogów na ekranie i dolicza za nich punkty', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const enemies = ['basic', 'fast'].map((kind, i) => {
+    const tank = createTank({ side: 'enemy', kind, x: (4 + i * 3) * CELL, y: 4 * CELL, dir: DIR.DOWN });
+    state.tanks.push(tank);
+    return tank;
+  });
+  applyPowerup(state, 'grenade');
+  for (const enemy of enemies) assert.equal(enemy.dead, true);
+  assert.equal(state.score, POWERUP_POINTS + 100 + 200);
+  assert.equal(state.kills.basic, 1);
+  assert.equal(state.kills.fast, 1);
+  assert.equal(state.player.dead, false, 'granat nie szkodzi graczowi');
+});
+
+test('hełm daje tarczę na pełny czas', () => {
+  const state = createGameState({ stageIndex: 0 });
+  applyPowerup(state, 'helmet');
+  assert.equal(state.player.shieldMs, SHIELD_MS);
+});
+
+test('zegar zamraża wszystkich wrogów, ale nie gracza', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const enemy = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  state.tanks.push(enemy);
+  applyPowerup(state, 'clock');
+  assert.equal(enemy.frozenMs, CLOCK_FREEZE_MS);
+  assert.equal(state.player.frozenMs, 0);
+});
+
+test('zamrożenie obejmuje też wrogów pojawiających się w trakcie jego trwania', () => {
+  const state = createGameState({ stageIndex: 0 });
+  applyPowerup(state, 'clock');
+  assert.equal(state.freezeMs, CLOCK_FREEZE_MS);
+});
+
+test('łopata zmienia osłonę bazy na stal i przywraca cegłę po czasie', () => {
+  const state = createGameState({ stageIndex: 0 });
+  applyPowerup(state, 'shovel');
+  for (const [cx, cy] of EAGLE_WALL_CELLS) {
+    assert.equal(tileAt(state.level, cx, cy), TILE.STEEL, `komórka ${cx},${cy}`);
+  }
+  assert.equal(state.shovelMs, SHOVEL_MS);
+  updateShovel(state, SHOVEL_MS);
+  for (const [cx, cy] of EAGLE_WALL_CELLS) {
+    assert.equal(tileAt(state.level, cx, cy), TILE.BRICK, `komórka ${cx},${cy} po wygaśnięciu`);
+  }
+  assert.equal(state.shovelMs, 0);
+});
+
+test('łopata nie odtwarza cegły tam, gdzie osłona była już zniszczona', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const [cx, cy] = EAGLE_WALL_CELLS[0];
+  state.level.cells[cy * GRID + cx] = TILE.EMPTY;
+  applyPowerup(state, 'shovel');
+  updateShovel(state, SHOVEL_MS);
+  assert.equal(tileAt(state.level, cx, cy), TILE.EMPTY);
+});
+
+test('bonus czołgu dodaje życie', () => {
+  const state = createGameState({ stageIndex: 0 });
+  applyPowerup(state, 'tank');
+  assert.equal(state.lives, PLAYER_LIVES + 1);
+});
+
+test('losowa pozycja bonusu jest w polu gry i nie na wodzie ani na bazie', () => {
+  const rows = Array.from({ length: GRID }, () => Array(GRID).fill(' '));
+  rows[24][12] = 'E'; rows[24][13] = 'E'; rows[25][12] = 'E'; rows[25][13] = 'E';
+  for (let cx = 0; cx < GRID; cx += 1) { rows[10][cx] = '~'; rows[11][cx] = '~'; }
+  const level = parseLevel(rows.map((r) => r.join('')).join('\n'), 1);
+  for (let i = 0; i < 200; i += 1) {
+    const spot = randomPowerupSpot(level, Math.random);
+    assert.ok(spot.x >= 0 && spot.x + TANK_PX <= GRID * CELL);
+    assert.ok(spot.y >= 0 && spot.y + TANK_PX <= GRID * CELL);
+    const cy = Math.floor(spot.y / CELL);
+    assert.ok(tileAt(level, Math.floor(spot.x / CELL), cy) !== TILE.WATER);
+    assert.ok(tileAt(level, Math.floor(spot.x / CELL), cy) !== TILE.EAGLE);
+  }
+});
+
+test('createPowerup ustawia rozmiar i rodzaj', () => {
+  const powerup = createPowerup('star', 32, 48);
+  assert.equal(powerup.kind, 'star');
+  assert.deepEqual(powerup.rect, { x: 32, y: 48, w: TANK_PX, h: TANK_PX });
+  assert.equal(powerup.taken, false);
+});

@@ -3,16 +3,16 @@ import {
   KILL_POINTS, CELL, TANK_PX,
 } from './constants.js';
 import { parseLevel, eagleCells } from './level.js';
+import { rectsOverlap } from './collision.js';
 import { STAGE_MAPS, STAGE_ENEMY_MIX } from './levels-data.js';
 // remainingEnemies nie jest jeszcze wywoływane w tym pliku — czeka na warunek
 // zaliczenia planszy (`stageCleared`) w Zadaniu 12.
 import { createSpawner, trySpawn, updateEnemyAI, remainingEnemies } from './enemy-ai.js';
-// upgradeTank nie jest jeszcze wywoływane w tym pliku — czeka na obsługę
-// bonusu-gwiazdy (podniesienie stopnia gracza) w Zadaniu 11.
 import {
-  createTank, moveTank, upgradeTank, giveShield, isShielded, updateTimers,
+  createTank, moveTank, giveShield, isShielded, updateTimers,
 } from './entities/tank.js';
 import { spawnBulletFor, updateBullet } from './entities/bullet.js';
+import { dropPowerup, applyPowerup, updateShovel } from './entities/powerup.js';
 
 // Ile pocisków gracz może mieć jednocześnie w powietrzu przy danym stopniu.
 function maxBullets(tank) {
@@ -62,6 +62,9 @@ export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
     powerups: [],
     effects: [],
     eagleAlive: true,
+    freezeMs: 0,
+    shovelMs: 0,
+    shovelRestore: null,
     pendingPowerup: false,   // zestrzelono błyskającego wroga — bonus czeka na wystawienie
     elapsedMs: 0,
     kills: { basic: 0, fast: 0, power: 0, armor: 0 },
@@ -124,7 +127,11 @@ export function tick(state, dtMs) {
   state.player.moveDir = state.controls.dir;
 
   const spawned = trySpawn(state.spawner, state.level, state.tanks, dtMs);
-  if (spawned) state.tanks.push(spawned);
+  if (spawned) {
+    // Zamrożenie z zegara obejmuje też wrogów pojawiających się w jego trakcie.
+    if (state.freezeMs > 0) spawned.frozenMs = state.freezeMs;
+    state.tanks.push(spawned);
+  }
 
   const targetRect = state.player.dead ? eagleRect(state) : state.player.rect;
   for (const tank of state.tanks) {
@@ -148,6 +155,23 @@ export function tick(state, dtMs) {
     for (const event of events) applyBulletEvent(state, bullet, event);
   }
   state.bullets = state.bullets.filter((b) => !b.dead);
+
+  if (state.pendingPowerup) {
+    state.pendingPowerup = false;
+    dropPowerup(state, state.rng);
+  }
+
+  if (state.freezeMs > 0) state.freezeMs = Math.max(0, state.freezeMs - dtMs);
+  updateShovel(state, dtMs);
+
+  for (const powerup of state.powerups) {
+    if (powerup.taken || state.player.dead) continue;
+    if (rectsOverlap(powerup.rect, state.player.rect)) {
+      powerup.taken = true;
+      applyPowerup(state, powerup.kind);
+    }
+  }
+  state.powerups = state.powerups.filter((p) => !p.taken);
 
   for (const effect of state.effects) effect.msLeft -= dtMs;
   state.effects = state.effects.filter((e) => e.msLeft > 0);
