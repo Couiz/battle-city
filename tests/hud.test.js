@@ -1,10 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ENEMIES_PER_STAGE, HUD_W } from '../js/constants.js';
-import { enemyIconLayout } from '../js/hud.js';
-// Poniższe importy obsługują testy rysowania panelu z dołu pliku.
-import { CANVAS_H, CANVAS_W, FIELD_PX } from '../js/constants.js';
-import { createHud } from '../js/hud.js';
+import {
+  ENEMIES_PER_STAGE, HUD_W, CANVAS_H, CANVAS_W, FIELD_PX,
+} from '../js/constants.js';
+import { enemyIconLayout, createHud } from '../js/hud.js';
 import { BITMAPS } from '../js/sprites.js';
 import { createGameState } from '../js/game.js';
 
@@ -86,8 +85,12 @@ function spriteHeight(name) {
   return BITMAPS[name].length;
 }
 
+// Metryka czcionki brana z prawdziwego glifu, nie przepisana z pamięci.
+const GLYPH_W = spriteWidth('glyph-A');
+const GLYPH_H = spriteHeight('glyph-A');
+
 function textWidth(string, spacing = 1) {
-  return string.length === 0 ? 0 : string.length * (5 + spacing) - spacing;
+  return string.length === 0 ? 0 : string.length * (GLYPH_W + spacing) - spacing;
 }
 
 function renderHud(state) {
@@ -138,7 +141,7 @@ function valueAfter(textCalls, label) {
 test('draw wypisuje liczbę żyć, nigdy ujemną', () => {
   for (const [lives, expected] of [[3, '3'], [1, '1'], [0, '0'], [-1, '0']]) {
     const { sheet } = renderHud(playingState({ lives, stageIndex: 6 }));
-    assert.equal(valueAfter(sheet.textCalls, 'IP'), expected, `dla ${lives} żyć`);
+    assert.equal(valueAfter(sheet.textCalls, '1P'), expected, `dla ${lives} żyć`);
   }
 });
 
@@ -146,7 +149,7 @@ test('draw wypisuje ikonę gracza i etykietę licznika żyć', () => {
   const { sheet } = renderHud(playingState({ lives: 3 }));
 
   assert.equal(sheet.drawCalls.filter((c) => c.name === 'player-0-a').length, 1);
-  assert.ok(sheet.textCalls.some((c) => c.string === 'IP'), 'brak etykiety gracza');
+  assert.ok(sheet.textCalls.some((c) => c.string === '1P'), 'brak etykiety gracza');
 });
 
 test('draw wypisuje numer bieżącej planszy', () => {
@@ -189,11 +192,37 @@ test('draw nie wychodzi poza panel HUD', () => {
   for (const { string, dx, dy, spacing } of sheet.textCalls) {
     assert.ok(dx >= FIELD_PX, `napis ${string} zaczyna się na polu gry: x=${dx}`);
     assert.ok(dx + textWidth(string, spacing) <= CANVAS_W, `napis ${string} wychodzi poza canvas: x=${dx}`);
-    assert.ok(dy >= 0 && dy + 7 <= CANVAS_H, `napis ${string} wychodzi w pionie: y=${dy}`);
+    assert.ok(dy >= 0 && dy + GLYPH_H <= CANVAS_H, `napis ${string} wychodzi w pionie: y=${dy}`);
   }
   for (const { x, w } of ctx.fillRectCalls) {
     assert.ok(x >= FIELD_PX && x + w <= CANVAS_W, `wypełnienie wychodzi poza panel: x=${x} w=${w}`);
   }
+});
+
+// Pozycja licznika żyć musi wynikać z geometrii bloku ikon, a nie być wpisana
+// na sztywno: przy pełnym komplecie ENEMIES_PER_STAGE ikon dolna krawędź bloku
+// ma zostać nad etykietą gracza. Podniesienie ENEMIES_PER_STAGE przy zaszytej
+// współrzędnej wywali ten test, zamiast po cichu nasunąć bloki na siebie.
+test('blok ikon kończy się nad licznikiem żyć przy pełnym komplecie wrogów', () => {
+  const { sheet } = renderHud(playingState({ left: ENEMIES_PER_STAGE }));
+
+  const drawnIcons = sheet.drawCalls.filter((c) => c.name === 'hud-enemy');
+  assert.equal(drawnIcons.length, ENEMIES_PER_STAGE);
+  const iconsBottom = Math.max(...drawnIcons.map((c) => c.dy)) + spriteHeight('hud-enemy');
+  const layoutBottom = Math.max(...enemyIconLayout(ENEMIES_PER_STAGE).map((p) => p.y))
+    + spriteHeight('hud-enemy');
+  assert.equal(iconsBottom, layoutBottom, 'draw rysuje ikony gdzie indziej niż enemyIconLayout');
+
+  const livesLabel = sheet.textCalls.find((c) => c.string === '1P');
+  assert.ok(livesLabel, 'brak etykiety gracza');
+  assert.ok(
+    livesLabel.dy >= iconsBottom,
+    `etykieta żyć (y=${livesLabel.dy}) nachodzi na blok ikon kończący się na y=${iconsBottom}`,
+  );
+
+  // Cały panel poniżej też musi się zmieścić — numer planszy jest najniżej.
+  const lowestText = Math.max(...sheet.textCalls.map((c) => c.dy)) + GLYPH_H;
+  assert.ok(lowestText <= CANVAS_H, `dolny blok panelu wychodzi poza canvas: y2=${lowestText}`);
 });
 
 test('draw maluje tło panelu na całej jego szerokości', () => {

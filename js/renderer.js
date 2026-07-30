@@ -1,4 +1,6 @@
-import { CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS } from './constants.js';
+import {
+  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS, HUD_BG_COLOR,
+} from './constants.js';
 import { tileAt, eagleCells } from './level.js';
 
 const TILE_SPRITE = {
@@ -13,7 +15,7 @@ export function createRenderer(ctx, sheet) {
     clear() {
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-      ctx.fillStyle = '#6b6b6b';
+      ctx.fillStyle = HUD_BG_COLOR;
       ctx.fillRect(FIELD_PX, 0, CANVAS_W - FIELD_PX, CANVAS_H);
     },
 

@@ -9,6 +9,11 @@ export const CANVAS_H = FIELD_PX;
 export const TANK_PX = 16;
 export const BULLET_PX = 4;
 
+// Tło bocznego panelu. Ta sama szarość co ramka wokół pola gry. Panel maluje się
+// dwa razy w klatce: raz w `clear`, raz na końcu w HUD — to drugie malowanie
+// przycina wybuchy 32×32, które przy prawej krawędzi pola wychodzą poza FIELD_PX.
+export const HUD_BG_COLOR = '#6b6b6b';
+
 // Pętla gry
 export const TICK_MS = 1000 / 60;
 export const MAX_CATCHUP_TICKS = 5;
