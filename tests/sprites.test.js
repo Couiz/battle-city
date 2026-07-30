@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PALETTE, BITMAPS, rotateBitmap, bitmapSize, buildSpriteSheet, drawBitmap } from '../js/sprites.js';
+import { INK, ink } from '../js/sprites/palette.js';
 
 const REQUIRED = [
   'tile-brick', 'tile-steel', 'tile-water-0', 'tile-water-1', 'tile-forest', 'tile-ice',
@@ -48,9 +49,14 @@ test('rozmiary sprite\'ów zgodne z rolą', () => {
 });
 
 test('paleta ma unikalne kolory w zapisie szesnastkowym', () => {
-  assert.ok(PALETTE.length >= 8);
+  // Stare bitmapy wciąż odwołują się do indeksów 0-13, więc paleta nie może się skurczyć.
+  assert.ok(PALETTE.length >= 14, `paleta ma tylko ${PALETTE.length} wpisów`);
+  assert.equal(PALETTE[0], '#000000', 'indeks 0 musi być czernią');
   for (const color of PALETTE) assert.match(color, /^#[0-9a-f]{6}$/);
   assert.equal(new Set(PALETTE).size, PALETTE.length);
+  for (const name of Object.keys(INK)) {
+    assert.match(ink(name), /^#[0-9a-f]{6}$/, `INK.${name} wskazuje poza paletę`);
+  }
 });
 
 test('rotateBitmap obraca zgodnie z ruchem wskazówek zegara i wraca po czterech obrotach', () => {
