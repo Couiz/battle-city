@@ -146,9 +146,10 @@ export function tick(state, dtMs) {
   }
   state.bullets = state.bullets.filter((b) => !b.dead);
 
-  if (state.pendingPowerup) {
+  // Zgłoszenie gaśnie dopiero po udanym wystawieniu bonusu. Gdy na planszy nie
+  // ma akurat wolnego miejsca, próbujemy dalej w kolejnych krokach.
+  if (state.pendingPowerup && dropPowerup(state, state.rng)) {
     state.pendingPowerup = false;
-    dropPowerup(state, state.rng);
   }
 
   if (state.freezeMs > 0) state.freezeMs = Math.max(0, state.freezeMs - dtMs);

@@ -1,7 +1,7 @@
 import {
   TANK_PX, CELL, GRID, TILE, SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, POWERUP_POINTS,
 } from '../constants.js';
-import { tileAt, setTile, eagleWallCells } from '../level.js';
+import { tileAt, setTile } from '../level.js';
 import { destroyTank } from '../kill.js';
 import { upgradeTank, giveShield } from './tank.js';
 
@@ -13,6 +13,8 @@ export function createPowerup(kind, x, y) {
 
 // Losuje wolne miejsce: czołg musi móc tam wjechać, więc odrzucamy wodę,
 // stal, cegłę i bazę. Las i lód są dozwolone.
+// Zwraca `null`, jeśli po wyczerpaniu prób nic nie znaleziono — żadnego miejsca
+// „awaryjnego” nie zgadujemy, bo bonus postawiony w murze jest nie do zebrania.
 export function randomPowerupSpot(level, rng = Math.random) {
   const allowed = new Set([TILE.EMPTY, TILE.FOREST, TILE.ICE]);
   for (let attempt = 0; attempt < 500; attempt += 1) {
@@ -22,13 +24,16 @@ export function randomPowerupSpot(level, rng = Math.random) {
       .every(([dx, dy]) => allowed.has(tileAt(level, cx + dx, cy + dy)));
     if (fits) return { x: cx * CELL, y: cy * CELL };
   }
-  // Awaryjnie lewy górny róg — zawsze przejezdny na każdej zwalidowanej planszy.
-  return { x: 0, y: 0 };
+  return null;
 }
 
+// Zwraca `null`, gdy nie ma gdzie postawić bonusu. Wołający zostawia wtedy
+// zgłoszenie w mocy i spróbuje w następnym kroku — plansza się zmienia, więc
+// miejsce może się zwolnić.
 export function dropPowerup(state, rng = Math.random) {
   const kind = POWERUP_KINDS[Math.floor(rng() * POWERUP_KINDS.length)];
   const spot = randomPowerupSpot(state.level, rng);
+  if (!spot) return null;
   // Na planszy jest najwyżej jeden bonus, jak w oryginale.
   state.powerups.length = 0;
   const powerup = createPowerup(kind, spot.x, spot.y);
@@ -59,13 +64,17 @@ export function applyPowerup(state, kind) {
       if (tank.side === 'enemy' && !tank.dead) tank.frozenMs = CLOCK_FREEZE_MS;
     }
   } else if (kind === 'shovel') {
-    // Mur bierzemy z planszy, więc łopata działa na każdej mapie niezależnie od
-    // kształtu osłony. Zapamiętujemy komórkę razem z jej kaflem, żeby po
-    // wygaśnięciu odtworzyć dokładnie ten stan, a nie „dorabiać” cegieł, które
-    // gracz stracił wcześniej.
-    state.shovelRestore = eagleWallCells(state.level)
-      .map(({ cx, cy }) => ({ cx, cy, tile: tileAt(state.level, cx, cy) }));
-    for (const { cx, cy } of state.shovelRestore) setTile(state.level, cx, cy, TILE.STEEL);
+    // Mur bierzemy z `level.wallCells`, wyznaczonego z nietkniętej mapy, więc
+    // łopata działa na każdej planszy i zatyka też dziury wystrzelone wcześniej.
+    // Migawkę robimy tylko wtedy, gdy żadna łopata nie działa: druga łopata
+    // podniesiona w trakcie pierwszej ma jedynie przedłużyć efekt. Gdyby
+    // zapisała stan bieżący, zapamiętałaby stal postawioną przez pierwszą
+    // łopatę jako stan pierwotny i mur zostałby stalowy na zawsze.
+    if (state.shovelMs <= 0) {
+      state.shovelRestore = state.level.wallCells
+        .map(({ cx, cy }) => ({ cx, cy, tile: tileAt(state.level, cx, cy) }));
+    }
+    for (const { cx, cy } of state.level.wallCells) setTile(state.level, cx, cy, TILE.STEEL);
     state.shovelMs = SHOVEL_MS;
   } else if (kind === 'tank') {
     state.lives += 1;

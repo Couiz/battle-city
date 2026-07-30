@@ -45,6 +45,8 @@ export function parseLevel(text, stageNumber) {
   }
   const level = { stage: stageNumber, cells };
   validateEagle(level, stageNumber);
+  // Mur bazy liczymy raz, na nietkniętej mapie — patrz `computeWallCells`.
+  level.wallCells = computeWallCells(level);
   return level;
 }
 
@@ -96,16 +98,22 @@ export function eagleCells(level) {
   return cells;
 }
 
-// Ile komórek wokół bloku orła obejmuje pas przeszukiwany w poszukiwaniu muru.
-// Dwie wystarczą na dwuwarstwową osłonę z map, a jednocześnie pas nie sięga
-// cegieł stojących gdzie indziej na planszy.
+// Twarde ograniczenie zasięgu muru: ile komórek od bloku orła może sięgać
+// osłona. Dwie mieszczą dwuwarstwowy mur z map, a jednocześnie osłona sklejona
+// z większą konstrukcją nie wciągnie pół planszy.
 const EAGLE_WALL_MARGIN = 2;
 
-// Mur osłaniający bazę wyznaczamy z planszy, a nie ze stałej listy komórek:
-// każda plansza rysuje osłonę sama i może dać jej inny kształt czy grubość,
-// więc lista wpisana na sztywno rozjechałaby się przy kolejnych mapach.
-// Murem jest każda cegła i stal w pasie wokół orła; same komórki orła nie.
-export function eagleWallCells(level) {
+// Mur osłaniający bazę wyznaczamy raz, w `parseLevel`, na **nietkniętej** mapie
+// i zapamiętujemy w `level.wallCells`. Trzy powody:
+// 1. Każda plansza rysuje osłonę sama i może dać jej inny kształt czy grubość,
+//    więc lista komórek wpisana na sztywno rozjechałaby się przy kolejnych mapach.
+// 2. Liczymy przed jakąkolwiek zmianą w rozgrywce, więc komórka wystrzelona
+//    przez gracza nadal należy do muru i łopata potrafi ją zatkać stalą —
+//    tak jak w oryginale.
+// 3. Rozrost jest 4-spójny i idzie wyłącznie przez cegłę i stal, więc zwykły
+//    mur labiryntu stojący przypadkiem obok bazy nie wpada do zbioru; sama
+//    bliskość nie wystarczy, komórka musi się trzymać osłony.
+function computeWallCells(level) {
   const eagle = eagleCells(level);
   if (!eagle.length) return [];
   const minX = Math.max(0, Math.min(...eagle.map((c) => c.cx)) - EAGLE_WALL_MARGIN);
@@ -113,14 +121,30 @@ export function eagleWallCells(level) {
   const minY = Math.max(0, Math.min(...eagle.map((c) => c.cy)) - EAGLE_WALL_MARGIN);
   const maxY = Math.min(GRID - 1, Math.max(...eagle.map((c) => c.cy)) + EAGLE_WALL_MARGIN);
 
-  const cells = [];
-  for (let cy = minY; cy <= maxY; cy += 1) {
-    for (let cx = minX; cx <= maxX; cx += 1) {
-      const tile = tileAt(level, cx, cy);
-      if (tile === TILE.BRICK || tile === TILE.STEEL) cells.push({ cx, cy });
-    }
+  const found = new Set();
+  const queue = [];
+  // Do muru wchodzi tylko cegła i stal w dozwolonym pasie — komórki samego orła
+  // mają kafel EAGLE, więc odpadają tu same z siebie.
+  function visit(cx, cy) {
+    const key = `${cx},${cy}`;
+    if (found.has(key)) return;
+    if (cx < minX || cx > maxX || cy < minY || cy > maxY) return;
+    const tile = tileAt(level, cx, cy);
+    if (tile !== TILE.BRICK && tile !== TILE.STEEL) return;
+    found.add(key);
+    queue.push({ cx, cy });
   }
-  return cells;
+
+  // Zarodki: komórki stykające się bokiem z blokiem orła.
+  for (const { cx, cy } of eagle) {
+    visit(cx - 1, cy); visit(cx + 1, cy); visit(cx, cy - 1); visit(cx, cy + 1);
+  }
+  for (let i = 0; i < queue.length; i += 1) {
+    const { cx, cy } = queue[i];
+    visit(cx - 1, cy); visit(cx + 1, cy); visit(cx, cy - 1); visit(cx, cy + 1);
+  }
+  // Kolejność wierszami, żeby zbiór nie zależał od przebiegu wypełniania.
+  return queue.sort((a, b) => (a.cy - b.cy) || (a.cx - b.cx));
 }
 
 export function cellRect(cx, cy) {
