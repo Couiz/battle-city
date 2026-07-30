@@ -1,6 +1,8 @@
 import { CANVAS_W, CANVAS_H, TICK_MS, MAX_CATCHUP_TICKS } from './constants.js';
+import { buildSpriteSheet } from './sprites.js';
+import { createRenderer } from './renderer.js';
+import { createGameState, tick } from './game.js';
 
-// Skaluje canvas całkowitą wielokrotnością, żeby piksele pozostały ostre.
 export function scaleCanvas(canvas, viewport = window) {
   const scale = Math.max(1, Math.floor(Math.min(
     viewport.innerWidth / CANVAS_W,
@@ -11,12 +13,9 @@ export function scaleCanvas(canvas, viewport = window) {
   return scale;
 }
 
-// Pętla ze stałym krokiem logiki. Limit nadrabiania chroni przed skokiem
-// encji po powrocie do karty, która była w tle.
 export function startLoop(step, draw) {
   let previous = performance.now();
   let debt = 0;
-
   function frame(now) {
     debt += now - previous;
     previous = now;
@@ -35,11 +34,26 @@ export function startLoop(step, draw) {
 
 const canvas = document.getElementById('screen');
 const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
 scaleCanvas(canvas);
 window.addEventListener('resize', () => scaleCanvas(canvas));
 
-// Tymczasowy rysunek — zastąpiony rendererem w zadaniu 5.
-ctx.fillStyle = '#000';
-ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-ctx.fillStyle = '#e7c25b';
-ctx.fillRect(4, 4, 8, 8);
+const sheet = buildSpriteSheet((w, h) => {
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  return off;
+});
+const renderer = createRenderer(ctx, sheet);
+const state = createGameState({ stageIndex: 0 });
+
+startLoop(
+  (dt) => tick(state, dt),
+  () => {
+    const waterFrame = Math.floor(state.elapsedMs / 300) % 2;
+    renderer.clear();
+    renderer.drawTerrain(state.level, waterFrame);
+    renderer.drawEagle(state.level, state.eagleAlive);
+    renderer.drawForestOverlay(state.level);
+  },
+);
