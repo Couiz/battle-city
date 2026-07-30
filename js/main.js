@@ -3,6 +3,7 @@ import { buildSpriteSheet } from './sprites.js';
 import { createRenderer } from './renderer.js';
 import { createGameState, tick } from './game.js';
 import { createInput } from './input.js';
+import { createHud } from './hud.js';
 
 // Skaluje canvas całkowitą wielokrotnością, żeby piksele pozostały ostre.
 export function scaleCanvas(canvas, viewport = window) {
@@ -49,6 +50,7 @@ const sheet = buildSpriteSheet((w, h) => {
   return off;
 });
 const renderer = createRenderer(ctx, sheet);
+const hud = createHud(ctx, sheet);
 const state = createGameState({ stageIndex: 0 });
 
 const input = createInput(window);
@@ -71,5 +73,6 @@ startLoop(
     renderer.drawEagle(state.level, state.eagleAlive);
     renderer.drawForestOverlay(state.level);
     renderer.drawEffects(state.effects);
+    hud.draw(state);
   },
 );
