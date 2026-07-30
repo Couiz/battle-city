@@ -68,7 +68,18 @@ startLoop(
     state.controls.shoot = input.isShooting();
     tick(state, dt);
     if (input.consumeAction('mute')) audio.toggleMute();
-    for (const name of state.sounds) audio.play(name);
+    // Osłona jest celowa. `audio.play` świadomie rzuca przy nieznanej nazwie —
+    // literówka w `state.sounds` ma wysypać test głośno, zamiast po cichu
+    // wyciszyć efekt. W przeglądarce nie wolno jej jednak zabić klatki: awaria
+    // dźwięku ma kosztować dźwięk, a nie zatrzymać pętlę renderowania. Błąd
+    // ląduje w konsoli, więc pozostaje widoczny przy pracy nad grą.
+    for (const name of state.sounds) {
+      try {
+        audio.play(name);
+      } catch (error) {
+        console.error('audio:', error);
+      }
+    }
     audio.setEngine(state.player.dead ? 'off' : (state.player.moving ? 'move' : 'idle'));
   },
   () => {

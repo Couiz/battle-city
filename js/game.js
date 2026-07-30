@@ -128,7 +128,6 @@ export function hitTank(state, tank) {
   if (tank.armorHits > 0) return false;
 
   destroyTank(state, tank);
-  state.sounds.push(tank.side === 'player' ? 'explode-player' : 'explode-enemy');
   return true;
 }
 

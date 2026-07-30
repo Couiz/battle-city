@@ -430,6 +430,66 @@ test('strzał i wybuchy trafiają na listę dźwięków', () => {
   assert.deepEqual(state.sounds, ['explode-player']);
 });
 
+test('zestrzelenie pociskiem zgłasza wybuch dokładnie raz', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const enemy = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  state.tanks.push(enemy);
+
+  state.sounds.length = 0;
+  assert.equal(hitTank(state, enemy), true);
+  assert.deepEqual(state.sounds, ['explode-enemy'], 'jedno zestrzelenie, jeden dźwięk');
+
+  // Kolejne trafienie martwego czołgu nie może dołożyć drugiego wybuchu.
+  assert.equal(hitTank(state, enemy), false);
+  assert.deepEqual(state.sounds, ['explode-enemy']);
+});
+
+test('zestrzelenie gracza zgłasza explode-player dokładnie raz', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.player.shieldMs = 0;
+  state.sounds.length = 0;
+  assert.equal(hitTank(state, state.player), true);
+  assert.deepEqual(state.sounds, ['explode-player']);
+  assert.equal(hitTank(state, state.player), false);
+  assert.deepEqual(state.sounds, ['explode-player']);
+});
+
+// Granat idzie do `destroyTank` z pominięciem `hitTank`, więc dźwięk musi
+// mieszkać we wspólnej ścieżce zabicia, nie w jednym z wołających.
+test('granat zgłasza wybuch każdego zestrzelonego wroga', () => {
+  const state = createGameState({ stageIndex: 0 });
+  for (let i = 0; i < 3; i += 1) {
+    state.tanks.push(createTank({
+      side: 'enemy', kind: 'basic', x: (2 + i) * CELL, y: 4 * CELL, dir: DIR.DOWN,
+    }));
+  }
+  state.sounds.length = 0;
+  applyPowerup(state, 'grenade');
+  assert.deepEqual(state.sounds, ['explode-enemy', 'explode-enemy', 'explode-enemy', 'powerup-take']);
+});
+
+test('granat zabija pancernego wroga i też go słychać', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const armor = createTank({ side: 'enemy', kind: 'armor', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  state.tanks.push(armor);
+  state.sounds.length = 0;
+  applyPowerup(state, 'grenade');
+  assert.equal(armor.dead, true);
+  assert.equal(state.sounds.filter((n) => n === 'explode-enemy').length, 1);
+});
+
+test('granat nie budzi gracza ani migającego wroga', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const blinking = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  blinking.spawnBlinkMs = 500;
+  state.tanks.push(blinking);
+  state.player.shieldMs = 0;
+  state.sounds.length = 0;
+  applyPowerup(state, 'grenade');
+  assert.equal(state.player.dead, false);
+  assert.deepEqual(state.sounds, ['powerup-take'], 'nie ma czego wysadzać');
+});
+
 test('trafienie bez zabicia nie zgłasza wybuchu', () => {
   const state = createGameState({ stageIndex: 0 });
   const armor = createTank({ side: 'enemy', kind: 'armor', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
@@ -503,7 +563,21 @@ test('audio.js nie dotyka DOM, a game.js nie importuje audio.js', () => {
   assert.ok(!/\bdocument\b/.test(audioSource), 'audio.js nie może sięgać do document');
   assert.ok(!/\bwindow\b/.test(audioSource), 'audio.js nie może sięgać do window');
 
-  const gameSource = readFileSync(new URL('../js/game.js', import.meta.url), 'utf8');
-  assert.ok(!/from\s+['"][^'"]*audio\.js['"]/.test(gameSource),
-    'game.js nie może importować audio.js');
+  for (const module of ['../js/game.js', '../js/kill.js', '../js/entities/powerup.js']) {
+    const source = readFileSync(new URL(module, import.meta.url), 'utf8');
+    assert.ok(!/from\s+['"][^'"]*audio\.js['"]/.test(source),
+      `${module} nie może importować audio.js`);
+  }
+});
+
+// `main.js` nie da się zaimportować w Node (sięga do `document` już przy
+// wczytaniu), więc osłonę drenażu dźwięków pinujemy na poziomie źródła.
+test('pętla główna łapie wyjątek z warstwy audio', () => {
+  const source = readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+  const drain = source.match(/for \(const name of state\.sounds\) \{[\s\S]*?\n {4}\}/);
+  assert.ok(drain, 'nie znaleziono pętli opróżniającej state.sounds w main.js');
+  assert.ok(/try \{/.test(drain[0]) && /\} catch/.test(drain[0]),
+    'audio.play musi być wołane w try/catch, żeby błąd nie zabił klatki');
+  assert.ok(/console\.error/.test(drain[0]),
+    'złapany błąd audio musi być widoczny w konsoli');
 });
