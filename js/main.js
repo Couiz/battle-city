@@ -1,7 +1,10 @@
-import { CANVAS_W, CANVAS_H, TICK_MS, MAX_CATCHUP_TICKS } from './constants.js';
+import {
+  CANVAS_W, CANVAS_H, TICK_MS, MAX_CATCHUP_TICKS, CURTAIN_MS, GAMEOVER_MS,
+} from './constants.js';
 import { buildSpriteSheet } from './sprites.js';
 import { createRenderer } from './renderer.js';
-import { createGameState, tick } from './game.js';
+import { createApp, createScreenRenderer } from './screens.js';
+import { createStorage } from './storage.js';
 import { createInput } from './input.js';
 import { createHud } from './hud.js';
 import { createAudio } from './audio.js';
@@ -52,7 +55,8 @@ const sheet = buildSpriteSheet((w, h) => {
 });
 const renderer = createRenderer(ctx, sheet);
 const hud = createHud(ctx, sheet);
-const state = createGameState({ stageIndex: 0 });
+const app = createApp({ storage: createStorage() });
+const screens = createScreenRenderer(ctx, sheet);
 
 const input = createInput(window);
 input.attach();
@@ -67,7 +71,7 @@ const audio = createAudio({ createContext: () => new (window.AudioContext ?? win
 window.addEventListener('keydown', () => audio.unlock());
 
 // Awaria dźwięku ma kosztować dźwięk, a nie zatrzymać pętlę renderowania.
-// Osłaniamy wszystkie trzy wywołania warstwy audio, każde osobno, żeby jeden
+// Osłaniamy wszystkie wywołania warstwy audio, każde osobno, żeby jeden
 // błąd nie uciszył reszty kroku:
 //   - `play` świadomie rzuca przy nieznanej nazwie (literówka w `state.sounds`
 //     ma wysypać test głośno, zamiast po cichu wyciszyć efekt),
@@ -86,14 +90,40 @@ function safeAudio(action) {
 
 startLoop(
   (dt) => {
-    state.controls.dir = input.direction();
-    state.controls.shoot = input.isShooting();
-    tick(state, dt);
+    // `mute` czytamy przed `app.step`, bo KeyM nie jest akcją menu i nie ma z nią
+    // konfliktu; `start`, `up` i `down` konsumuje wyłącznie maszyna stanów.
     if (input.consumeAction('mute')) safeAudio(() => audio.toggleMute());
-    for (const name of state.sounds) safeAudio(() => audio.play(name));
-    safeAudio(() => audio.setEngine(state.player.dead ? 'off' : (state.player.moving ? 'move' : 'idle')));
+    if (app.state) {
+      app.state.controls.dir = input.direction();
+      app.state.controls.shoot = input.isShooting();
+    }
+    app.step(dt, input);
+    if (app.state) {
+      for (const name of app.state.sounds) safeAudio(() => audio.play(name));
+      // Czyścimy po odtworzeniu — na pauzie tick nie działa i dźwięk
+      // powtarzałby się w każdej klatce.
+      app.state.sounds.length = 0;
+      safeAudio(() => audio.setEngine(
+        app.screen !== 'playing' || app.state.player.dead
+          ? 'off'
+          : (app.state.player.moving ? 'move' : 'idle'),
+      ));
+    } else {
+      safeAudio(() => audio.setEngine('off'));
+    }
   },
   () => {
+    const view = app.view();
+    if (view.screen === 'title') {
+      screens.drawTitle(view);
+      return;
+    }
+    if (view.screen === 'cleared') {
+      screens.drawCleared(view);
+      return;
+    }
+
+    const state = app.state;
     const waterFrame = Math.floor(state.elapsedMs / 300) % 2;
     renderer.clear();
     renderer.drawTerrain(state.level, waterFrame);
@@ -105,5 +135,9 @@ startLoop(
     renderer.drawForestOverlay(state.level);
     renderer.drawEffects(state.effects);
     hud.draw(state);
+
+    if (view.screen === 'curtain') screens.drawCurtain(view, CURTAIN_MS);
+    if (view.screen === 'paused') screens.drawPause(view);
+    if (view.screen === 'gameover') screens.drawGameOver(view, GAMEOVER_MS);
   },
 );

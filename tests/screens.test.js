@@ -1,0 +1,607 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  STAGE_COUNT, CURTAIN_MS, CLEARED_HOLD_MS, GAMEOVER_MS, PLAYER_LIVES,
+  PAUSE_BLINK_MS, FIELD_PX, CANVAS_W, CANVAS_H,
+} from '../js/constants.js';
+import { createApp, createScreenRenderer } from '../js/screens.js';
+import { BITMAPS } from '../js/sprites.js';
+
+// Atrapa wejścia: kolejkuje akcje do skonsumowania w kolejnym kroku.
+function fakeInput() {
+  const queued = new Set();
+  return {
+    queue(name) { queued.add(name); },
+    consumeAction(name) {
+      if (!queued.has(name)) return false;
+      queued.delete(name);
+      return true;
+    },
+    direction() { return null; },
+    isShooting() { return false; },
+  };
+}
+
+function memoryStorage() {
+  let best = 0;
+  return { get: () => best, set: (v) => (v > best ? ((best = v), true) : false) };
+}
+
+const app = () => createApp({ storage: memoryStorage(), rng: () => 0.5 });
+
+function advance(instance, input, ms, stepMs = 16) {
+  for (let elapsed = 0; elapsed < ms; elapsed += stepMs) instance.step(stepMs, input);
+}
+
+test('gra startuje na ekranie tytułowym z planszą 1', () => {
+  const instance = app();
+  assert.equal(instance.screen, 'title');
+  assert.equal(instance.startStageIndex, 0);
+  assert.equal(instance.view().hiScore, 0);
+});
+
+test('na ekranie tytułowym da się wybrać planszę startową w zakresie 1-35', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('down');
+  instance.step(16, input);
+  assert.equal(instance.startStageIndex, 1);
+  for (let i = 0; i < 100; i += 1) { input.queue('down'); instance.step(16, input); }
+  assert.equal(instance.startStageIndex, STAGE_COUNT - 1, 'wybór nie wychodzi za planszę 35');
+  for (let i = 0; i < 100; i += 1) { input.queue('up'); instance.step(16, input); }
+  assert.equal(instance.startStageIndex, 0, 'wybór nie schodzi pod planszę 1');
+});
+
+test('Enter na ekranie tytułowym zaczyna kurtynę, a potem rozgrywkę', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'curtain');
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.screen, 'playing');
+  assert.equal(instance.state.lives, PLAYER_LIVES);
+});
+
+test('rozgrywka startuje od wybranej planszy', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('down');
+  instance.step(16, input);
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.state.stageIndex, 1);
+  assert.equal(instance.view().stageNumber, 2);
+});
+
+test('Enter w trakcie gry przełącza pauzę w obie strony', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.screen, 'playing');
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'paused');
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'playing');
+});
+
+test('pauza wstrzymuje logikę gry', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  input.queue('start');
+  instance.step(16, input);
+  const before = instance.state.elapsedMs;
+  advance(instance, input, 500);
+  assert.equal(instance.state.elapsedMs, before, 'czas gry nie płynie na pauzie');
+});
+
+test('zaliczona plansza pokazuje podsumowanie, potem kolejną planszę', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
+  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  instance.step(16, input);
+  assert.equal(instance.screen, 'cleared');
+  const tally = instance.view().tally;
+  assert.equal(tally.length, 4);
+  advance(instance, input, CLEARED_HOLD_MS + 32);
+  assert.equal(instance.screen, 'curtain');
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.screen, 'playing');
+  assert.equal(instance.state.stageIndex, 1);
+});
+
+test('zniszczenie bazy prowadzi do game over i powrotu na ekran tytułowy', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.eagleAlive = false;
+  instance.step(16, input);
+  assert.equal(instance.screen, 'gameover');
+  advance(instance, input, GAMEOVER_MS + 32);
+  assert.equal(instance.screen, 'title');
+});
+
+test('rekord zapisuje się po zakończeniu gry', () => {
+  const storage = memoryStorage();
+  const instance = createApp({ storage, rng: () => 0.5 });
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.score = 7777;
+  instance.state.eagleAlive = false;
+  instance.step(16, input);
+  assert.equal(storage.get(), 7777);
+  advance(instance, input, GAMEOVER_MS + 32);
+  assert.equal(instance.view().hiScore, 7777);
+});
+
+test('niższy wynik nie nadpisuje rekordu', () => {
+  const storage = memoryStorage();
+  storage.set(9000);
+  const instance = createApp({ storage, rng: () => 0.5 });
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.score = 100;
+  instance.state.eagleAlive = false;
+  instance.step(16, input);
+  assert.equal(storage.get(), 9000);
+});
+
+test('nowa gra po game over startuje z zerowym wynikiem i pełnymi życiami', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.score = 5000;
+  instance.state.lives = 0;
+  instance.state.eagleAlive = false;
+  instance.step(16, input);
+  advance(instance, input, GAMEOVER_MS + 32);
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.state.score, 0);
+  assert.equal(instance.state.lives, PLAYER_LIVES);
+});
+
+test('po planszy 35 gra wraca na planszę 1, zachowując wynik', () => {
+  const instance = app();
+  const input = fakeInput();
+  for (let i = 0; i < STAGE_COUNT - 1; i += 1) { input.queue('down'); instance.step(16, input); }
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.view().stageNumber, STAGE_COUNT);
+  instance.state.score = 1234;
+  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
+  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  instance.step(16, input);
+  advance(instance, input, CLEARED_HOLD_MS + CURTAIN_MS + 64);
+  assert.equal(instance.view().stageNumber, 1);
+  assert.equal(instance.state.score, 1234);
+});
+
+test('stałe ekranów mają wartości z planu i są liczone w milisekundach', () => {
+  assert.deepEqual(
+    { CURTAIN_MS, CLEARED_HOLD_MS, GAMEOVER_MS, PAUSE_BLINK_MS },
+    {
+      CURTAIN_MS: 1500, CLEARED_HOLD_MS: 3000, GAMEOVER_MS: 3000, PAUSE_BLINK_MS: 400,
+    },
+  );
+});
+
+// --- pokrycie rysowania ekranów -------------------------------------------
+// Ten sam wzorzec atrap co w tests/hud.test.js i tests/renderer.test.js: atrapa
+// arkusza zapisuje wywołania text/draw, atrapa kontekstu — fillRect razem
+// z obowiązującym w tej chwili fillStyle.
+
+class RecordingSheet {
+  constructor() {
+    this.textCalls = [];
+    this.drawCalls = [];
+  }
+
+  draw(ctx, name, dx, dy, quarterTurns = 0) {
+    this.drawCalls.push({ name, dx, dy, quarterTurns });
+  }
+
+  text(ctx, string, dx, dy, spacing = 1) {
+    this.textCalls.push({ string, dx, dy, spacing });
+  }
+}
+
+class RecordingContext {
+  constructor() {
+    this.fillRectCalls = [];
+    this.fillStyle = '#000';
+  }
+
+  fillRect(x, y, w, h) {
+    this.fillRectCalls.push({
+      x, y, w, h, fillStyle: this.fillStyle,
+    });
+  }
+}
+
+function recorder() {
+  const ctx = new RecordingContext();
+  const sheet = new RecordingSheet();
+  return { ctx, sheet, screens: createScreenRenderer(ctx, sheet) };
+}
+
+// Ta sama wysyłka co w pętli rysowania w js/main.js — jeden ekran, jedna metoda.
+function drawScreen(screens, view) {
+  if (view.screen === 'title') screens.drawTitle(view);
+  else if (view.screen === 'cleared') screens.drawCleared(view);
+  else if (view.screen === 'curtain') screens.drawCurtain(view, CURTAIN_MS);
+  else if (view.screen === 'paused') screens.drawPause(view);
+  else if (view.screen === 'gameover') screens.drawGameOver(view, GAMEOVER_MS);
+}
+
+// Zbiór znaków, które arkusz naprawdę potrafi narysować — czytany z BITMAPS,
+// a nie przepisany z pamięci. `sheet.text` rzuca `nieznany sprite:` na wszystkim
+// innym, więc jeden wykrzyknik albo polski ogonek wysypuje pętlę renderowania.
+const GLYPHS = new Set(
+  Object.keys(BITMAPS).filter((name) => name.startsWith('glyph-')).map((name) => name.slice(6)),
+);
+
+function unknownChars(string) {
+  return [...string.toUpperCase()].filter((char) => char !== ' ' && !GLYPHS.has(char));
+}
+
+// Środek napisu w polu gry, liczony z metryki czcionki wziętej z arkusza.
+const TEXT_ADVANCE = BITMAPS['glyph-A'][0].length + 1;
+
+function textWidth(string) {
+  return string.length * TEXT_ADVANCE - 1;
+}
+
+function isCentered({ string, dx }) {
+  return Math.abs((dx + textWidth(string) / 2) - FIELD_PX / 2) <= 1;
+}
+
+test('arkusz zna wszystkie znaki, których używają ekrany', () => {
+  // Test testu: gdyby GLYPHS albo unknownChars milcząco przepuszczały wszystko,
+  // poniższe asercje na pustych listach nic by nie znaczyły.
+  assert.ok(GLYPHS.size >= 37, `oczekiwano co najmniej 37 glifów, jest ${GLYPHS.size}`);
+  assert.deepEqual(unknownChars('OK 1990-'), []);
+  assert.deepEqual(unknownChars('PAUZA!'), ['!']);
+  assert.deepEqual(unknownChars('ZALICZONE PLANSZĘ'), ['Ę']);
+});
+
+test('każdy napis ekranu tytułowego składa się ze znanych znaków', () => {
+  for (const hiScore of [0, 7, 999999, Number.MAX_SAFE_INTEGER]) {
+    for (const startStageNumber of [1, 9, STAGE_COUNT]) {
+      const { sheet, screens } = recorder();
+      screens.drawTitle({ screen: 'title', hiScore, startStageNumber });
+      assert.ok(sheet.textCalls.length > 0, 'ekran tytułowy nic nie narysował');
+      for (const call of sheet.textCalls) {
+        assert.deepEqual(unknownChars(call.string), [], `nieznany znak w "${call.string}"`);
+      }
+    }
+  }
+});
+
+test('ekran tytułowy czyści cały canvas i pokazuje rekord, planszę i sterowanie', () => {
+  const { ctx, sheet, screens } = recorder();
+  screens.drawTitle({ screen: 'title', hiScore: 12300, startStageNumber: 7 });
+
+  assert.deepEqual(ctx.fillRectCalls, [{
+    x: 0, y: 0, w: CANVAS_W, h: CANVAS_H, fillStyle: '#000',
+  }], 'tło musi zakryć także panel boczny');
+
+  assert.deepEqual(sheet.textCalls.map((c) => c.string), [
+    'TANK 1990', 'HI-SCORE 12300', 'STAGE 7', 'UP DOWN SELECT', 'ENTER START', 'M MUTE',
+  ]);
+  const ys = sheet.textCalls.map((c) => c.dy);
+  assert.deepEqual([...ys].sort((a, b) => a - b), ys, 'wiersze idą z góry na dół');
+  for (const call of sheet.textCalls) {
+    assert.ok(isCentered(call), `napis "${call.string}" nie jest wyśrodkowany (dx=${call.dx})`);
+    assert.ok(call.dy >= 0 && call.dy + BITMAPS['glyph-A'].length <= CANVAS_H, 'napis w kadrze');
+  }
+});
+
+test('kurtyna zasuwa się w pierwszej połowie, a numer planszy pokazuje po zamknięciu', () => {
+  const half = FIELD_PX / 2;
+  const samples = [0, CURTAIN_MS / 4, CURTAIN_MS / 2, CURTAIN_MS - 1];
+  const heights = [];
+  for (const screenMs of samples) {
+    const { ctx, sheet, screens } = recorder();
+    screens.drawCurtain({ screen: 'curtain', screenMs, stageNumber: 12 }, CURTAIN_MS);
+
+    assert.equal(ctx.fillRectCalls.length, 2, 'zawsze dwie zasłony');
+    const [top, bottom] = ctx.fillRectCalls;
+    assert.equal(top.fillStyle, '#6b6b6b');
+    assert.deepEqual({ x: top.x, y: top.y, w: top.w }, { x: 0, y: 0, w: FIELD_PX });
+    assert.equal(top.h, bottom.h, 'obie zasłony tej samej wysokości');
+    assert.equal(bottom.y, FIELD_PX - bottom.h, 'dolna zasłona wjeżdża od dołu');
+    assert.ok(top.h <= half, 'zasłona nie przekracza połowy pola');
+    heights.push(top.h);
+
+    const closed = screenMs >= CURTAIN_MS / 2;
+    assert.deepEqual(
+      sheet.textCalls.map((c) => c.string),
+      closed ? ['STAGE 12'] : [],
+      `dla screenMs=${screenMs}`,
+    );
+    for (const call of sheet.textCalls) {
+      assert.deepEqual(unknownChars(call.string), []);
+      assert.ok(isCentered(call), 'numer planszy wyśrodkowany');
+    }
+  }
+  assert.deepEqual(heights, [0, half / 2, half, half], 'zasłony domykają się liniowo');
+});
+
+test('numer planszy na kurtynie nigdy nie wychodzi poza znane cyfry', () => {
+  for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber += 1) {
+    const { sheet, screens } = recorder();
+    screens.drawCurtain({ screen: 'curtain', screenMs: CURTAIN_MS, stageNumber }, CURTAIN_MS);
+    assert.deepEqual(sheet.textCalls.map((c) => c.string), [`STAGE ${stageNumber}`]);
+    assert.deepEqual(unknownChars(sheet.textCalls[0].string), []);
+  }
+});
+
+test('napis PAUSE miga z okresem dwóch PAUSE_BLINK_MS', () => {
+  const visible = [];
+  for (let screenMs = 0; screenMs < PAUSE_BLINK_MS * 4; screenMs += PAUSE_BLINK_MS / 2) {
+    const { sheet, screens } = recorder();
+    screens.drawPause({ screen: 'paused', screenMs });
+    if (sheet.textCalls.length) {
+      assert.deepEqual(sheet.textCalls.map((c) => c.string), ['PAUSE']);
+      assert.deepEqual(unknownChars('PAUSE'), []);
+      assert.ok(isCentered(sheet.textCalls[0]), 'PAUSE wyśrodkowany');
+      visible.push(true);
+    } else {
+      visible.push(false);
+    }
+  }
+  assert.deepEqual(visible, [
+    false, false, true, true,
+    false, false, true, true,
+  ], 'pół okresu widoczny, pół schowany');
+});
+
+test('pauza nie zamalowuje planszy — rysuje się na wierzchu rozgrywki', () => {
+  const { ctx, screens } = recorder();
+  screens.drawPause({ screen: 'paused', screenMs: PAUSE_BLINK_MS });
+  assert.deepEqual(ctx.fillRectCalls, [], 'żadnego tła pod napisem');
+});
+
+test('podsumowanie planszy wypisuje cztery wiersze zestrzeleń i sumę', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.kills = { basic: 3, fast: 2, power: 1, armor: 4 };
+
+  const view = { ...instance.view(), screen: 'cleared', hiScore: 20000 };
+  const { ctx, sheet, screens } = recorder();
+  screens.drawCleared(view);
+
+  assert.deepEqual(ctx.fillRectCalls, [{
+    x: 0, y: 0, w: CANVAS_W, h: CANVAS_H, fillStyle: '#000',
+  }]);
+
+  assert.deepEqual(sheet.textCalls.map((c) => c.string), [
+    'HI-SCORE',
+    '20000',
+    'STAGE 1',
+    '  300', 'PTS 3 X 100',
+    '  400', 'PTS 2 X 200',
+    '  300', 'PTS 1 X 300',
+    ' 1600', 'PTS 4 X 400',
+    'TOTAL 2600',
+  ]);
+  for (const call of sheet.textCalls) {
+    assert.deepEqual(unknownChars(call.string), [], `nieznany znak w "${call.string}"`);
+    assert.ok(call.dx >= 0 && call.dx + textWidth(call.string) <= CANVAS_W, 'napis w kadrze');
+  }
+
+  const rows = sheet.textCalls.slice(3, 11);
+  for (let i = 0; i < rows.length; i += 2) {
+    assert.equal(rows[i].dy, rows[i + 1].dy, 'punkty i mnożnik w jednym wierszu');
+    assert.ok(rows[i].dx < rows[i + 1].dx, 'punkty po lewej, mnożnik po prawej');
+  }
+});
+
+test('podsumowanie bez zestrzeleń pokazuje same zera, nie puste pola', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+
+  const { sheet, screens } = recorder();
+  screens.drawCleared({ ...instance.view(), screen: 'cleared' });
+  assert.deepEqual(sheet.textCalls.map((c) => c.string), [
+    'HI-SCORE',
+    '0',
+    'STAGE 1',
+    '    0', 'PTS 0 X 100',
+    '    0', 'PTS 0 X 200',
+    '    0', 'PTS 0 X 300',
+    '    0', 'PTS 0 X 400',
+    'TOTAL 0',
+  ]);
+});
+
+test('napis GAME OVER wjeżdża z dołu i zatrzymuje się w połowie ekranu', () => {
+  const ys = [];
+  for (const screenMs of [0, GAMEOVER_MS / 4, GAMEOVER_MS / 2, GAMEOVER_MS]) {
+    const { ctx, sheet, screens } = recorder();
+    screens.drawGameOver({ screen: 'gameover', screenMs }, GAMEOVER_MS);
+    assert.deepEqual(ctx.fillRectCalls, [], 'plansza zostaje widoczna pod napisem');
+    assert.deepEqual(sheet.textCalls.map((c) => c.string), ['GAME OVER']);
+    assert.deepEqual(unknownChars('GAME OVER'), []);
+    assert.ok(isCentered(sheet.textCalls[0]), 'GAME OVER wyśrodkowany w poziomie');
+    ys.push(sheet.textCalls[0].dy);
+  }
+  assert.deepEqual(ys, [FIELD_PX, 154, FIELD_PX / 2 - 4, FIELD_PX / 2 - 4]);
+});
+
+test('żaden napis w pełnej rozgrywce nie wychodzi poza znane znaki', () => {
+  const storage = memoryStorage();
+  const instance = createApp({ storage, rng: () => 0.5 });
+  const input = fakeInput();
+  const { sheet, screens } = recorder();
+  const seen = new Set();
+
+  function frame(steps) {
+    for (let i = 0; i < steps; i += 1) {
+      instance.step(16, input);
+      const view = instance.view();
+      const before = sheet.textCalls.length;
+      drawScreen(screens, view);
+      for (const call of sheet.textCalls.slice(before)) seen.add(call.string);
+    }
+  }
+
+  frame(5);
+  input.queue('down');
+  frame(3);
+  input.queue('start');
+  frame(Math.ceil(CURTAIN_MS / 16) + 4);       // kurtyna -> rozgrywka
+  input.queue('start');
+  frame(Math.ceil(PAUSE_BLINK_MS * 3 / 16));   // pauza z miganiem
+  input.queue('start');
+  frame(2);
+  instance.state.kills = { basic: 7, fast: 0, power: 2, armor: 11 };
+  instance.state.score = 123456;
+  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
+  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  frame(Math.ceil((CLEARED_HOLD_MS + CURTAIN_MS) / 16) + 8);
+  instance.state.score = 999999;
+  instance.state.eagleAlive = false;
+  frame(Math.ceil(GAMEOVER_MS / 16) + 8);      // game over -> ekran tytułowy
+  frame(3);
+
+  assert.equal(instance.screen, 'title', 'przebieg musi domknąć pełne kółko');
+  assert.ok(seen.size >= 15, `za mało różnych napisów w przebiegu: ${seen.size}`);
+  assert.ok(seen.has('HI-SCORE 999999'), 'rekord trafia na ekran tytułowy');
+  for (const string of seen) {
+    assert.deepEqual(unknownChars(string), [], `nieznany znak w "${string}"`);
+    assert.equal(string, string.toUpperCase(), `napis nie jest wersalikami: "${string}"`);
+  }
+});
+
+// --- pozostałe zachowania maszyny stanów ----------------------------------
+
+test('widok bez rozgrywki pokazuje wybraną planszę i puste podsumowanie', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('down');
+  instance.step(16, input);
+  const view = instance.view();
+  assert.deepEqual(view.tally, []);
+  assert.equal(view.totalPoints, 0);
+  assert.equal(view.score, 0);
+  assert.equal(view.startStageNumber, 2);
+  assert.equal(view.stageNumber, 2, 'bez stanu numer planszy bierze się z wyboru');
+});
+
+test('pauza zgłasza dźwięk raz, a nie w każdej klatce', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.sounds.length = 0;
+
+  input.queue('start');
+  instance.step(16, input);
+  assert.deepEqual(instance.state.sounds, ['pause']);
+
+  // Pętla główna opróżnia listę po odtworzeniu — na pauzie nikt jej nie zapełnia.
+  instance.state.sounds.length = 0;
+  advance(instance, input, 500);
+  assert.deepEqual(instance.state.sounds, []);
+});
+
+test('dźwięk startu planszy przeżywa całą kurtynę', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
+  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  instance.step(16, input);
+  advance(instance, input, CLEARED_HOLD_MS + 32);
+
+  assert.equal(instance.screen, 'curtain');
+  assert.deepEqual(instance.state.sounds, ['stage-start'], 'startStage zgłasza dźwięk');
+  advance(instance, input, CURTAIN_MS - 200);
+  assert.deepEqual(instance.state.sounds, ['stage-start'], 'kurtyna nie woła tick, więc nie czyści');
+});
+
+test('efekty stoją nieruchomo na ekranie game over', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.effects.push({ kind: 'bigboom', x: 40, y: 40, msLeft: 400 });
+  instance.state.eagleAlive = false;
+  instance.step(16, input);
+
+  assert.equal(instance.screen, 'gameover');
+  const frozen = instance.state.effects.map((e) => e.msLeft);
+  advance(instance, input, GAMEOVER_MS - 200);
+  assert.deepEqual(instance.state.effects.map((e) => e.msLeft), frozen,
+    'wybuch zostaje na ekranie, bo maszyna nie woła tick poza rozgrywką');
+});
+
+test('rekord z poprzedniej gry widać na ekranie tytułowym następnej', () => {
+  const storage = memoryStorage();
+  const instance = createApp({ storage, rng: () => 0.5 });
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.score = 4200;
+  instance.state.eagleAlive = false;
+  instance.step(16, input);
+  advance(instance, input, GAMEOVER_MS + 32);
+
+  assert.equal(instance.screen, 'title');
+  assert.equal(instance.state, null, 'stan gry zwolniony po powrocie do tytułu');
+  const { sheet, screens } = recorder();
+  screens.drawTitle(instance.view());
+  assert.ok(sheet.textCalls.some((c) => c.string === 'HI-SCORE 4200'));
+});
+
+test('js/screens.js nie sięga do DOM ani do modułów przeglądarki', () => {
+  const source = readFileSync(new URL('../js/screens.js', import.meta.url), 'utf8');
+  for (const forbidden of ['document', 'window', 'localStorage', 'requestAnimationFrame', 'canvas']) {
+    assert.ok(!source.includes(forbidden), `screens.js odwołuje się do ${forbidden}`);
+  }
+  const imports = [...source.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(imports, ['./constants.js', './game.js'], 'lista importów musi zostać wąska');
+});
+
+test('logika ekranów nie sięga po Math.random poza wstrzykniętym rng', () => {
+  const source = readFileSync(new URL('../js/screens.js', import.meta.url), 'utf8');
+  const uses = [...source.matchAll(/Math\.random/g)];
+  assert.equal(uses.length, 1, 'jedyne dozwolone wystąpienie to domyślna wartość parametru rng');
+  assert.ok(source.includes('rng = Math.random'), 'i tylko jako domyślny parametr');
+});
