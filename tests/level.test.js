@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TILE, GRID, CELL, ENEMIES_PER_STAGE, TANK_PX, PLAYER_SPAWN, ENEMY_SPAWNS } from '../js/constants.js';
+import {
+  TILE, GRID, CELL, ENEMIES_PER_STAGE, TANK_PX, PLAYER_SPAWN, ENEMY_SPAWNS, STAGE_COUNT,
+} from '../js/constants.js';
 import {
   parseLevel, tileAt, setTile, destroyCell,
   blocksTank, blocksBullet, eagleCells, cellRect,
@@ -110,20 +112,22 @@ test('cellRect przelicza komórkę na piksele', () => {
 
 // Sprawdza, czy z któregokolwiek punktu startu wrogów da się dojechać do bazy.
 // Przejezdność liczona na siatce komórek, czołg zajmuje 2×2 komórki.
-function reachesEagle(level) {
-  const passable = (cx, cy) => {
-    for (let dx = 0; dx < 2; dx += 1) {
-      for (let dy = 0; dy < 2; dy += 1) {
-        const tile = tileAt(level, cx + dx, cy + dy);
-        // Cegła jest przejezdna, ponieważ czołg ją niszczy.
-        // Blokujące to tylko: stal, woda i baza.
-        if (tile === TILE.STEEL || tile === TILE.WATER || tile === TILE.EAGLE) {
-          return false;
-        }
+function blockedForTank(level, cx, cy) {
+  for (let dx = 0; dx < 2; dx += 1) {
+    for (let dy = 0; dy < 2; dy += 1) {
+      const tile = tileAt(level, cx + dx, cy + dy);
+      // Cegła jest przejezdna, ponieważ czołg ją niszczy.
+      // Blokujące to tylko: stal, woda i baza.
+      if (tile === TILE.STEEL || tile === TILE.WATER || tile === TILE.EAGLE) {
+        return true;
       }
     }
-    return true;
-  };
+  }
+  return false;
+}
+
+function reachesEagle(level) {
+  const passable = (cx, cy) => !blockedForTank(level, cx, cy);
   const target = eagleCells(level)[0];
   const seen = new Set();
   const queue = ENEMY_SPAWNS
@@ -241,6 +245,133 @@ test('mur bazy obejmuje stal i pomija puste komórki oraz wodę', () => {
   const wall = level.wallCells.map(({ cx, cy }) => `${cx},${cy}`).sort();
   // (12,23) to zarodek przy orle, (11,23) dołącza przez sąsiedztwo z nim.
   assert.deepEqual(wall, ['11,23', '12,23']);
+});
+
+// --- Kompletność zestawu 35 plansz -------------------------------------------
+
+test('zestaw zawiera dokładnie 35 plansz', () => {
+  assert.equal(STAGE_MAPS.length, STAGE_COUNT);
+  assert.equal(STAGE_ENEMY_MIX.length, STAGE_COUNT);
+});
+
+// Osłony bazy nie sprawdzamy listą stałych komórek — każda plansza rysuje ją
+// po swojemu, a `parseLevel` wylicza jej kształt do `level.wallCells`.
+// Pusty mur oznaczałby, że łopata na tej planszy nic nie robi.
+test('każda plansza ma niepusty mur bazy z cegły lub stali', () => {
+  STAGE_MAPS.forEach((text, index) => {
+    const level = parseLevel(text, index + 1);
+    assert.ok(level.wallCells.length > 0, `plansza ${index + 1}: baza bez osłony`);
+    for (const { cx, cy } of level.wallCells) {
+      const tile = tileAt(level, cx, cy);
+      assert.ok(tile === TILE.BRICK || tile === TILE.STEEL,
+        `plansza ${index + 1}: mur bazy na (${cx}, ${cy}) to kafel ${tile}`);
+    }
+  });
+});
+
+test('punkty startu wrogów są wolne na każdej planszy', () => {
+  STAGE_MAPS.forEach((text, index) => {
+    const level = parseLevel(text, index + 1);
+    let free = 0;
+    for (const point of ENEMY_SPAWNS) {
+      const cx = point.x / CELL; const cy = point.y / CELL;
+      for (let dx = 0; dx < 2; dx += 1) {
+        for (let dy = 0; dy < 2; dy += 1) {
+          assert.equal(tileAt(level, cx + dx, cy + dy), TILE.EMPTY,
+            `plansza ${index + 1}: punkt startu (${cx}, ${cy}) zajęty`);
+        }
+      }
+      free += 1;
+    }
+    // Choćby jeden wolny punkt startu wystarczy, żeby spawner nie zablokował
+    // się na stałe — tu wymagamy wszystkich trzech, jak w oryginale.
+    assert.ok(free >= 1, `plansza ${index + 1}: brak wolnego punktu startu wrogów`);
+  });
+});
+
+test('każda plansza ma dojazd 2×2 do pola nad bazą', () => {
+  STAGE_MAPS.forEach((text, index) => {
+    const level = parseLevel(text, index + 1);
+    assert.ok(reachesEagle(level), `plansza ${index + 1}: brak drogi od wrogów do bazy`);
+  });
+});
+
+// Gracz też strzela, więc przejezdność liczymy tą samą regułą co dla wrogów.
+// Bez tego mapa mogłaby zamknąć gracza w kieszeni, z której nie ma wyjazdu.
+test('gracz dojeżdża z pozycji startowej do każdego punktu startu wrogów', () => {
+  STAGE_MAPS.forEach((text, index) => {
+    const level = parseLevel(text, index + 1);
+    const seen = new Set();
+    const queue = [{ cx: PLAYER_SPAWN.x / CELL, cy: PLAYER_SPAWN.y / CELL }];
+    while (queue.length) {
+      const { cx, cy } = queue.pop();
+      const key = `${cx},${cy}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cx + dx; const ny = cy + dy;
+        if (nx >= 0 && ny >= 0 && nx + 1 < GRID && ny + 1 < GRID
+          && !blockedForTank(level, nx, ny)) {
+          queue.push({ cx: nx, cy: ny });
+        }
+      }
+    }
+    for (const point of ENEMY_SPAWNS) {
+      assert.ok(seen.has(`${point.x / CELL},${point.y / CELL}`),
+        `plansza ${index + 1}: gracz nie dojedzie do startu wroga (${point.x / CELL}, ${point.y / CELL})`);
+    }
+  });
+});
+
+test('każda mieszanka wrogów sumuje się do 20', () => {
+  STAGE_ENEMY_MIX.forEach((mix, index) => {
+    const total = mix.basic + mix.fast + mix.power + mix.armor;
+    assert.equal(total, ENEMIES_PER_STAGE,
+      `plansza ${index + 1}: mieszanka sumuje się do ${total}`);
+    for (const kind of ['basic', 'fast', 'power', 'armor']) {
+      assert.equal(typeof mix[kind], 'number', `plansza ${index + 1}: brak liczby ${kind}`);
+      assert.ok(mix[kind] >= 0, `plansza ${index + 1}: ujemna liczba ${kind}`);
+    }
+  });
+});
+
+test('trudność rośnie — udział słabych wrogów maleje, mocnych rośnie', () => {
+  const weak = STAGE_ENEMY_MIX.map((m) => m.basic);
+  const strong = STAGE_ENEMY_MIX.map((m) => m.power + m.armor);
+  assert.ok(weak[0] > weak[STAGE_COUNT - 1], 'zwykłych wrogów jest coraz mniej');
+  assert.ok(strong[STAGE_COUNT - 1] > strong[0], 'mocnych wrogów jest coraz więcej');
+  // Monotoniczność z tolerancją — kolejna plansza nie może być wyraźnie łatwiejsza.
+  for (let i = 1; i < STAGE_COUNT; i += 1) {
+    assert.ok(strong[i] >= strong[i - 1] - 1,
+      `plansza ${i + 1} jest łatwiejsza od poprzedniej (${strong[i]} vs ${strong[i - 1]})`);
+  }
+});
+
+test('żadna plansza nie jest identyczna z inną', () => {
+  const seen = new Map();
+  STAGE_MAPS.forEach((text, index) => {
+    if (seen.has(text)) {
+      assert.fail(`plansza ${index + 1} jest kopią planszy ${seen.get(text) + 1}`);
+    }
+    seen.set(text, index);
+  });
+});
+
+test('kolejne plansze wprowadzają nowe rodzaje terenu', () => {
+  const has = (index, tile) => {
+    const level = parseLevel(STAGE_MAPS[index - 1], index);
+    return level.cells.includes(tile);
+  };
+  assert.ok(has(4, TILE.WATER), 'woda pojawia się od planszy 4');
+  assert.ok(has(6, TILE.FOREST), 'las pojawia się od planszy 6');
+  assert.ok(has(9, TILE.ICE), 'lód pojawia się od planszy 9');
+  assert.ok(has(12, TILE.STEEL), 'stal na planszy 12');
+  // Późne plansze mają mieć wyraźnie więcej stali niż wczesne.
+  const steel = (index) => parseLevel(STAGE_MAPS[index - 1], index)
+    .cells.filter((t) => t === TILE.STEEL).length;
+  const early = [1, 2, 3, 4, 5].reduce((sum, i) => sum + steel(i), 0);
+  const late = [31, 32, 33, 34, 35].reduce((sum, i) => sum + steel(i), 0);
+  assert.ok(late > early, `stali na końcu ${late}, na początku ${early}`);
 });
 
 test('mur bazy pochodzi z nietkniętej mapy — dziura po strzale go nie zmniejsza', () => {
