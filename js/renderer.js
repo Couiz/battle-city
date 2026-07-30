@@ -1,5 +1,5 @@
 import { CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE } from './constants.js';
-import { tileAt } from './level.js';
+import { tileAt, eagleCells } from './level.js';
 
 const TILE_SPRITE = {
   [TILE.BRICK]: () => 'tile-brick',
@@ -18,6 +18,7 @@ export function createRenderer(ctx, sheet) {
     },
 
     // Las rysujemy osobno, po encjach, żeby maskował czołgi.
+    // waterFrame musi być 0 lub 1 (selectuje tile-water-0 lub tile-water-1).
     drawTerrain(level, waterFrame = 0) {
       for (let cy = 0; cy < GRID; cy += 1) {
         for (let cx = 0; cx < GRID; cx += 1) {
@@ -29,12 +30,7 @@ export function createRenderer(ctx, sheet) {
     },
 
     drawEagle(level, alive) {
-      const cells = [];
-      for (let cy = 0; cy < GRID; cy += 1) {
-        for (let cx = 0; cx < GRID; cx += 1) {
-          if (tileAt(level, cx, cy) === TILE.EAGLE) cells.push({ cx, cy });
-        }
-      }
+      const cells = eagleCells(level);
       if (!cells.length) return;
       const ox = Math.min(...cells.map((c) => c.cx)) * CELL;
       const oy = Math.min(...cells.map((c) => c.cy)) * CELL;

@@ -3,6 +3,7 @@ import { buildSpriteSheet } from './sprites.js';
 import { createRenderer } from './renderer.js';
 import { createGameState, tick } from './game.js';
 
+// Skaluje canvas całkowitą wielokrotnością, żeby piksele pozostały ostre.
 export function scaleCanvas(canvas, viewport = window) {
   const scale = Math.max(1, Math.floor(Math.min(
     viewport.innerWidth / CANVAS_W,
@@ -13,6 +14,8 @@ export function scaleCanvas(canvas, viewport = window) {
   return scale;
 }
 
+// Pętla ze stałym krokiem logiki. Limit nadrabiania chroni przed skokiem
+// encji po powrocie do karty, która była w tle.
 export function startLoop(step, draw) {
   let previous = performance.now();
   let debt = 0;

@@ -1,0 +1,283 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE,
+} from '../js/constants.js';
+import { parseLevel, tileAt } from '../js/level.js';
+import { createRenderer } from '../js/renderer.js';
+
+// Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
+function mapText(overrides = {}) {
+  const rows = Array.from({ length: GRID }, () => Array(GRID).fill(' '));
+  rows[24][12] = 'E'; rows[24][13] = 'E';
+  rows[25][12] = 'E'; rows[25][13] = 'E';
+  for (const [key, char] of Object.entries(overrides)) {
+    const [x, y] = key.split(',').map(Number);
+    rows[y][x] = char;
+  }
+  return rows.map((r) => r.join('')).join('\n');
+}
+
+// Stub sheet that records draw calls
+class RecordingSheet {
+  constructor() {
+    this.drawCalls = [];
+  }
+
+  draw(ctx, name, dx, dy, quarterTurns = 0) {
+    this.drawCalls.push({ name, dx, dy, quarterTurns });
+  }
+}
+
+// Stub context that records fillRect and fillStyle
+class RecordingContext {
+  constructor() {
+    this.fillRectCalls = [];
+    this.fillStyle = '#000';
+  }
+
+  fillRect(x, y, w, h) {
+    this.fillRectCalls.push({ x, y, w, h, fillStyle: this.fillStyle });
+  }
+}
+
+test('drawTerrain rysuje kafle cegły z właściwą nazwą sprite i współrzędnymi', () => {
+  const level = parseLevel(mapText({ '2,3': '#' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  // Powinno być jedno wywołanie dla cegły w (2,3)
+  const brickCalls = sheet.drawCalls.filter((c) => c.name === 'tile-brick');
+  assert.equal(brickCalls.length, 1);
+  assert.deepEqual(brickCalls[0], {
+    name: 'tile-brick',
+    dx: 2 * CELL,
+    dy: 3 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawTerrain rysuje kafle stali z właściwą nazwą sprite i współrzędnymi', () => {
+  const level = parseLevel(mapText({ '5,7': '@' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  const steelCalls = sheet.drawCalls.filter((c) => c.name === 'tile-steel');
+  assert.equal(steelCalls.length, 1);
+  assert.deepEqual(steelCalls[0], {
+    name: 'tile-steel',
+    dx: 5 * CELL,
+    dy: 7 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawTerrain rysuje kafle lodu z właściwą nazwą sprite i współrzędnymi', () => {
+  const level = parseLevel(mapText({ '10,12': '-' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  const iceCalls = sheet.drawCalls.filter((c) => c.name === 'tile-ice');
+  assert.equal(iceCalls.length, 1);
+  assert.deepEqual(iceCalls[0], {
+    name: 'tile-ice',
+    dx: 10 * CELL,
+    dy: 12 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawTerrain nie rysuje dla TILE.EMPTY', () => {
+  const level = parseLevel(mapText({ '0,0': ' ' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  // (0,0) powinno być puste - brak sprite
+  const cell00Calls = sheet.drawCalls.filter((c) => c.dx === 0 * CELL && c.dy === 0 * CELL);
+  assert.equal(cell00Calls.length, 0);
+});
+
+test('drawTerrain nie rysuje dla TILE.FOREST', () => {
+  const level = parseLevel(mapText({ '1,1': '%' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  // Las powinien być w drawForestOverlay, nie w drawTerrain
+  const cell11Calls = sheet.drawCalls.filter((c) => c.dx === 1 * CELL && c.dy === 1 * CELL);
+  assert.equal(cell11Calls.length, 0);
+});
+
+test('drawTerrain nie rysuje dla TILE.EAGLE', () => {
+  // Eagle jest zwykle na pozycji (12,24)-(13,25), ale dla tego testu umieścimy go na (3,4)
+  const level = parseLevel(mapText({
+    '3,4': 'E', '4,4': 'E', '3,5': 'E', '4,5': 'E',
+    '12,24': ' ', '13,24': ' ', '12,25': ' ', '13,25': ' ',
+  }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  // Eagle kafle powinny być pominięte w drawTerrain
+  const eagleRegion = sheet.drawCalls.filter(
+    (c) => (c.dx === 3 * CELL || c.dx === 4 * CELL)
+      && (c.dy === 4 * CELL || c.dy === 5 * CELL),
+  );
+  assert.equal(eagleRegion.length, 0);
+});
+
+test('drawTerrain selectuje tile-water-0 dla waterFrame 0', () => {
+  const level = parseLevel(mapText({ '6,8': '~' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level, 0);
+
+  const waterCalls = sheet.drawCalls.filter((c) => c.name === 'tile-water-0');
+  assert.equal(waterCalls.length, 1);
+  assert.deepEqual(waterCalls[0], {
+    name: 'tile-water-0',
+    dx: 6 * CELL,
+    dy: 8 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawTerrain selectuje tile-water-1 dla waterFrame 1', () => {
+  const level = parseLevel(mapText({ '6,8': '~' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level, 1);
+
+  const waterCalls = sheet.drawCalls.filter((c) => c.name === 'tile-water-1');
+  assert.equal(waterCalls.length, 1);
+  assert.deepEqual(waterCalls[0], {
+    name: 'tile-water-1',
+    dx: 6 * CELL,
+    dy: 8 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawForestOverlay rysuje tylko dla TILE.FOREST', () => {
+  const level = parseLevel(mapText({
+    '2,2': '%',  // forest
+    '3,3': '#',  // brick - nie powinno być w overlay
+  }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawForestOverlay(level);
+
+  // Tylko las powinien być narysowany w overlay
+  assert.equal(sheet.drawCalls.length, 1);
+  assert.deepEqual(sheet.drawCalls[0], {
+    name: 'tile-forest',
+    dx: 2 * CELL,
+    dy: 2 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawForestOverlay nie rysuje dla żadnego innego kafla', () => {
+  const level = parseLevel(mapText({
+    '0,0': '#',  // brick
+    '1,1': '@',  // steel
+    '2,2': '-',  // ice
+    '3,3': '~',  // water
+  }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawForestOverlay(level);
+
+  assert.equal(sheet.drawCalls.length, 0);
+});
+
+test('drawEagle rysuje dokładnie jeden sprite "eagle" na obrysie bloku orła', () => {
+  // Eagle domyślnie na (12-13, 24-25)
+  const level = parseLevel(mapText(), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawEagle(level, true);
+
+  // Powinno być dokładnie jedno wywołanie draw dla "eagle"
+  assert.equal(sheet.drawCalls.length, 1);
+  assert.deepEqual(sheet.drawCalls[0], {
+    name: 'eagle',
+    dx: 12 * CELL,  // min x współrzędna
+    dy: 24 * CELL,  // min y współrzędna
+    quarterTurns: 0,
+  });
+});
+
+test('drawEagle rysuje dokładnie jeden sprite "eagle-dead" gdy alive=false', () => {
+  const level = parseLevel(mapText(), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawEagle(level, false);
+
+  // Powinno być dokładnie jedno wywołanie draw dla "eagle-dead"
+  assert.equal(sheet.drawCalls.length, 1);
+  assert.deepEqual(sheet.drawCalls[0], {
+    name: 'eagle-dead',
+    dx: 12 * CELL,
+    dy: 24 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
+  const level = parseLevel(mapText(), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.clear();
+
+  // Powinny być dokładnie 2 fillRect: jeden dla całego canvas, jeden dla HUD
+  assert.equal(ctx.fillRectCalls.length, 2);
+
+  // Pierwszy: czarny canvas
+  assert.deepEqual(ctx.fillRectCalls[0], {
+    x: 0,
+    y: 0,
+    w: CANVAS_W,
+    h: CANVAS_H,
+    fillStyle: '#000',
+  });
+
+  // Drugi: szary HUD
+  assert.deepEqual(ctx.fillRectCalls[1], {
+    x: FIELD_PX,
+    y: 0,
+    w: CANVAS_W - FIELD_PX,
+    h: CANVAS_H,
+    fillStyle: '#6b6b6b',
+  });
+});
