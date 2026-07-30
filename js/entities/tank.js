@@ -2,7 +2,7 @@ import {
   CELL, TANK_PX, DIR, DIR_VEC, TILE, SPEED, ICE_SLIDE_MS, SNAP_STEP, TREAD_MS,
   MAX_TIER, ARMOR_HITS,
 } from '../constants.js';
-import { tankBlocked, firstTankOverlap } from '../collision.js';
+import { tankBlocked, firstTankOverlap, rectsOverlap } from '../collision.js';
 import { tileAt } from '../level.js';
 
 export function createTank({ side, kind, x, y, dir = DIR.UP }) {
@@ -86,11 +86,20 @@ function advance(tank, level, tanks, dir, distance) {
   const axisKey = horizontal ? 'x' : 'y';
   const size = horizontal ? tank.rect.w : tank.rect.h;
   const forward = horizontal ? vec.x > 0 : vec.y > 0;
+
+  // Czołgi, z którymi nakładamy się już na starcie tego ruchu (np. gracz
+  // odrodzony na punkcie startowym zajętym przez wroga), nie mogą blokować —
+  // inaczej domknięcie kontaktu zawsze cofałoby pozycję sprzed ruchu i oba
+  // czołgi zamarzałyby na stałe w nałożeniu. Blokada z contact-clampem działa
+  // dalej normalnie wobec czołgów, w które dopiero wjeżdżamy (nienachodzących
+  // na starcie) — testy zderzenia na styk (Task 7) mają zostać nienaruszone.
+  const blockers = tanks.filter((t) => t === tank || t.dead || !rectsOverlap(tank.rect, t.rect));
+
   // Oś prostopadła do ruchu jest dociągana do siatki — jak w oryginale.
   const snapped = { ...tank.rect };
   if (horizontal) snapped.y = snapAxis(tank.rect.y);
   else snapped.x = snapAxis(tank.rect.x);
-  if (!tankBlocked(snapped, level) && !firstTankOverlap(snapped, tanks, tank)) {
+  if (!tankBlocked(snapped, level) && !firstTankOverlap(snapped, blockers, tank)) {
     tank.rect.x = snapped.x;
     tank.rect.y = snapped.y;
   }
@@ -101,7 +110,7 @@ function advance(tank, level, tanks, dir, distance) {
     const step = Math.min(1, remaining);
     const next = { ...tank.rect, x: tank.rect.x + vec.x * step, y: tank.rect.y + vec.y * step };
     const blockedByWall = tankBlocked(next, level);
-    const blockingTank = firstTankOverlap(next, tanks, tank);
+    const blockingTank = firstTankOverlap(next, blockers, tank);
     if (blockedByWall || blockingTank) {
       // Ostatni pod-krok zwykle nie trafia dokładnie w krawędź przeszkody —
       // zamiast zostawiać czołg z luką rzędu ułamka piksela (co psułoby

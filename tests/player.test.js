@@ -6,7 +6,10 @@ import {
 import {
   createTank, upgradeTank, giveShield, isShielded, updateTimers,
 } from '../js/entities/tank.js';
-import { createGameState, hitTank, respawnPlayer, canShoot, shoot } from '../js/game.js';
+import {
+  createGameState, hitTank, respawnPlayer, canShoot, shoot, tick,
+} from '../js/game.js';
+import { rectsOverlap } from '../js/collision.js';
 
 const player = () => createTank({ side: 'player', kind: 'player', x: 0, y: 0, dir: DIR.UP });
 
@@ -102,4 +105,29 @@ test('gracz bez żyć nie odradza się', () => {
   assert.equal(state.lives, 0);
   respawnPlayer(state);
   assert.equal(state.player.dead, true);
+});
+
+test('respawn na zajętym punkcie startowym pozwala się rozjechać zamiast zamarznąć', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const blocker = createTank({
+    side: 'enemy', kind: 'basic', x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y, dir: DIR.DOWN,
+  });
+  state.tanks.push(blocker);
+  state.player.shieldMs = 0;
+  hitTank(state, state.player);
+  respawnPlayer(state);
+
+  // Gracz wraca dokładnie na PLAYER_SPAWN, nakładając się na blocker.
+  assert.deepEqual([state.player.rect.x, state.player.rect.y], [PLAYER_SPAWN.x, PLAYER_SPAWN.y]);
+  assert.equal(rectsOverlap(state.player.rect, blocker.rect), true, 'test setup: nałożenie po respawnie');
+
+  state.controls.dir = DIR.LEFT;
+  for (let i = 0; i < 30; i += 1) tick(state, 16);
+
+  assert.ok(state.player.rect.x < PLAYER_SPAWN.x, 'gracz faktycznie mógł odjechać od punktu startowego');
+  assert.equal(
+    rectsOverlap(state.player.rect, blocker.rect),
+    false,
+    'po kilku tickach gracz i blocker już się nie nakładają',
+  );
 });

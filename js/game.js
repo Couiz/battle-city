@@ -3,6 +3,8 @@ import {
 } from './constants.js';
 import { parseLevel } from './level.js';
 import { STAGE_MAPS } from './levels-data.js';
+// upgradeTank nie jest jeszcze wywoływane w tym pliku — czeka na obsługę
+// bonusu-gwiazdy (podniesienie stopnia gracza) w Zadaniu 11.
 import {
   createTank, moveTank, upgradeTank, giveShield, isShielded, updateTimers,
 } from './entities/tank.js';

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CELL, GRID, TANK_PX, DIR, TILE, SPEED, ICE_SLIDE_MS } from '../js/constants.js';
 import { parseLevel } from '../js/level.js';
+import { rectsOverlap } from '../js/collision.js';
 import { createTank, moveTank, snapAxis, tankSpeed, standingOnIce } from '../js/entities/tank.js';
 
 function mapText(overrides = {}) {
@@ -111,6 +112,43 @@ test('czołgi nie przechodzą przez siebie', () => {
   mover.moveDir = DIR.RIGHT;
   for (let i = 0; i < 30; i += 1) moveTank(mover, level, [mover, wall], 16);
   assert.ok(mover.rect.x + TANK_PX <= wall.rect.x);
+});
+
+test('czołg zatrzymuje się dokładnie przy krawędzi innego czołgu, gdy nie nakładają się na starcie', () => {
+  const level = emptyLevel();
+  const mover = createTank({ side: 'player', kind: 'player', x: 4 * CELL, y: 4 * CELL, dir: DIR.RIGHT });
+  const wall = createTank({ side: 'enemy', kind: 'basic', x: 8 * CELL, y: 4 * CELL, dir: DIR.LEFT });
+  mover.moveDir = DIR.RIGHT;
+  for (let i = 0; i < 60; i += 1) moveTank(mover, level, [mover, wall], 16);
+  assert.equal(mover.rect.x + TANK_PX, wall.rect.x, 'styk dokładnie przy krawędzi drugiego czołgu');
+  assert.equal(mover.moving, false);
+});
+
+test('w pełni nałożone czołgi mogą się rozjechać zamiast zamarznąć', () => {
+  const level = emptyLevel();
+  const a = createTank({ side: 'player', kind: 'player', x: 4 * CELL, y: 4 * CELL, dir: DIR.RIGHT });
+  const b = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.LEFT });
+  assert.equal(rectsOverlap(a.rect, b.rect), true, 'test setup: czołgi zaczynają w pełnym nałożeniu');
+  a.moveDir = DIR.RIGHT;
+  b.moveDir = DIR.LEFT;
+  for (let i = 0; i < 20; i += 1) {
+    moveTank(a, level, [a, b], 16);
+    moveTank(b, level, [a, b], 16);
+  }
+  assert.ok(a.rect.x > 4 * CELL, 'czołg a faktycznie się przesunął');
+  assert.ok(b.rect.x < 4 * CELL, 'czołg b faktycznie się przesunął');
+  assert.equal(rectsOverlap(a.rect, b.rect), false, 'po kilku krokach czołgi już się nie nakładają');
+});
+
+test('czołg wyjeżdżający z nałożenia nadal jest zatrzymywany przez trzeci, niezachodzący czołg', () => {
+  const level = emptyLevel();
+  const mover = createTank({ side: 'player', kind: 'player', x: 4 * CELL, y: 4 * CELL, dir: DIR.RIGHT });
+  const overlapping = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.LEFT });
+  const farWall = createTank({ side: 'enemy', kind: 'basic', x: 10 * CELL, y: 4 * CELL, dir: DIR.LEFT });
+  mover.moveDir = DIR.RIGHT;
+  for (let i = 0; i < 100; i += 1) moveTank(mover, level, [mover, overlapping, farWall], 16);
+  // Nałożony czołg jest ignorowany, ale niezachodzący nadal blokuje na styk.
+  assert.equal(mover.rect.x + TANK_PX, farWall.rect.x);
 });
 
 test('martwy czołg nie blokuje ruchu', () => {

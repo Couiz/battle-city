@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE,
+  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS,
 } from '../js/constants.js';
 import { parseLevel, tileAt } from '../js/level.js';
 import { createRenderer } from '../js/renderer.js';
@@ -320,6 +320,54 @@ test('drawEffects przechodzi przez klatki bigboom-0/1 w oknie 400 ms, z zaciskie
     renderer.drawEffects([{ kind: 'bigboom', x: 7, y: 8, msLeft }]);
     assert.deepEqual(sheet.drawCalls, [{ name: expected, dx: 7, dy: 8, quarterTurns: 0 }], `msLeft=${msLeft}`);
   }
+});
+
+test('drawShields rysuje shield-0/shield-1 naprzemiennie zgodnie z SHIELD_BLINK_MS, w pozycji czołgu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const tank = { rect: { x: 40, y: 56, w: 16, h: 16 }, dead: false, shieldMs: 5000 };
+
+  const samples = [
+    { elapsedMs: 0, expected: 'shield-0' },
+    { elapsedMs: SHIELD_BLINK_MS - 1, expected: 'shield-0' },
+    { elapsedMs: SHIELD_BLINK_MS, expected: 'shield-1' },
+    { elapsedMs: SHIELD_BLINK_MS * 2 - 1, expected: 'shield-1' },
+    { elapsedMs: SHIELD_BLINK_MS * 2, expected: 'shield-0' }, // zawinięcie z powrotem do parzystej klatki
+    { elapsedMs: SHIELD_BLINK_MS * 3, expected: 'shield-1' },
+  ];
+
+  for (const { elapsedMs, expected } of samples) {
+    sheet.drawCalls.length = 0;
+    renderer.drawShields([tank], elapsedMs);
+    assert.deepEqual(
+      sheet.drawCalls,
+      [{ name: expected, dx: 40, dy: 56, quarterTurns: 0 }],
+      `elapsedMs=${elapsedMs}`,
+    );
+  }
+});
+
+test('drawShields pomija czołg bez aktywnej tarczy', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const tank = { rect: { x: 0, y: 0, w: 16, h: 16 }, dead: false, shieldMs: 0 };
+
+  renderer.drawShields([tank], 0);
+
+  assert.equal(sheet.drawCalls.length, 0);
+});
+
+test('drawShields pomija martwy czołg, nawet z aktywną tarczą', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const tank = { rect: { x: 0, y: 0, w: 16, h: 16 }, dead: true, shieldMs: 5000 };
+
+  renderer.drawShields([tank], 0);
+
+  assert.equal(sheet.drawCalls.length, 0);
 });
 
 test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
