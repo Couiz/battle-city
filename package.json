@@ -1,0 +1,10 @@
+{
+  "name": "tank-1990",
+  "version": "1.0.0",
+  "description": "Wierna reimplementacja Tank 1990 (Battle City) w przeglądarce",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/"
+  }
+}
