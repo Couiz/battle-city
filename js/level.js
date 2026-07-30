@@ -96,6 +96,33 @@ export function eagleCells(level) {
   return cells;
 }
 
+// Ile komórek wokół bloku orła obejmuje pas przeszukiwany w poszukiwaniu muru.
+// Dwie wystarczą na dwuwarstwową osłonę z map, a jednocześnie pas nie sięga
+// cegieł stojących gdzie indziej na planszy.
+const EAGLE_WALL_MARGIN = 2;
+
+// Mur osłaniający bazę wyznaczamy z planszy, a nie ze stałej listy komórek:
+// każda plansza rysuje osłonę sama i może dać jej inny kształt czy grubość,
+// więc lista wpisana na sztywno rozjechałaby się przy kolejnych mapach.
+// Murem jest każda cegła i stal w pasie wokół orła; same komórki orła nie.
+export function eagleWallCells(level) {
+  const eagle = eagleCells(level);
+  if (!eagle.length) return [];
+  const minX = Math.max(0, Math.min(...eagle.map((c) => c.cx)) - EAGLE_WALL_MARGIN);
+  const maxX = Math.min(GRID - 1, Math.max(...eagle.map((c) => c.cx)) + EAGLE_WALL_MARGIN);
+  const minY = Math.max(0, Math.min(...eagle.map((c) => c.cy)) - EAGLE_WALL_MARGIN);
+  const maxY = Math.min(GRID - 1, Math.max(...eagle.map((c) => c.cy)) + EAGLE_WALL_MARGIN);
+
+  const cells = [];
+  for (let cy = minY; cy <= maxY; cy += 1) {
+    for (let cx = minX; cx <= maxX; cx += 1) {
+      const tile = tileAt(level, cx, cy);
+      if (tile === TILE.BRICK || tile === TILE.STEEL) cells.push({ cx, cy });
+    }
+  }
+  return cells;
+}
+
 export function cellRect(cx, cy) {
   return { x: cx * CELL, y: cy * CELL, w: CELL, h: CELL };
 }

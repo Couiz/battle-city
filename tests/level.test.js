@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { TILE, GRID, CELL, ENEMIES_PER_STAGE, TANK_PX, PLAYER_SPAWN, ENEMY_SPAWNS } from '../js/constants.js';
 import {
   parseLevel, tileAt, setTile, destroyCell,
-  blocksTank, blocksBullet, eagleCells, cellRect,
+  blocksTank, blocksBullet, eagleCells, eagleWallCells, cellRect,
 } from '../js/level.js';
 import { STAGE_MAPS, STAGE_ENEMY_MIX } from '../js/levels-data.js';
 
@@ -170,4 +170,63 @@ test('pozycja startowa gracza jest wolna na każdej planszy', () => {
       }
     }
   });
+});
+
+// Mur bazy jest wyznaczany z planszy, więc te testy pilnują geometrii pasa
+// wokół orła — od tego zależy poprawność łopaty na każdej z 35 plansz.
+test('mur bazy planszy 1 to dokładnie 14 komórek dwuwarstwowej osłony w kształcie U', () => {
+  const level = parseLevel(STAGE_MAPS[0], 1);
+  const wall = eagleWallCells(level).map(({ cx, cy }) => `${cx},${cy}`).sort();
+  const expected = [
+    // górna krawędź, pełna szerokość osłony
+    '10,23', '11,23', '12,23', '13,23', '14,23', '15,23',
+    // boki: po dwie komórki z każdej strony orła, w dwóch wierszach
+    '10,24', '11,24', '14,24', '15,24',
+    '10,25', '11,25', '14,25', '15,25',
+  ].sort();
+  assert.deepEqual(wall, expected);
+  assert.equal(wall.length, 14);
+});
+
+test('mur bazy nigdy nie zawiera komórek samego orła', () => {
+  STAGE_MAPS.forEach((text, index) => {
+    const level = parseLevel(text, index + 1);
+    const eagle = new Set(eagleCells(level).map(({ cx, cy }) => `${cx},${cy}`));
+    for (const { cx, cy } of eagleWallCells(level)) {
+      assert.ok(!eagle.has(`${cx},${cy}`), `plansza ${index + 1}: orzeł w murze na (${cx},${cy})`);
+      assert.notEqual(tileAt(level, cx, cy), TILE.EAGLE);
+    }
+  });
+});
+
+test('mur bazy o innym kształcie też jest poprawnie wyznaczony', () => {
+  // Osłona jednokomórkowej grubości, w dodatku domknięta od dołu — inny
+  // kształt niż na planszy 1, a wyznaczenie ma dalej trafiać dokładnie w mur.
+  const ring = [
+    [11, 23], [12, 23], [13, 23], [14, 23],
+    [11, 24], [14, 24],
+    [11, 25], [14, 25],
+  ];
+  const overrides = Object.fromEntries(ring.map(([cx, cy]) => [`${cx},${cy}`, '#']));
+  // Cegła daleko od bazy nie może wpaść do muru.
+  overrides['3,3'] = '#';
+  overrides['12,20'] = '#';
+  const level = parseLevel(mapText(overrides), 1);
+
+  const wall = eagleWallCells(level).map(({ cx, cy }) => `${cx},${cy}`).sort();
+  assert.deepEqual(wall, ring.map(([cx, cy]) => `${cx},${cy}`).sort());
+});
+
+test('mur bazy obejmuje stal i pomija puste komórki oraz wodę', () => {
+  const level = parseLevel(mapText({
+    '11,23': '@', '12,23': '#', '13,23': '~', '14,23': ' ',
+  }), 1);
+  const wall = eagleWallCells(level).map(({ cx, cy }) => `${cx},${cy}`).sort();
+  assert.deepEqual(wall, ['11,23', '12,23']);
+});
+
+test('plansza bez orła nie ma muru bazy', () => {
+  const level = parseLevel(mapText(), 1);
+  level.cells.fill(TILE.EMPTY);
+  assert.deepEqual(eagleWallCells(level), []);
 });

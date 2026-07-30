@@ -1,8 +1,7 @@
 import {
-  TANK_PX, CELL, GRID, TILE, SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS,
-  EAGLE_WALL_CELLS, POWERUP_POINTS,
+  TANK_PX, CELL, GRID, TILE, SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, POWERUP_POINTS,
 } from '../constants.js';
-import { tileAt, setTile } from '../level.js';
+import { tileAt, setTile, eagleWallCells } from '../level.js';
 import { destroyTank } from '../kill.js';
 import { upgradeTank, giveShield } from './tank.js';
 
@@ -60,10 +59,13 @@ export function applyPowerup(state, kind) {
       if (tank.side === 'enemy' && !tank.dead) tank.frozenMs = CLOCK_FREEZE_MS;
     }
   } else if (kind === 'shovel') {
-    // Zapamiętujemy stan osłony, żeby po wygaśnięciu nie „dorabiać” cegieł,
-    // które gracz stracił wcześniej.
-    state.shovelRestore = EAGLE_WALL_CELLS.map(([cx, cy]) => tileAt(state.level, cx, cy));
-    for (const [cx, cy] of EAGLE_WALL_CELLS) setTile(state.level, cx, cy, TILE.STEEL);
+    // Mur bierzemy z planszy, więc łopata działa na każdej mapie niezależnie od
+    // kształtu osłony. Zapamiętujemy komórkę razem z jej kaflem, żeby po
+    // wygaśnięciu odtworzyć dokładnie ten stan, a nie „dorabiać” cegieł, które
+    // gracz stracił wcześniej.
+    state.shovelRestore = eagleWallCells(state.level)
+      .map(({ cx, cy }) => ({ cx, cy, tile: tileAt(state.level, cx, cy) }));
+    for (const { cx, cy } of state.shovelRestore) setTile(state.level, cx, cy, TILE.STEEL);
     state.shovelMs = SHOVEL_MS;
   } else if (kind === 'tank') {
     state.lives += 1;
@@ -74,9 +76,6 @@ export function updateShovel(state, dtMs) {
   if (state.shovelMs <= 0) return;
   state.shovelMs = Math.max(0, state.shovelMs - dtMs);
   if (state.shovelMs > 0) return;
-  EAGLE_WALL_CELLS.forEach(([cx, cy], index) => {
-    const previous = state.shovelRestore?.[index] ?? TILE.BRICK;
-    setTile(state.level, cx, cy, previous === TILE.EMPTY ? TILE.EMPTY : TILE.BRICK);
-  });
+  for (const { cx, cy, tile } of state.shovelRestore ?? []) setTile(state.level, cx, cy, tile);
   state.shovelRestore = null;
 }

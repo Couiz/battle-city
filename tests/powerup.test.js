@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TILE, CELL, GRID, DIR, MAX_TIER, PLAYER_LIVES, POWERUP_POINTS,
-  SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, EAGLE_WALL_CELLS, TANK_PX,
+  SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, TANK_PX,
   ARMOR_HITS, KILL_POINTS, SPAWN_BLINK_MS,
 } from '../js/constants.js';
-import { parseLevel, tileAt } from '../js/level.js';
+import { parseLevel, tileAt, setTile, eagleWallCells } from '../js/level.js';
 import { createTank } from '../js/entities/tank.js';
 import {
   POWERUP_KINDS, createPowerup, randomPowerupSpot, applyPowerup, updateShovel,
@@ -121,21 +121,42 @@ test('zamrożenie obejmuje też wrogów pojawiających się w trakcie jego trwan
 
 test('łopata zmienia osłonę bazy na stal i przywraca cegłę po czasie', () => {
   const state = createGameState({ stageIndex: 0 });
+  const wall = eagleWallCells(state.level);
+  assert.equal(wall.length, 14, 'cała dwuwarstwowa osłona planszy 1');
   applyPowerup(state, 'shovel');
-  for (const [cx, cy] of EAGLE_WALL_CELLS) {
+  for (const { cx, cy } of wall) {
     assert.equal(tileAt(state.level, cx, cy), TILE.STEEL, `komórka ${cx},${cy}`);
   }
   assert.equal(state.shovelMs, SHOVEL_MS);
   updateShovel(state, SHOVEL_MS);
-  for (const [cx, cy] of EAGLE_WALL_CELLS) {
+  for (const { cx, cy } of wall) {
     assert.equal(tileAt(state.level, cx, cy), TILE.BRICK, `komórka ${cx},${cy} po wygaśnięciu`);
   }
   assert.equal(state.shovelMs, 0);
 });
 
+test('łopata przywraca każdą komórkę muru do jej pierwotnego kafla, nie hurtem cegły', () => {
+  const state = createGameState({ stageIndex: 0 });
+  // Kawałek osłony ze stali — po wygaśnięciu ma wrócić stalą, a nie cegłą.
+  const wall = eagleWallCells(state.level);
+  setTile(state.level, wall[0].cx, wall[0].cy, TILE.STEEL);
+  const before = eagleWallCells(state.level).map(({ cx, cy }) => tileAt(state.level, cx, cy));
+
+  applyPowerup(state, 'shovel');
+  assert.ok(
+    eagleWallCells(state.level).every(({ cx, cy }) => tileAt(state.level, cx, cy) === TILE.STEEL),
+    'na czas bonusu cały mur jest stalowy',
+  );
+  updateShovel(state, SHOVEL_MS);
+
+  const after = eagleWallCells(state.level).map(({ cx, cy }) => tileAt(state.level, cx, cy));
+  assert.deepEqual(after, before);
+  assert.equal(tileAt(state.level, wall[0].cx, wall[0].cy), TILE.STEEL);
+});
+
 test('łopata nie odtwarza cegły tam, gdzie osłona była już zniszczona', () => {
   const state = createGameState({ stageIndex: 0 });
-  const [cx, cy] = EAGLE_WALL_CELLS[0];
+  const { cx, cy } = eagleWallCells(state.level)[0];
   state.level.cells[cy * GRID + cx] = TILE.EMPTY;
   applyPowerup(state, 'shovel');
   updateShovel(state, SHOVEL_MS);
