@@ -183,6 +183,8 @@ test('śmieci w magazynie zawsze dają bezpieczną liczbę całkowitą', () => {
     assert.equal(value, expected, `wartość ${JSON.stringify(raw)}`);
     assert.equal(Number.isSafeInteger(value), true, `wynik dla ${JSON.stringify(raw)} musi być liczbą całkowitą`);
     assert.match(String(value), /^[A-Z0-9\- ]+$/, `wynik dla ${JSON.stringify(raw)} musi dać się narysować czcionką HUD`);
+    // Ta sama gwarancja musi obowiązywać po stronie createStorage, bo to ono zasila ekrany.
+    assert.match(String(createStorage(store).get()), /^[0-9]+$/, `createStorage dla ${JSON.stringify(raw)} musi dać się narysować`);
   }
 });
 
@@ -204,12 +206,12 @@ test('createStorage utrwala rekord w magazynie i odczytuje go po restarcie', () 
   assert.equal(second.set(2400), false, 'równy wynik nie jest nowym rekordem');
 });
 
-test('createStorage obcina ułamki do liczby całkowitej', () => {
+test('createStorage odrzuca ułamki i nic nie zapisuje', () => {
   const store = memoryStore();
   const storage = createStorage(store);
-  assert.equal(storage.set(1500.75), true);
-  assert.equal(storage.get(), 1500);
-  assert.equal(store.data[HISCORE_KEY], '1500');
+  assert.equal(storage.set(1500.75), false, 'ułamek nie jest poprawnym rekordem');
+  assert.equal(storage.get(), 0);
+  assert.equal(HISCORE_KEY in store.data, false, 'nic nie trafiło do magazynu');
 });
 
 test('createStorage odrzuca -Infinity i wartości ujemne poniżej rekordu', () => {
@@ -217,4 +219,68 @@ test('createStorage odrzuca -Infinity i wartości ujemne poniżej rekordu', () =
   assert.equal(storage.set(-Infinity), false);
   assert.equal(storage.set(-50), false);
   assert.equal(storage.get(), 100);
+});
+
+// --- Odporność na zatruty magazyn: zepsuta wartość nie może zablokować rekordu ---
+
+test('set odrzuca wszystko, co nie jest bezpieczną liczbą całkowitą dodatnią', () => {
+  for (const value of [NaN, Infinity, -Infinity, -1, 0, 0.5, 1500.75, Number.MAX_VALUE, 2 ** 53, '1000', null, undefined, {}]) {
+    const store = memoryStore();
+    const storage = createStorage(store);
+    assert.equal(storage.set(value), false, `wartość ${String(value)}`);
+    assert.equal(HISCORE_KEY in store.data, false, `wartość ${String(value)} nie może trafić do magazynu`);
+    assert.equal(storage.get(), 0, `wartość ${String(value)} nie może zmienić rekordu`);
+  }
+});
+
+test('set zapisuje wyższy wynik, a niższego nie utrwala', () => {
+  const store = memoryStore();
+  const storage = createStorage(store);
+  assert.equal(storage.set(1000), true);
+  assert.equal(store.data[HISCORE_KEY], '1000');
+  assert.equal(storage.set(900), false);
+  assert.equal(store.data[HISCORE_KEY], '1000', 'niższy wynik nie nadpisuje magazynu');
+  assert.equal(storage.get(), 1000);
+});
+
+test('zatruta wartość w magazynie nie blokuje nowego rekordu', () => {
+  // Magazyn dzielimy z całą domeną — ktoś mógł wpisać tam śmieci z devtools.
+  for (const poison of ['1e30', '1e999', 'NaN', 'Infinity', '-1', '9007199254740993', 'ojej']) {
+    const store = memoryStore({ [HISCORE_KEY]: poison });
+    const storage = createStorage(store);
+    assert.equal(storage.get(), 0, `zatrucie '${poison}' liczy się jak brak rekordu`);
+    assert.equal(storage.set(12500), true, `zatrucie '${poison}' nie może blokować zapisu`);
+    assert.equal(storage.get(), 12500);
+    assert.equal(store.data[HISCORE_KEY], '12500');
+    assert.equal(loadHiScore(store), 12500, `rekord po zatruciu '${poison}' jest odczytywalny`);
+  }
+});
+
+test('zatrucie magazynu w trakcie gry nie blokuje kolejnych rekordów', () => {
+  const store = memoryStore();
+  const storage = createStorage(store);
+  assert.equal(storage.set(1000), true);
+  store.data[HISCORE_KEY] = '1e30'; // obcy skrypt psuje magazyn pod nami
+  assert.equal(storage.set(2000), true, 'zepsuta wartość liczy się jak zero, więc 2000 wygrywa');
+  assert.equal(store.data[HISCORE_KEY], '2000');
+  assert.equal(storage.get(), 2000);
+});
+
+test('saveHiScore nie utrwala wartości, których nie da się odczytać', () => {
+  for (const value of [NaN, Infinity, -1, 0.5, Number.MAX_VALUE, '1000', null, undefined]) {
+    const store = memoryStore();
+    assert.equal(saveHiScore(store, value), false, `wartość ${String(value)}`);
+    assert.equal(HISCORE_KEY in store.data, false, `wartość ${String(value)} nie może trafić do magazynu`);
+  }
+});
+
+test('każdy rekord z createStorage da się narysować czcionką HUD', () => {
+  const store = memoryStore();
+  const storage = createStorage(store);
+  for (const value of [1, 12500, NaN, Infinity, -5, 0.5, 1e30, Number.MAX_SAFE_INTEGER]) {
+    storage.set(value);
+    assert.match(String(storage.get()), /^[0-9]+$/, `po set(${String(value)})`);
+  }
+  assert.equal(storage.get(), Number.MAX_SAFE_INTEGER);
+  assert.match(String(loadHiScore(store)), /^[0-9]+$/);
 });
