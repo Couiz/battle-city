@@ -27,21 +27,9 @@ export function createInput(target) {
 
   const input = {
     press(code) {
-      // Dla klawiszy kierunków: wdrożyć regułę „ostatnio wciśnięty wygrywa"
-      if (code in DIRECTION_KEYS) {
-        // Jeśli klawisz jest już trzymany, przenieść go na koniec stosu
-        if (held.has(code)) {
-          const index = stack.indexOf(code);
-          if (index !== -1) stack.splice(index, 1);
-        } else {
-          held.add(code);
-        }
-        stack.push(code);
-      } else {
-        // Dla pozostałych klawiszy: ignorować powtórzone wciśnięcia
-        if (held.has(code)) return;
-        held.add(code);
-      }
+      if (held.has(code)) return;
+      held.add(code);
+      if (code in DIRECTION_KEYS) stack.push(code);
       const action = ACTION_KEYS[code];
       if (action) pending.add(action);
     },
