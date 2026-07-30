@@ -64,3 +64,10 @@ export const ICE_SLIDE_MS = 250;
 // wielokrotnością 8 px, więc snap do 8 px gwarantuje wjazd w każdy korytarz.
 export const SNAP_STEP = CELL;
 export const TREAD_MS = 60;          // czas jednej fazy animacji gąsienic
+
+export const MAX_TIER = 3;
+export const SHIELD_MS = 10000;       // hełm
+export const SPAWN_SHIELD_MS = 3000;  // nietykalność po respawnie
+export const RESPAWN_DELAY_MS = 1000;
+export const ARMOR_HITS = 4;
+export const SHIELD_BLINK_MS = 80;

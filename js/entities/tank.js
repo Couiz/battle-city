@@ -1,5 +1,6 @@
 import {
   CELL, TANK_PX, DIR, DIR_VEC, TILE, SPEED, ICE_SLIDE_MS, SNAP_STEP, TREAD_MS,
+  MAX_TIER, ARMOR_HITS,
 } from '../constants.js';
 import { tankBlocked, firstTankOverlap } from '../collision.js';
 import { tileAt } from '../level.js';
@@ -16,7 +17,31 @@ export function createTank({ side, kind, x, y, dir = DIR.UP }) {
     treadMs: 0,
     slide: null,
     dead: false,
+    tier: 0,
+    shieldMs: 0,
+    frozenMs: 0,
+    armorHits: kind === 'armor' ? ARMOR_HITS : 1,
+    flashing: false,     // wróg upuszczający bonus
+    spawnBlinkMs: 0,     // migotanie przy pojawieniu się
   };
+}
+
+export function upgradeTank(tank) {
+  tank.tier = Math.min(MAX_TIER, tank.tier + 1);
+}
+
+export function giveShield(tank, ms) {
+  tank.shieldMs = Math.max(tank.shieldMs, ms);
+}
+
+export function isShielded(tank) {
+  return tank.shieldMs > 0;
+}
+
+export function updateTimers(tank, dtMs) {
+  if (tank.shieldMs > 0) tank.shieldMs = Math.max(0, tank.shieldMs - dtMs);
+  if (tank.frozenMs > 0) tank.frozenMs = Math.max(0, tank.frozenMs - dtMs);
+  if (tank.spawnBlinkMs > 0) tank.spawnBlinkMs = Math.max(0, tank.spawnBlinkMs - dtMs);
 }
 
 export function tankSpeed(tank) {
@@ -104,6 +129,7 @@ function advance(tank, level, tanks, dir, distance) {
 export function moveTank(tank, level, tanks, dtMs) {
   tank.moving = false;
   if (tank.dead) return;
+  if (tank.frozenMs > 0 || tank.spawnBlinkMs > 0) return;
 
   const speed = tankSpeed(tank);
   const onIce = standingOnIce(tank, level);

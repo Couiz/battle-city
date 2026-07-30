@@ -1,4 +1,4 @@
-import { CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE } from './constants.js';
+import { CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS } from './constants.js';
 import { tileAt, eagleCells } from './level.js';
 
 const TILE_SPRITE = {
@@ -62,6 +62,14 @@ export function createRenderer(ctx, sheet) {
         const index = Math.min(frames - 1, Math.floor((1 - effect.msLeft / total) * frames));
         const name = effect.kind === 'bigboom' ? `bigboom-${index}` : `boom-${index}`;
         sheet.draw(ctx, name, Math.round(effect.x), Math.round(effect.y));
+      }
+    },
+
+    drawShields(tanks, elapsedMs) {
+      for (const tank of tanks) {
+        if (tank.dead || tank.shieldMs <= 0) continue;
+        const frame = Math.floor(elapsedMs / SHIELD_BLINK_MS) % 2;
+        sheet.draw(ctx, `shield-${frame}`, Math.round(tank.rect.x), Math.round(tank.rect.y));
       }
     },
 
