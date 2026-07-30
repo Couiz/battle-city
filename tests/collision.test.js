@@ -42,6 +42,15 @@ test('cellsUnder zwraca komórki nachodzone przez prostokąt', () => {
   ]);
 });
 
+test('cellsUnder uwzględnia komórkę przy ułamkowej współrzędnej (ciągły ruch)', () => {
+  // Ruch px/ms × dtMs daje ułamkowe współrzędne. Czołg 16 px przy x=48.5
+  // zajmuje 48.5..64.5, więc jego prawa krawędź wchodzi w komórkę 8
+  // (64..72), nie tylko w komórkę 7 (56..64).
+  assert.deepEqual(cellsUnder({ x: 48.5, y: 0, w: TANK_PX, h: CELL }), [
+    { cx: 6, cy: 0 }, { cx: 7, cy: 0 }, { cx: 8, cy: 0 },
+  ]);
+});
+
 test('gridHits filtruje komórki funkcją blokowania', () => {
   const level = parseLevel(mapText({ '0,0': '#', '1,0': '~' }), 1);
   const rect = { x: 0, y: 0, w: TANK_PX, h: CELL };

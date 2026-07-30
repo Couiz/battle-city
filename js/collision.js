@@ -12,9 +12,13 @@ export function insideField(rect) {
 
 export function cellsUnder(rect) {
   const first = { cx: Math.floor(rect.x / CELL), cy: Math.floor(rect.y / CELL) };
+  // Ostatnia komórka liczona jako "sufit z prawej/dolnej krawędzi minus 1" —
+  // działa poprawnie także dla ułamkowych współrzędnych (ciągły ruch px/ms),
+  // w przeciwieństwie do wariantu z odjęciem 1 px, który zakładał, że
+  // krawędzie prostokąta są liczbami całkowitymi.
   const last = {
-    cx: Math.floor((rect.x + rect.w - 1) / CELL),
-    cy: Math.floor((rect.y + rect.h - 1) / CELL),
+    cx: Math.ceil((rect.x + rect.w) / CELL) - 1,
+    cy: Math.ceil((rect.y + rect.h) / CELL) - 1,
   };
   const cells = [];
   for (let cy = first.cy; cy <= last.cy; cy += 1) {

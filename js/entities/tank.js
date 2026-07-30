@@ -33,12 +33,34 @@ export function standingOnIce(tank, level) {
   return tileAt(level, cx, cy) === TILE.ICE;
 }
 
+// Pozycja kontaktu ze ścianą siatki. Ponieważ TANK_PX jest wielokrotnością
+// CELL, krawędź kontaktu zawsze wypada dokładnie na granicy komórek — liczymy
+// ją z pozycji `nextPos` (ułamkowej sondy, która wywołała blokadę), a nie
+// z ostatniej bezpiecznej pozycji, bo dopiero `nextPos` mówi, do której
+// komórki czołg właśnie wjechał.
+function wallContact(nextPos, size, forward) {
+  // `+ 0` normalizuje ewentualne „-0” z Math.ceil dla wartości bliskich
+  // zeru od dołu (np. Math.ceil(-0.1) === -0) na zwykłe 0.
+  return forward
+    ? Math.floor((nextPos + size) / CELL) * CELL - size + 0
+    : Math.ceil(nextPos / CELL) * CELL + 0;
+}
+
+// Pozycja kontaktu z innym czołgiem — styk dokładnie przy jego krawędzi.
+function tankContact(other, size, axisKey, forward) {
+  if (forward) return other.rect[axisKey] - size;
+  return axisKey === 'x' ? other.rect.x + other.rect.w : other.rect.y + other.rect.h;
+}
+
 // Próbuje przesunąć czołg o `distance` px w kierunku `dir`. Zwraca true,
 // jeśli udało się przesunąć choć o piksel. Ruch dzielony jest na kroki
 // jednopikselowe, żeby czołg zatrzymywał się dokładnie przy przeszkodzie.
 function advance(tank, level, tanks, dir, distance) {
   const vec = DIR_VEC[dir];
   const horizontal = vec.x !== 0;
+  const axisKey = horizontal ? 'x' : 'y';
+  const size = horizontal ? tank.rect.w : tank.rect.h;
+  const forward = horizontal ? vec.x > 0 : vec.y > 0;
   // Oś prostopadła do ruchu jest dociągana do siatki — jak w oryginale.
   const snapped = { ...tank.rect };
   if (horizontal) snapped.y = snapAxis(tank.rect.y);
@@ -53,7 +75,24 @@ function advance(tank, level, tanks, dir, distance) {
   while (remaining > 0) {
     const step = Math.min(1, remaining);
     const next = { ...tank.rect, x: tank.rect.x + vec.x * step, y: tank.rect.y + vec.y * step };
-    if (tankBlocked(next, level) || firstTankOverlap(next, tanks, tank)) break;
+    const blockedByWall = tankBlocked(next, level);
+    const blockingTank = firstTankOverlap(next, tanks, tank);
+    if (blockedByWall || blockingTank) {
+      // Ostatni pod-krok zwykle nie trafia dokładnie w krawędź przeszkody —
+      // zamiast zostawiać czołg z luką rzędu ułamka piksela (co psułoby
+      // wjazd w jednokomorowe przejścia i wygląd stania „przy ścianie”),
+      // dociągamy go dokładnie do miejsca styku.
+      const candidates = [];
+      if (blockedByWall) candidates.push(wallContact(next[axisKey], size, forward));
+      if (blockingTank) candidates.push(tankContact(blockingTank, size, axisKey, forward));
+      const contact = forward ? Math.min(...candidates) : Math.max(...candidates);
+      const before = tank.rect[axisKey];
+      // Kontakt nigdy nie cofa czołgu za jego ostatnią bezpieczną pozycję.
+      const clamped = forward ? Math.max(before, contact) : Math.min(before, contact);
+      tank.rect[axisKey] = clamped;
+      moved += Math.abs(clamped - before);
+      break;
+    }
     tank.rect.x = next.x;
     tank.rect.y = next.y;
     moved += step;

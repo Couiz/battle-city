@@ -59,6 +59,33 @@ test('ściana zatrzymuje czołg dokładnie przy jej krawędzi', () => {
   assert.equal(tank.moving, false);
 });
 
+test('ściana zatrzymuje czołg dokładnie przy jej krawędzi (w lewo)', () => {
+  const level = parseLevel(mapText({ '2,4': '#', '2,5': '#' }), 1);
+  const tank = createTank({ side: 'player', kind: 'player', x: 6 * CELL, y: 4 * CELL, dir: DIR.LEFT });
+  tank.moveDir = DIR.LEFT;
+  for (let i = 0; i < 60; i += 1) moveTank(tank, level, [tank], 16);
+  assert.equal(tank.rect.x, 3 * CELL);
+  assert.equal(tank.moving, false);
+});
+
+test('ściana zatrzymuje czołg dokładnie przy jej krawędzi (w górę)', () => {
+  const level = parseLevel(mapText({ '4,2': '#', '5,2': '#' }), 1);
+  const tank = createTank({ side: 'player', kind: 'player', x: 4 * CELL, y: 6 * CELL, dir: DIR.UP });
+  tank.moveDir = DIR.UP;
+  for (let i = 0; i < 60; i += 1) moveTank(tank, level, [tank], 16);
+  assert.equal(tank.rect.y, 3 * CELL);
+  assert.equal(tank.moving, false);
+});
+
+test('ściana zatrzymuje czołg dokładnie przy jej krawędzi (w dół)', () => {
+  const level = parseLevel(mapText({ '4,8': '#', '5,8': '#' }), 1);
+  const tank = createTank({ side: 'player', kind: 'player', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  tank.moveDir = DIR.DOWN;
+  for (let i = 0; i < 60; i += 1) moveTank(tank, level, [tank], 16);
+  assert.equal(tank.rect.y + TANK_PX, 8 * CELL);
+  assert.equal(tank.moving, false);
+});
+
 test('granica planszy zatrzymuje czołg', () => {
   const level = emptyLevel();
   const tank = createTank({ side: 'player', kind: 'player', x: 0, y: 0, dir: DIR.LEFT });
