@@ -70,6 +70,38 @@ test('stal zatrzymuje pocisk, ale poziom 3 ją niszczy', () => {
   }
 });
 
+test('trafienie w cegłę i stal jednocześnie zgłasza oba zdarzenia, stal ocalała przy mocy < 3', () => {
+  // Pocisk 4 px na granicy komórek trafia jednocześnie w cegłę (8,4) i stal (8,5).
+  const level = parseLevel(mapText({ '8,4': '#', '8,5': '@' }), 1);
+  const tank = createTank({ side: 'player', kind: 'player', x: 4 * CELL, y: 4 * CELL, dir: DIR.RIGHT });
+  const bullet = spawnBulletFor(tank);
+  const events = runUntilEvent(bullet, level, [tank], [bullet]);
+  const brickEvent = events.find((e) => e.type === 'brick');
+  const steelEvent = events.find((e) => e.type === 'steel');
+  assert.ok(brickEvent, 'zdarzenie brick zostało zgłoszone');
+  assert.ok(steelEvent, 'zdarzenie steel zostało zgłoszone');
+  assert.deepEqual(brickEvent.cells, [{ cx: 8, cy: 4 }]);
+  assert.equal(tileAt(level, 8, 4), TILE.EMPTY, 'cegła zniknęła');
+  assert.equal(tileAt(level, 8, 5), TILE.STEEL, 'stal ocalała');
+  assert.equal(bullet.dead, true);
+});
+
+test('trafienie w cegłę i stal jednocześnie przy mocy maksymalnej niszczy obie komórki', () => {
+  const level = parseLevel(mapText({ '8,4': '#', '8,5': '@' }), 1);
+  const tank = createTank({ side: 'player', kind: 'player', x: 4 * CELL, y: 4 * CELL, dir: DIR.RIGHT });
+  tank.tier = 3;
+  const bullet = spawnBulletFor(tank);
+  const events = runUntilEvent(bullet, level, [tank], [bullet]);
+  const brickEvent = events.find((e) => e.type === 'brick');
+  const steelEvent = events.find((e) => e.type === 'steel');
+  assert.ok(brickEvent, 'zdarzenie brick zostało zgłoszone');
+  assert.ok(steelEvent, 'zdarzenie steel zostało zgłoszone');
+  assert.deepEqual(brickEvent.cells, [{ cx: 8, cy: 4 }]);
+  assert.equal(tileAt(level, 8, 4), TILE.EMPTY, 'cegła zniknęła');
+  assert.equal(tileAt(level, 8, 5), TILE.EMPTY, 'stal zniknęła przy mocy maksymalnej');
+  assert.equal(bullet.dead, true);
+});
+
 test('woda, las i lód nie zatrzymują pocisku', () => {
   for (const char of ['~', '%', '-']) {
     const level = parseLevel(mapText({ '8,4': char, '8,5': char }), 1);

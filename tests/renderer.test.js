@@ -252,6 +252,76 @@ test('drawEagle rysuje dokładnie jeden sprite "eagle-dead" gdy alive=false', ()
   });
 });
 
+test('drawBullets rysuje sprite "bullet" dla każdego żywego pocisku z quarterTurns = dir', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const bullets = [
+    { rect: { x: 10, y: 20, w: 4, h: 4 }, dir: 1, dead: false },
+    { rect: { x: 30, y: 40, w: 4, h: 4 }, dir: 3, dead: false },
+  ];
+
+  renderer.drawBullets(bullets);
+
+  assert.equal(sheet.drawCalls.length, 2);
+  assert.deepEqual(sheet.drawCalls[0], { name: 'bullet', dx: 10, dy: 20, quarterTurns: 1 });
+  assert.deepEqual(sheet.drawCalls[1], { name: 'bullet', dx: 30, dy: 40, quarterTurns: 3 });
+});
+
+test('drawBullets pomija pociski oznaczone jako dead', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const bullets = [
+    { rect: { x: 10, y: 20, w: 4, h: 4 }, dir: 0, dead: true },
+    { rect: { x: 50, y: 60, w: 4, h: 4 }, dir: 2, dead: false },
+  ];
+
+  renderer.drawBullets(bullets);
+
+  assert.equal(sheet.drawCalls.length, 1);
+  assert.deepEqual(sheet.drawCalls[0], { name: 'bullet', dx: 50, dy: 60, quarterTurns: 2 });
+});
+
+test('drawEffects przechodzi przez klatki boom-0/1/2 w oknie 150 ms, z zaciskiem na końcu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  const samples = [
+    { msLeft: 150, expected: 'boom-0' }, // start okna, upłynęło 0 ms
+    { msLeft: 100, expected: 'boom-1' }, // upłynęło 50 ms z 150
+    { msLeft: 50, expected: 'boom-2' },  // upłynęło 100 ms z 150
+    { msLeft: 1, expected: 'boom-2' },   // tuż przed końcem — zacisk do ostatniej klatki
+    { msLeft: 0, expected: 'boom-2' },   // dokładnie koniec okna — zacisk, nie boom-3
+  ];
+
+  for (const { msLeft, expected } of samples) {
+    sheet.drawCalls.length = 0;
+    renderer.drawEffects([{ kind: 'boom', x: 5, y: 6, msLeft }]);
+    assert.deepEqual(sheet.drawCalls, [{ name: expected, dx: 5, dy: 6, quarterTurns: 0 }], `msLeft=${msLeft}`);
+  }
+});
+
+test('drawEffects przechodzi przez klatki bigboom-0/1 w oknie 400 ms, z zaciskiem na końcu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  const samples = [
+    { msLeft: 400, expected: 'bigboom-0' }, // start okna
+    { msLeft: 200, expected: 'bigboom-1' }, // upłynęło 200 ms z 400
+    { msLeft: 1, expected: 'bigboom-1' },   // tuż przed końcem — zacisk
+    { msLeft: 0, expected: 'bigboom-1' },   // dokładnie koniec okna — zacisk, nie bigboom-2
+  ];
+
+  for (const { msLeft, expected } of samples) {
+    sheet.drawCalls.length = 0;
+    renderer.drawEffects([{ kind: 'bigboom', x: 7, y: 8, msLeft }]);
+    assert.deepEqual(sheet.drawCalls, [{ name: expected, dx: 7, dy: 8, quarterTurns: 0 }], `msLeft=${msLeft}`);
+  }
+});
+
 test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
   const level = parseLevel(mapText(), 1);
   const sheet = new RecordingSheet();

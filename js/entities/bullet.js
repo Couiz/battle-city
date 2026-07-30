@@ -80,8 +80,14 @@ export function updateBullet(bullet, level, tanks, bullets, dtMs) {
     const steels = hits.filter((h) => h.tile === TILE.STEEL);
     if (steels.length) {
       for (const hit of steels) destroyCell(level, hit.cx, hit.cy, canBreakSteel);
-      for (const hit of bricks) destroyCell(level, hit.cx, hit.cy, canBreakSteel);
+      // Trafienie może straddle'ować cegłę i stal jednocześnie (pocisk 4 px na
+      // granicy komórek) — zniszczenie cegły musi zostać zgłoszone własnym
+      // zdarzeniem 'brick', inaczej efekty/dźwięki nigdy się o nim nie dowiedzą.
+      const destroyedBricks = bricks.filter((hit) => destroyCell(level, hit.cx, hit.cy, canBreakSteel));
       bullet.dead = true;
+      if (destroyedBricks.length) {
+        events.push({ type: 'brick', cells: destroyedBricks.map(({ cx, cy }) => ({ cx, cy })) });
+      }
       events.push({ type: 'steel' });
       break;
     }
