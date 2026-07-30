@@ -79,6 +79,10 @@ export function applyPowerup(state, kind) {
   } else if (kind === 'tank') {
     state.lives += 1;
   }
+
+  // Tylko dopisanie nazwy do `state.sounds` — moduł audio pozostaje nieznany
+  // logice gry, więc kierunek zależności się nie odwraca.
+  state.sounds.push(kind === 'tank' ? 'extra-life' : 'powerup-take');
 }
 
 export function updateShovel(state, dtMs) {

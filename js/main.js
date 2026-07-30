@@ -4,6 +4,7 @@ import { createRenderer } from './renderer.js';
 import { createGameState, tick } from './game.js';
 import { createInput } from './input.js';
 import { createHud } from './hud.js';
+import { createAudio } from './audio.js';
 
 // Skaluje canvas całkowitą wielokrotnością, żeby piksele pozostały ostre.
 export function scaleCanvas(canvas, viewport = window) {
@@ -56,11 +57,19 @@ const state = createGameState({ stageIndex: 0 });
 const input = createInput(window);
 input.attach();
 
+// Kontekst audio powstaje dopiero przy pierwszym klawiszu — przeglądarki
+// blokują dźwięk przed interakcją użytkownika.
+const audio = createAudio({ createContext: () => new (window.AudioContext ?? window.webkitAudioContext)() });
+window.addEventListener('keydown', () => audio.unlock(), { once: true });
+
 startLoop(
   (dt) => {
     state.controls.dir = input.direction();
     state.controls.shoot = input.isShooting();
     tick(state, dt);
+    if (input.consumeAction('mute')) audio.toggleMute();
+    for (const name of state.sounds) audio.play(name);
+    audio.setEngine(state.player.dead ? 'off' : (state.player.moving ? 'move' : 'idle'));
   },
   () => {
     const waterFrame = Math.floor(state.elapsedMs / 300) % 2;

@@ -1,0 +1,509 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { SOUND_NAMES, createAudio } from '../js/audio.js';
+import { createGameState, tick, hitTank, shoot, startStage } from '../js/game.js';
+import { applyPowerup } from '../js/entities/powerup.js';
+import { createTank } from '../js/entities/tank.js';
+import { DIR, CELL } from '../js/constants.js';
+
+// Atrapa Web Audio — zapisuje, co gra próbowała odtworzyć.
+function fakeContext() {
+  const started = [];
+  const context = {
+    currentTime: 0,
+    state: 'suspended',
+    started,
+    destination: { id: 'dest' },
+    resume() { context.state = 'running'; return Promise.resolve(); },
+    createGain() {
+      return {
+        gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        connect() {}, disconnect() {},
+      };
+    },
+    createOscillator() {
+      const osc = {
+        type: 'square',
+        frequency: { value: 440, setValueAtTime() {}, linearRampToValueAtTime() {} },
+        connect() {}, disconnect() {},
+        start() { started.push('osc'); }, stop() {},
+      };
+      return osc;
+    },
+    createBuffer(channels, length) {
+      return { length, getChannelData: () => new Float32Array(length) };
+    },
+    createBufferSource() {
+      return {
+        buffer: null, loop: false, connect() {}, disconnect() {},
+        start() { started.push('noise'); }, stop() {},
+      };
+    },
+  };
+  return context;
+}
+
+test('lista dźwięków obejmuje wszystkie zdarzenia gry', () => {
+  assert.deepEqual(SOUND_NAMES, [
+    'stage-start', 'shoot', 'hit-brick', 'hit-steel', 'explode-enemy', 'explode-player',
+    'powerup-appear', 'powerup-take', 'extra-life', 'base-destroyed', 'pause', 'game-over',
+  ]);
+});
+
+test('kontekst powstaje dopiero po unlock', () => {
+  let created = 0;
+  const audio = createAudio({ createContext: () => { created += 1; return fakeContext(); } });
+  assert.equal(audio.isReady(), false);
+  assert.equal(created, 0);
+  audio.play('shoot');
+  assert.equal(created, 0, 'gra przed unlock nie tworzy kontekstu');
+  audio.unlock();
+  assert.equal(audio.isReady(), true);
+  assert.equal(created, 1);
+  audio.unlock();
+  assert.equal(created, 1, 'kolejne unlock nie tworzą nowego kontekstu');
+});
+
+test('po unlock każdy dźwięk daje się odtworzyć', () => {
+  const context = fakeContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  for (const name of SOUND_NAMES) audio.play(name);
+  assert.ok(context.started.length >= SOUND_NAMES.length);
+});
+
+test('nieznana nazwa dźwięku rzuca błąd', () => {
+  const audio = createAudio({ createContext: fakeContext });
+  audio.unlock();
+  assert.throws(() => audio.play('nie-ma-takiego'), /nieznany dźwięk/i);
+});
+
+test('wyciszenie przełącza się i blokuje odtwarzanie', () => {
+  const context = fakeContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  assert.equal(audio.isMuted(), false);
+  assert.equal(audio.toggleMute(), true);
+  assert.equal(audio.isMuted(), true);
+  const before = context.started.length;
+  audio.play('shoot');
+  assert.equal(context.started.length, before, 'wyciszona gra nie startuje źródeł');
+  assert.equal(audio.toggleMute(), false);
+  audio.play('shoot');
+  assert.ok(context.started.length > before);
+});
+
+test('silnik przełącza stany bez tworzenia nowego źródła za każdym razem', () => {
+  const context = fakeContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  audio.setEngine('idle');
+  const afterIdle = context.started.length;
+  audio.setEngine('idle');
+  assert.equal(context.started.length, afterIdle, 'ten sam stan nie restartuje silnika');
+  audio.setEngine('move');
+  audio.setEngine('off');
+  assert.doesNotThrow(() => audio.setEngine('off'));
+});
+
+test('brak Web Audio w środowisku nie wywala gry', () => {
+  const audio = createAudio({ createContext: () => { throw new Error('brak AudioContext'); } });
+  audio.unlock();
+  assert.equal(audio.isReady(), false);
+  assert.doesNotThrow(() => audio.play('shoot'));
+  assert.doesNotThrow(() => audio.setEngine('move'));
+});
+
+// --- Atrapa zapisująca cały graf węzłów -------------------------------------
+// Poprzednia atrapa notuje tylko fakt startu. Ta zapamiętuje częstotliwości,
+// wzmocnienia, czasy start/stop i połączenia, żeby dało się sprawdzić samą
+// syntezę, a nie wyłącznie „nie rzuciło wyjątkiem”.
+function recordingContext({ sampleRate = 44100, state = 'suspended' } = {}) {
+  const oscillators = [];
+  const sources = [];
+  const gains = [];
+  const buffers = [];
+  const connections = [];
+  const context = {
+    sampleRate,
+    currentTime: 0,
+    state,
+    resumeCalls: 0,
+    destination: { id: 'destination' },
+    oscillators, sources, gains, buffers, connections,
+    resume() { context.state = 'running'; context.resumeCalls += 1; return Promise.resolve(); },
+    createGain() {
+      const node = {
+        id: `gain${gains.length}`,
+        calls: [],
+        disconnects: 0,
+        gain: {
+          value: 1,
+          setValueAtTime(value, at) { node.calls.push(['setValueAtTime', value, at]); },
+          linearRampToValueAtTime(value, at) { node.calls.push(['linearRamp', value, at]); },
+          exponentialRampToValueAtTime(value, at) { node.calls.push(['expRamp', value, at]); },
+        },
+        connect(target) { connections.push([node.id, target.id]); },
+        disconnect() { node.disconnects += 1; },
+      };
+      gains.push(node);
+      return node;
+    },
+    createOscillator() {
+      const node = {
+        id: `osc${oscillators.length}`,
+        type: 'square',
+        startedAt: null,
+        stoppedAt: null,
+        stopCalls: 0,
+        disconnects: 0,
+        frequency: {
+          value: 440,
+          calls: [],
+          setValueAtTime(value, at) { node.frequency.calls.push(['setValueAtTime', value, at]); },
+          linearRampToValueAtTime(value, at) { node.frequency.calls.push(['linearRamp', value, at]); },
+        },
+        connect(target) { connections.push([node.id, target.id]); },
+        disconnect() { node.disconnects += 1; },
+        start(at) { node.startedAt = at ?? 0; },
+        stop(at) { node.stopCalls += 1; node.stoppedAt = at ?? null; },
+      };
+      oscillators.push(node);
+      return node;
+    },
+    createBuffer(channels, length, rate) {
+      const buffer = {
+        channels,
+        length,
+        sampleRate: rate,
+        data: new Float32Array(length),
+        getChannelData() { return buffer.data; },
+      };
+      buffers.push(buffer);
+      return buffer;
+    },
+    createBufferSource() {
+      const node = {
+        id: `src${sources.length}`,
+        buffer: null,
+        loop: false,
+        startedAt: null,
+        stoppedAt: null,
+        disconnects: 0,
+        connect(target) { connections.push([node.id, target.id]); },
+        disconnect() { node.disconnects += 1; },
+        start(at) { node.startedAt = at ?? 0; },
+        stop(at) { node.stoppedAt = at ?? null; },
+      };
+      sources.push(node);
+      return node;
+    },
+  };
+  return context;
+}
+
+// Czasy liczymy w sekundach zmiennoprzecinkowych — porównujemy z tolerancją.
+function almost(actual, expected, message) {
+  assert.ok(Math.abs(actual - expected) < 1e-9, `${message}: ${actual} zamiast ${expected}`);
+}
+
+test('unlock buduje magistralę: master gain do destination i wznowienie kontekstu', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  assert.equal(context.gains.length, 1, 'powstaje dokładnie jeden master gain');
+  assert.equal(context.gains[0].gain.value, 1);
+  assert.deepEqual(context.connections, [['gain0', 'destination']]);
+  assert.equal(context.state, 'running');
+  assert.equal(context.resumeCalls, 1);
+});
+
+test('unlock na wznowionym kontekście nie woła resume', () => {
+  const context = recordingContext({ state: 'running' });
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  assert.equal(context.resumeCalls, 0);
+  audio.unlock();
+  assert.equal(context.resumeCalls, 0);
+});
+
+test('graf węzłów dźwięku shoot ma podane częstotliwości, wzmocnienia i czasy', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  audio.play('shoot');
+
+  assert.equal(context.oscillators.length, 2, 'dwa tony');
+  assert.equal(context.sources.length, 0, 'shoot nie ma szumu');
+
+  const [first, second] = context.oscillators;
+  assert.equal(first.type, 'square');
+  assert.deepEqual(first.frequency.calls, [['setValueAtTime', 880, 0]]);
+  almost(first.startedAt, 0, 'start pierwszego tonu');
+  almost(first.stoppedAt, 0.03, 'stop pierwszego tonu');
+
+  assert.equal(second.type, 'square');
+  assert.equal(second.frequency.calls[0][0], 'setValueAtTime');
+  assert.equal(second.frequency.calls[0][1], 440);
+  almost(second.frequency.calls[0][2], 0.03, 'start drugiego tonu w harmonogramie');
+  almost(second.startedAt, 0.03, 'start drugiego tonu');
+  almost(second.stoppedAt, 0.03 + 0.04, 'stop drugiego tonu');
+
+  // gain0 to master, gain1 i gain2 to obwiednie tonów.
+  assert.equal(context.gains.length, 3);
+  assert.equal(context.gains[1].calls[0][0], 'setValueAtTime');
+  assert.equal(context.gains[1].calls[0][1], 0.12);
+  assert.equal(context.gains[1].calls[1][0], 'expRamp');
+  assert.equal(context.gains[1].calls[1][1], 0.0001);
+  almost(context.gains[1].calls[1][2], 0.03, 'koniec obwiedni pierwszego tonu');
+
+  assert.deepEqual(context.connections, [
+    ['gain0', 'destination'],
+    ['osc0', 'gain1'], ['gain1', 'gain0'],
+    ['osc1', 'gain2'], ['gain2', 'gain0'],
+  ]);
+});
+
+test('dźwięk szumowy tworzy wypełniony bufor o długości wynikającej z czasu', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  audio.play('hit-brick');
+
+  assert.equal(context.oscillators.length, 0, 'hit-brick to sam szum');
+  assert.equal(context.sources.length, 1);
+  assert.equal(context.buffers.length, 1);
+
+  const buffer = context.buffers[0];
+  assert.equal(buffer.channels, 1);
+  assert.equal(buffer.length, Math.floor(44100 * 0.05));
+  assert.equal(buffer.sampleRate, 44100);
+  assert.ok(buffer.data.some((v) => v !== 0), 'bufor szumu jest wypełniony');
+  assert.ok(buffer.data.every((v) => v >= -1 && v <= 1), 'próbki mieszczą się w zakresie');
+
+  const source = context.sources[0];
+  assert.equal(source.buffer, buffer);
+  almost(source.startedAt, 0, 'start szumu');
+  almost(source.stoppedAt, 0.05, 'stop szumu');
+  assert.equal(context.gains[1].calls[0][1], 0.12, 'wzmocnienie szumu');
+  assert.deepEqual(context.connections, [
+    ['gain0', 'destination'],
+    ['src0', 'gain1'], ['gain1', 'gain0'],
+  ]);
+});
+
+test('każda nazwa z SOUND_NAMES startuje własne źródło', () => {
+  for (const name of SOUND_NAMES) {
+    const context = recordingContext();
+    const audio = createAudio({ createContext: () => context });
+    audio.unlock();
+    audio.play(name);
+    const startedNodes = [...context.oscillators, ...context.sources]
+      .filter((node) => node.startedAt !== null);
+    assert.ok(startedNodes.length > 0, `dźwięk ${name} nie wystartował żadnego węzła`);
+    for (const node of startedNodes) {
+      assert.ok(node.stoppedAt !== null && node.stoppedAt > node.startedAt,
+        `dźwięk ${name}: węzeł ${node.id} nie ma zaplanowanego końca`);
+    }
+  }
+});
+
+test('wyciszenie nie tworzy w ogóle węzłów dźwięku', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  audio.toggleMute();
+  const gainsBefore = context.gains.length;
+  for (const name of SOUND_NAMES) audio.play(name);
+  assert.equal(context.oscillators.length, 0);
+  assert.equal(context.sources.length, 0);
+  assert.equal(context.gains.length, gainsBefore, 'wyciszenie nie tworzy obwiedni');
+});
+
+test('wyciszenie zatrzymuje pracujący silnik i wraca po odciszeniu', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  audio.setEngine('idle');
+  assert.equal(context.oscillators.length, 1);
+
+  audio.toggleMute();
+  assert.equal(context.oscillators[0].stopCalls, 1, 'wyciszenie zatrzymuje silnik');
+  assert.equal(context.oscillators[0].disconnects, 1);
+  audio.setEngine('move');
+  assert.equal(context.oscillators.length, 1, 'wyciszony silnik nie startuje');
+
+  audio.toggleMute();
+  audio.setEngine('move');
+  assert.equal(context.oscillators.length, 2);
+  assert.equal(context.oscillators[1].frequency.calls[0][1], 105);
+});
+
+test('cykl silnika off→idle→move→idle→off nie piętrzy oscylatorów', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+
+  audio.setEngine('off');
+  assert.equal(context.oscillators.length, 0, 'off na starcie nic nie tworzy');
+
+  for (let i = 0; i < 60; i += 1) audio.setEngine('idle');
+  assert.equal(context.oscillators.length, 1, 'powtórzone idle nie piętrzy węzłów');
+  assert.deepEqual(context.oscillators[0].frequency.calls, [['setValueAtTime', 70, 0]]);
+  assert.equal(context.gains[1].calls[0][1], 0.06);
+
+  for (let i = 0; i < 60; i += 1) audio.setEngine('move');
+  assert.equal(context.oscillators.length, 2, 'move tworzy dokładnie jeden nowy węzeł');
+  assert.equal(context.oscillators[0].stopCalls, 1, 'poprzedni silnik został zatrzymany');
+  assert.equal(context.oscillators[0].disconnects, 1);
+  assert.deepEqual(context.oscillators[1].frequency.calls, [['setValueAtTime', 105, 0]]);
+
+  audio.setEngine('idle');
+  assert.equal(context.oscillators.length, 3);
+  assert.equal(context.oscillators[1].stopCalls, 1);
+
+  for (let i = 0; i < 60; i += 1) audio.setEngine('off');
+  assert.equal(context.oscillators.length, 3, 'off nie tworzy węzłów');
+  assert.equal(context.oscillators[2].stopCalls, 1);
+  assert.equal(context.oscillators[2].disconnects, 1);
+});
+
+test('rzucający createContext zostawia moduł w pełni używalny', () => {
+  let calls = 0;
+  const audio = createAudio({
+    createContext: () => { calls += 1; throw new Error('brak AudioContext'); },
+  });
+  audio.unlock();
+  assert.equal(calls, 1);
+  assert.equal(audio.isReady(), false);
+  audio.unlock();
+  assert.equal(audio.isReady(), false);
+  for (const name of SOUND_NAMES) assert.doesNotThrow(() => audio.play(name));
+  for (const state of ['idle', 'move', 'off', 'idle']) {
+    assert.doesNotThrow(() => audio.setEngine(state));
+  }
+  assert.equal(audio.isMuted(), false);
+  assert.equal(audio.toggleMute(), true);
+  assert.equal(audio.isMuted(), true);
+  assert.equal(audio.toggleMute(), false);
+  assert.equal(audio.isMuted(), false);
+});
+
+test('przed unlock play i setEngine milczą, ale nie rzucają', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  for (const name of SOUND_NAMES) assert.doesNotThrow(() => audio.play(name));
+  assert.doesNotThrow(() => audio.setEngine('move'));
+  assert.equal(context.oscillators.length, 0);
+  assert.equal(context.sources.length, 0);
+  assert.equal(context.gains.length, 0);
+  // Nieznana nazwa jest błędem programisty, więc rzuca niezależnie od kontekstu.
+  assert.throws(() => audio.play('nie-ma-takiego'), /nieznany dźwięk/i);
+});
+
+// --- Zdarzenia dźwiękowe po stronie gry -------------------------------------
+
+test('stan gry startuje z pustą listą dźwięków, a tick ją czyści', () => {
+  const state = createGameState({ stageIndex: 0 });
+  assert.deepEqual(state.sounds, []);
+  state.sounds.push('shoot');
+  tick(state, 16);
+  assert.ok(!state.sounds.includes('shoot'), 'tick zaczyna od czyszczenia listy');
+});
+
+test('strzał i wybuchy trafiają na listę dźwięków', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.sounds.length = 0;
+  shoot(state, state.player);
+  assert.deepEqual(state.sounds, ['shoot']);
+
+  const enemy = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  state.tanks.push(enemy);
+  state.sounds.length = 0;
+  assert.equal(hitTank(state, enemy), true);
+  assert.deepEqual(state.sounds, ['explode-enemy']);
+
+  state.sounds.length = 0;
+  state.player.shieldMs = 0;
+  assert.equal(hitTank(state, state.player), true);
+  assert.deepEqual(state.sounds, ['explode-player']);
+});
+
+test('trafienie bez zabicia nie zgłasza wybuchu', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const armor = createTank({ side: 'enemy', kind: 'armor', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  state.tanks.push(armor);
+  state.sounds.length = 0;
+  assert.equal(hitTank(state, armor), false);
+  assert.deepEqual(state.sounds, []);
+});
+
+test('startStage zgłasza dźwięk startu planszy', () => {
+  const state = createGameState({ stageIndex: 0 });
+  startStage(state, 1);
+  assert.deepEqual(state.sounds, ['stage-start']);
+});
+
+test('podniesienie bonusu zgłasza dźwięk, a dodatkowe życie osobny', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.sounds.length = 0;
+  applyPowerup(state, 'star');
+  assert.deepEqual(state.sounds, ['powerup-take']);
+  state.sounds.length = 0;
+  applyPowerup(state, 'tank');
+  assert.deepEqual(state.sounds, ['extra-life']);
+});
+
+test('koniec gry zgłasza dźwięk dokładnie raz', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.eagleAlive = false;
+  tick(state, 16);
+  assert.equal(state.phase, 'gameover');
+  assert.deepEqual(state.sounds, ['game-over']);
+  tick(state, 16);
+  assert.deepEqual(state.sounds, [], 'w fazie gameover dźwięk się nie powtarza');
+});
+
+test('gra zgłasza wyłącznie nazwy z SOUND_NAMES', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
+  const seen = new Set();
+  const drain = () => {
+    for (const name of state.sounds) {
+      seen.add(name);
+      assert.ok(SOUND_NAMES.includes(name), `gra zgłosiła nieznaną nazwę: ${name}`);
+      assert.doesNotThrow(() => audio.play(name), `dźwięk ${name} nie daje się odtworzyć`);
+    }
+  };
+  for (let i = 0; i < 5000; i += 1) {
+    state.controls.shoot = i % 7 === 0;
+    state.controls.dir = i % 3;
+    // Po przegranej lub zaliczeniu planszy zaczynamy kolejną, żeby symulacja
+    // dotknęła też dźwięków spoza pierwszych sekund gry.
+    if (state.phase !== 'playing') {
+      state.lives = 3;
+      startStage(state, state.stageIndex + 1);
+      drain();
+    }
+    tick(state, 16);
+    drain();
+  }
+  for (const name of ['stage-start', 'shoot', 'hit-brick', 'explode-enemy', 'base-destroyed', 'game-over']) {
+    assert.ok(seen.has(name), `symulacja nie wygenerowała dźwięku ${name}`);
+  }
+});
+
+// --- Granice architektury ---------------------------------------------------
+
+test('audio.js nie dotyka DOM, a game.js nie importuje audio.js', () => {
+  const audioSource = readFileSync(new URL('../js/audio.js', import.meta.url), 'utf8');
+  assert.ok(!/\bdocument\b/.test(audioSource), 'audio.js nie może sięgać do document');
+  assert.ok(!/\bwindow\b/.test(audioSource), 'audio.js nie może sięgać do window');
+
+  const gameSource = readFileSync(new URL('../js/game.js', import.meta.url), 'utf8');
+  assert.ok(!/from\s+['"][^'"]*audio\.js['"]/.test(gameSource),
+    'game.js nie może importować audio.js');
+});

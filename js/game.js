@@ -28,6 +28,7 @@ export function shoot(state, tank) {
   if (!canShoot(state, tank)) return null;
   const bullet = spawnBulletFor(tank);
   state.bullets.push(bullet);
+  state.sounds.push('shoot');
   return bullet;
 }
 
@@ -35,8 +36,11 @@ function applyBulletEvent(state, bullet, event) {
   if (event.type === 'eagle') {
     state.eagleAlive = false;
     state.effects.push({ kind: 'bigboom', x: bullet.rect.x - 8, y: bullet.rect.y - 8, msLeft: 400 });
+    state.sounds.push('base-destroyed');
   } else if (event.type === 'brick' || event.type === 'steel' || event.type === 'bullet') {
     state.effects.push({ kind: 'boom', x: bullet.rect.x - 6, y: bullet.rect.y - 6, msLeft: 150 });
+    if (event.type === 'brick') state.sounds.push('hit-brick');
+    else if (event.type === 'steel') state.sounds.push('hit-steel');
   } else if (event.type === 'tank') {
     hitTank(state, event.tank);
   }
@@ -67,6 +71,9 @@ export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
     bullets: [],
     powerups: [],
     effects: [],
+    // Nazwy dźwięków zgłoszone w tym kroku. Pętla główna opróżnia listę po
+    // każdym `tick`, więc logika gry nie musi znać modułu audio.
+    sounds: [],
     eagleAlive: true,
     freezeMs: 0,
     shovelMs: 0,
@@ -121,6 +128,7 @@ export function hitTank(state, tank) {
   if (tank.armorHits > 0) return false;
 
   destroyTank(state, tank);
+  state.sounds.push(tank.side === 'player' ? 'explode-player' : 'explode-enemy');
   return true;
 }
 
@@ -168,12 +176,16 @@ export function startStage(state, stageIndex) {
   state.respawnMs = 0;
   state.phase = 'playing';
   state.phaseMs = 0;
+  state.sounds = ['stage-start'];
   respawnPlayer(state);
 }
 
 // Jeden krok logiki o stałej długości. Kolejne zadania dopisują tu aktualizacje
 // czołgów, pocisków i bonusów.
 export function tick(state, dtMs) {
+  // Czyścimy przed sprawdzeniem fazy, żeby dźwięk zgłoszony w kroku kończącym
+  // grę nie odtwarzał się w kółko w fazie `gameover`.
+  state.sounds.length = 0;
   state.phaseMs += dtMs;
   if (state.phase !== 'playing') return;
   state.elapsedMs += dtMs;
@@ -213,6 +225,7 @@ export function tick(state, dtMs) {
   // ma akurat wolnego miejsca, próbujemy dalej w kolejnych krokach.
   if (state.pendingPowerup && dropPowerup(state, state.rng)) {
     state.pendingPowerup = false;
+    state.sounds.push('powerup-appear');
   }
 
   if (state.freezeMs > 0) state.freezeMs = Math.max(0, state.freezeMs - dtMs);
@@ -238,6 +251,7 @@ export function tick(state, dtMs) {
   if (isGameOver(state)) {
     state.phase = 'gameover';
     state.phaseMs = 0;
+    state.sounds.push('game-over');
   } else if (isStageCleared(state)) {
     state.phase = 'cleared';
     state.phaseMs = 0;
