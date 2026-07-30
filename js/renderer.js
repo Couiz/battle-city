@@ -1,0 +1,112 @@
+import {
+  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS, HUD_BG_COLOR,
+} from './constants.js';
+import { tileAt, eagleCells } from './level.js';
+
+const TILE_SPRITE = {
+  [TILE.BRICK]: () => 'tile-brick',
+  [TILE.STEEL]: () => 'tile-steel',
+  [TILE.ICE]: () => 'tile-ice',
+  [TILE.WATER]: (frame) => `tile-water-${frame}`,
+};
+
+export function createRenderer(ctx, sheet) {
+  return {
+    clear() {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      ctx.fillStyle = HUD_BG_COLOR;
+      ctx.fillRect(FIELD_PX, 0, CANVAS_W - FIELD_PX, CANVAS_H);
+    },
+
+    // Las rysujemy osobno, po encjach, żeby maskował czołgi.
+    // waterFrame musi być 0 lub 1 (selectuje tile-water-0 lub tile-water-1).
+    drawTerrain(level, waterFrame = 0) {
+      for (let cy = 0; cy < GRID; cy += 1) {
+        for (let cx = 0; cx < GRID; cx += 1) {
+          const tile = tileAt(level, cx, cy);
+          const pick = TILE_SPRITE[tile];
+          if (pick) sheet.draw(ctx, pick(waterFrame), cx * CELL, cy * CELL);
+        }
+      }
+    },
+
+    drawEagle(level, alive) {
+      const cells = eagleCells(level);
+      if (!cells.length) return;
+      const ox = Math.min(...cells.map((c) => c.cx)) * CELL;
+      const oy = Math.min(...cells.map((c) => c.cy)) * CELL;
+      sheet.draw(ctx, alive ? 'eagle' : 'eagle-dead', ox, oy);
+    },
+
+    drawTanks(tanks) {
+      for (const tank of tanks) {
+        if (tank.dead) continue;
+        if (tank.spawnBlinkMs > 0) {
+          // W fazie pojawiania się rysujemy tylko migającą gwiazdkę zamiast czołgu.
+          const frame = Math.floor(tank.spawnBlinkMs / 100) % 2;
+          sheet.draw(ctx, frame === 0 ? 'boom-0' : 'boom-1',
+            Math.round(tank.rect.x), Math.round(tank.rect.y));
+          continue;
+        }
+        const frame = tank.treadPhase === 0 ? 'a' : 'b';
+        const name = tank.side === 'player'
+          ? `player-${tank.tier ?? 0}-${frame}`
+          : `enemy-${tank.kind}-${frame}`;
+        // Pancerny jaśnieje w miarę tracenia wytrzymałości: 4 trafienia → 1.0,
+        // 1 trafienie → 0.55.
+        ctx.globalAlpha = tank.kind === 'armor'
+          ? 0.4 + 0.15 * tank.armorHits
+          : 1;
+        sheet.draw(ctx, name, Math.round(tank.rect.x), Math.round(tank.rect.y), tank.dir);
+        ctx.globalAlpha = 1;
+      }
+    },
+
+    drawBullets(bullets) {
+      for (const bullet of bullets) {
+        if (bullet.dead) continue;
+        sheet.draw(ctx, 'bullet', Math.round(bullet.rect.x), Math.round(bullet.rect.y), bullet.dir);
+      }
+    },
+
+    drawPowerups(powerups, elapsedMs) {
+      for (const powerup of powerups) {
+        if (powerup.taken) continue;
+        // Bonus miga, żeby był widoczny na tle cegieł. Migotanie zaczyna się od
+        // fazy widocznej, więc świeżo upuszczony bonus nie znika na starcie.
+        if (Math.floor(elapsedMs / 200) % 2 !== 0) continue;
+        sheet.draw(ctx, `powerup-${powerup.kind}`,
+          Math.round(powerup.rect.x), Math.round(powerup.rect.y));
+      }
+    },
+
+    drawEffects(effects) {
+      for (const effect of effects) {
+        const total = effect.kind === 'bigboom' ? 400 : 150;
+        const frames = effect.kind === 'bigboom' ? 2 : 3;
+        const index = Math.min(frames - 1, Math.floor((1 - effect.msLeft / total) * frames));
+        const name = effect.kind === 'bigboom' ? `bigboom-${index}` : `boom-${index}`;
+        sheet.draw(ctx, name, Math.round(effect.x), Math.round(effect.y));
+      }
+    },
+
+    drawShields(tanks, elapsedMs) {
+      for (const tank of tanks) {
+        if (tank.dead || tank.shieldMs <= 0) continue;
+        const frame = Math.floor(elapsedMs / SHIELD_BLINK_MS) % 2;
+        sheet.draw(ctx, `shield-${frame}`, Math.round(tank.rect.x), Math.round(tank.rect.y));
+      }
+    },
+
+    drawForestOverlay(level) {
+      for (let cy = 0; cy < GRID; cy += 1) {
+        for (let cx = 0; cx < GRID; cx += 1) {
+          if (tileAt(level, cx, cy) === TILE.FOREST) {
+            sheet.draw(ctx, 'tile-forest', cx * CELL, cy * CELL);
+          }
+        }
+      }
+    },
+  };
+}

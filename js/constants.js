@@ -1,0 +1,99 @@
+// Wymiary logiczne. Siatka 26×26 komórek po 8 px — komórka to ćwiartka
+// dużego kafla 16×16, w takich jednostkach niszczona jest cegła.
+export const CELL = 8;
+export const GRID = 26;
+export const FIELD_PX = CELL * GRID;   // 208
+export const HUD_W = 64;
+export const CANVAS_W = FIELD_PX + HUD_W;
+export const CANVAS_H = FIELD_PX;
+export const TANK_PX = 16;
+export const BULLET_PX = 4;
+
+// Tło bocznego panelu. Ta sama szarość co ramka wokół pola gry. Panel maluje się
+// dwa razy w klatce: raz w `clear`, raz na końcu w HUD — to drugie malowanie
+// przycina wybuchy 32×32, które przy prawej krawędzi pola wychodzą poza FIELD_PX.
+export const HUD_BG_COLOR = '#6b6b6b';
+
+// Pętla gry
+export const TICK_MS = 1000 / 60;
+export const MAX_CATCHUP_TICKS = 5;
+
+// Reguły rozgrywki
+export const STAGE_COUNT = 35;
+export const ENEMIES_PER_STAGE = 20;
+export const MAX_ENEMIES_ON_FIELD = 4;
+export const PLAYER_LIVES = 3;
+
+export const TILE = {
+  EMPTY: 0,
+  BRICK: 1,
+  STEEL: 2,
+  WATER: 3,
+  FOREST: 4,
+  ICE: 5,
+  EAGLE: 6,
+};
+
+export const DIR = { UP: 0, RIGHT: 1, DOWN: 2, LEFT: 3 };
+
+export const DIR_VEC = {
+  [DIR.UP]: { x: 0, y: -1 },
+  [DIR.RIGHT]: { x: 1, y: 0 },
+  [DIR.DOWN]: { x: 0, y: 1 },
+  [DIR.LEFT]: { x: -1, y: 0 },
+};
+
+// Pozycje startowe są identyczne na każdej planszy, jak w oryginale.
+export const PLAYER_SPAWN = { x: 8 * CELL, y: 24 * CELL };
+export const ENEMY_SPAWNS = [
+  { x: 0, y: 0 },
+  { x: 12 * CELL, y: 0 },
+  { x: 24 * CELL, y: 0 },
+];
+
+export const KILL_POINTS = { basic: 100, fast: 200, power: 300, armor: 400 };
+export const POWERUP_POINTS = 500;
+
+// Prędkości w pikselach na milisekundę. Gracz ~2,9 px/klatkę przy 60 Hz.
+export const SPEED = {
+  player: 0.048,
+  basic: 0.036,
+  fast: 0.072,
+  power: 0.036,
+  armor: 0.036,
+};
+export const BULLET_SPEED = 0.18;        // px/ms — pocisk podstawowy
+export const BULLET_SPEED_FAST = 0.27;   // px/ms — po pierwszym ulepszeniu
+export const ICE_SLIDE_MS = 250;
+// Dociąganie osi prostopadłej do ruchu. Czołg ma 16 px, a korytarze są
+// wielokrotnością 8 px, więc snap do 8 px gwarantuje wjazd w każdy korytarz.
+export const SNAP_STEP = CELL;
+export const TREAD_MS = 60;          // czas jednej fazy animacji gąsienic
+
+export const MAX_TIER = 3;
+export const SHIELD_MS = 10000;       // hełm
+export const SPAWN_SHIELD_MS = 3000;  // nietykalność po respawnie
+export const RESPAWN_DELAY_MS = 1000;
+export const ARMOR_HITS = 4;
+export const SHIELD_BLINK_MS = 80;
+export const CLOCK_FREEZE_MS = 8000;
+export const SHOVEL_MS = 20000;
+// Osłony bazy nie ma tu jako stałej listy komórek — wylicza ją `parseLevel`
+// z nietkniętej mapy do `level.wallCells`, bo każda plansza rysuje ją po swojemu.
+
+// Numery kolejnych wrogów na planszy, którzy upuszczają bonus (licząc od 1).
+export const FLASHING_INDEXES = [4, 11, 18];
+export const SPAWN_BLINK_MS = 1000;
+export const SPAWN_INTERVAL_MS = 3000;
+export const AI_TURN_MIN_MS = 500;    // minimalny czas jazdy w jednym kierunku
+export const AI_TURN_MAX_MS = 2500;
+export const AI_SHOOT_CHANCE = 0.02;  // szansa losowego strzału na krok logiki
+// Jak często AI wybiera kierunek ku aktualnemu celowi: ku graczowi, dopóki żyje,
+// a ku bazie dopiero po jego śmierci (cel wyznacza `tick` w game.js).
+export const AI_TARGET_BIAS = 0.6;
+
+// Ekrany i przejścia między nimi.
+export const CURTAIN_MS = 1500;
+export const CLEARED_HOLD_MS = 3000;
+export const GAMEOVER_MS = 3000;
+export const PAUSE_BLINK_MS = 400;

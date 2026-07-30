@@ -1,0 +1,262 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PALETTE, BITMAPS, rotateBitmap, bitmapSize, buildSpriteSheet, drawBitmap } from '../js/sprites.js';
+
+const REQUIRED = [
+  'tile-brick', 'tile-steel', 'tile-water-0', 'tile-water-1', 'tile-forest', 'tile-ice',
+  'eagle', 'eagle-dead', 'bullet', 'shield-0', 'shield-1', 'hud-enemy',
+  ...[0, 1, 2, 3].flatMap((t) => [`player-${t}-a`, `player-${t}-b`]),
+  ...['basic', 'fast', 'power', 'armor'].flatMap((k) => [`enemy-${k}-a`, `enemy-${k}-b`]),
+  ...['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank'].map((p) => `powerup-${p}`),
+  'boom-0', 'boom-1', 'boom-2', 'bigboom-0', 'bigboom-1',
+  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-${c}`),
+  'glyph--',
+];
+
+const EXPECTED_SIZE = {
+  tile: { w: 8, h: 8 }, tank: { w: 16, h: 16 }, bullet: { w: 4, h: 4 },
+  glyph: { w: 5, h: 7 }, big: { w: 32, h: 32 },
+};
+
+test('wszystkie wymagane sprite\'y są zdefiniowane', () => {
+  const missing = REQUIRED.filter((name) => !BITMAPS[name]);
+  assert.deepEqual(missing, [], `brakujące sprite'y: ${missing.join(', ')}`);
+});
+
+test('każda bitmapa jest prostokątna i używa wyłącznie indeksów palety', () => {
+  const allowed = new Set(['.', ...PALETTE.map((_, i) => i.toString(36))]);
+  for (const [name, bitmap] of Object.entries(BITMAPS)) {
+    const width = bitmap[0].length;
+    bitmap.forEach((row, y) => {
+      assert.equal(row.length, width, `${name}: wiersz ${y} ma inną długość`);
+      for (const char of row) {
+        assert.ok(allowed.has(char), `${name}: nieznany znak '${char}'`);
+      }
+    });
+  }
+});
+
+test('rozmiary sprite\'ów zgodne z rolą', () => {
+  const check = (name, size) => assert.deepEqual(bitmapSize(BITMAPS[name]), size, name);
+  for (const name of REQUIRED.filter((n) => n.startsWith('tile-'))) check(name, EXPECTED_SIZE.tile);
+  for (const name of REQUIRED.filter((n) => n.startsWith('player-') || n.startsWith('enemy-'))) {
+    check(name, EXPECTED_SIZE.tank);
+  }
+  check('bullet', EXPECTED_SIZE.bullet);
+  check('bigboom-0', EXPECTED_SIZE.big);
+  for (const name of REQUIRED.filter((n) => n.startsWith('glyph-'))) check(name, EXPECTED_SIZE.glyph);
+});
+
+test('paleta ma unikalne kolory w zapisie szesnastkowym', () => {
+  assert.ok(PALETTE.length >= 8);
+  for (const color of PALETTE) assert.match(color, /^#[0-9a-f]{6}$/);
+  assert.equal(new Set(PALETTE).size, PALETTE.length);
+});
+
+test('rotateBitmap obraca zgodnie z ruchem wskazówek zegara i wraca po czterech obrotach', () => {
+  const bitmap = ['12', '34'];
+  assert.deepEqual(rotateBitmap(bitmap, 1), ['31', '42']);
+  assert.deepEqual(rotateBitmap(bitmap, 2), ['43', '21']);
+  assert.deepEqual(rotateBitmap(bitmap, 4), bitmap);
+  assert.deepEqual(rotateBitmap(BITMAPS.bullet, 4), BITMAPS.bullet);
+});
+
+test('obrót zachowuje wymiary sprite\'ów kwadratowych', () => {
+  for (const name of ['player-0-a', 'bullet', 'shield-0']) {
+    assert.deepEqual(bitmapSize(rotateBitmap(BITMAPS[name], 1)), bitmapSize(BITMAPS[name]), name);
+  }
+});
+
+test('buildSpriteSheet tworzy arkusz ze stub canvas factory i nie dostępu do document', () => {
+  // Stub canvas factory — nigdy nie woła document ani window
+  let canvasCreated = false;
+  function createStubCanvas(w, h) {
+    canvasCreated = true;
+    assert.ok(typeof w === 'number' && w > 0, 'width must be positive number');
+    assert.ok(typeof h === 'number' && h > 0, 'height must be positive number');
+    return {
+      width: w,
+      height: h,
+      getContext(mode) {
+        assert.equal(mode, '2d', 'only 2d context required');
+        return {
+          fillStyle: undefined,
+          fillRect: () => {},
+          drawImage: () => {},
+        };
+      },
+    };
+  }
+  const sheet = buildSpriteSheet(createStubCanvas);
+  assert.ok(canvasCreated, 'canvas factory should be called');
+  assert.ok(sheet.canvas, 'sheet should have canvas');
+  assert.ok(sheet.frames, 'sheet should have frames Map');
+  assert.ok(sheet.draw, 'sheet should have draw method');
+  assert.ok(sheet.text, 'sheet should have text method');
+});
+
+test('buildSpriteSheet rezerwuje frame dla każdego sprite\'a w czterech obrotach', () => {
+  function createStubCanvas(w, h) {
+    return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
+  }
+  const sheet = buildSpriteSheet(createStubCanvas);
+  const expectedFrameCount = Object.keys(BITMAPS).length * 4;
+  assert.equal(sheet.frames.size, expectedFrameCount, `frames count should be ${expectedFrameCount}`);
+  for (const name of REQUIRED) {
+    for (let turn = 0; turn < 4; turn += 1) {
+      const key = `${name}#${turn}`;
+      const frame = sheet.frames.get(key);
+      assert.ok(frame, `frame ${key} should exist`);
+      assert.ok(typeof frame.x === 'number' && frame.x >= 0, `frame ${key} x must be non-negative`);
+      assert.ok(typeof frame.y === 'number' && frame.y >= 0, `frame ${key} y must be non-negative`);
+      assert.ok(typeof frame.w === 'number' && frame.w > 0, `frame ${key} w must be positive`);
+      assert.ok(typeof frame.h === 'number' && frame.h > 0, `frame ${key} h must be positive`);
+    }
+  }
+});
+
+test('każdy frame leży wewnątrz przydzielonego canvas', () => {
+  function createStubCanvas(w, h) {
+    return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
+  }
+  const sheet = buildSpriteSheet(createStubCanvas);
+  for (const [key, frame] of sheet.frames.entries()) {
+    assert.ok(
+      frame.x + frame.w <= sheet.canvas.width,
+      `frame ${key}: x=${frame.x} + w=${frame.w} > canvas.width=${sheet.canvas.width}`
+    );
+    assert.ok(
+      frame.y + frame.h <= sheet.canvas.height,
+      `frame ${key}: y=${frame.y} + h=${frame.h} > canvas.height=${sheet.canvas.height}`
+    );
+  }
+});
+
+test('sheet.draw normalizuje quarterTurns jak rotateBitmap', () => {
+  function createStubCanvas(w, h) {
+    return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
+  }
+  const sheet = buildSpriteSheet(createStubCanvas);
+
+  // Verify frame resolution for different quarterTurns values
+  const name = 'player-0-a';
+  const frame0 = sheet.frames.get(`${name}#0`);
+  const frame1 = sheet.frames.get(`${name}#1`);
+  const frame3 = sheet.frames.get(`${name}#3`);
+
+  // Collect drawImage calls
+  const calls = [];
+  const recordingCtx = {
+    fillStyle: undefined,
+    fillRect: () => {},
+    drawImage: (...args) => calls.push(args),
+  };
+
+  // draw with turns=0
+  calls.length = 0;
+  sheet.draw(recordingCtx, name, 10, 20, 0);
+  assert.equal(calls.length, 1, 'one drawImage call for turns=0');
+  assert.deepEqual(calls[0].slice(1, 5), [frame0.x, frame0.y, frame0.w, frame0.h], 'turns=0 uses frame#0');
+
+  // draw with turns=4 should use frame#0 (cycles back)
+  calls.length = 0;
+  sheet.draw(recordingCtx, name, 10, 20, 4);
+  assert.equal(calls.length, 1, 'one drawImage call for turns=4');
+  assert.deepEqual(calls[0].slice(1, 5), [frame0.x, frame0.y, frame0.w, frame0.h], 'turns=4 cycles to frame#0');
+
+  // draw with turns=1
+  calls.length = 0;
+  sheet.draw(recordingCtx, name, 10, 20, 1);
+  assert.deepEqual(calls[0].slice(1, 5), [frame1.x, frame1.y, frame1.w, frame1.h], 'turns=1 uses frame#1');
+
+  // draw with turns=-1 should use frame#3 (equiv to turns=3)
+  calls.length = 0;
+  sheet.draw(recordingCtx, name, 10, 20, -1);
+  assert.deepEqual(calls[0].slice(1, 5), [frame3.x, frame3.y, frame3.w, frame3.h], 'turns=-1 equiv to turns=3');
+});
+
+test('sheet.draw rzuca "nieznany sprite" dla złej nazwy', () => {
+  function createStubCanvas(w, h) {
+    return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
+  }
+  const sheet = buildSpriteSheet(createStubCanvas);
+  const stubCtx = { fillStyle: undefined, fillRect: () => {}, drawImage: () => {} };
+  assert.throws(
+    () => sheet.draw(stubCtx, 'bogus-sprite-name', 0, 0),
+    /nieznany sprite: bogus-sprite-name/,
+    'should throw with sprite name in error'
+  );
+});
+
+test('sheet.text rysuje tekst i przesunięcia kursor o 5+spacing na znak', () => {
+  function createStubCanvas(w, h) {
+    return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
+  }
+  const sheet = buildSpriteSheet(createStubCanvas);
+  const calls = [];
+  const recordingCtx = {
+    fillStyle: undefined,
+    fillRect: () => {},
+    drawImage: (...args) => calls.push({ dx: args[5], dy: args[6] }),
+  };
+
+  // Test text rendering with default spacing=1
+  sheet.text(recordingCtx, 'HI', 10, 20);
+  assert.equal(calls.length, 2, 'should draw 2 glyphs for "HI"');
+  // H should be at dx=10
+  assert.equal(calls[0].dx, 10, 'first char (H) at dx=10');
+  // I should be at dx=10+(5+1)=16
+  assert.equal(calls[1].dx, 16, 'second char (I) at dx=16 (10+5+1)');
+
+  // Test with space
+  calls.length = 0;
+  sheet.text(recordingCtx, 'A B', 5, 15);
+  assert.equal(calls.length, 2, 'space should not create a draw call');
+  // A at dx=5, then cursor advances by 5+1=6 to 11
+  assert.equal(calls[0].dx, 5, 'A at dx=5');
+  // Space advances cursor by 5+1=6, from 11 to 17
+  // B at dx=17
+  assert.equal(calls[1].dx, 17, 'B at dx=17 (5+6 for A, then +6 for space)');
+
+  // Test with custom spacing
+  calls.length = 0;
+  sheet.text(recordingCtx, 'XY', 0, 0, 2);
+  assert.equal(calls.length, 2, 'should draw 2 glyphs');
+  // X at dx=0
+  assert.equal(calls[0].dx, 0, 'X at dx=0');
+  // Y at dx=0+(5+2)=7
+  assert.equal(calls[1].dx, 7, 'Y at dx=7 (0+5+2)');
+});
+
+test('drawBitmap rysuje fillRect dla każdego nieprzezroczystego piksela', () => {
+  const calls = [];
+  const stubCtx = {
+    fillStyle: undefined,
+    fillRect: (...args) => calls.push(args),
+  };
+
+  // Small test bitmap: 2x2 with some transparent pixels
+  const testBitmap = ['1.', '.2'];
+  drawBitmap(stubCtx, testBitmap, 0, 0);
+
+  // Should have 2 fillRect calls (for '1' at (0,0) and '2' at (1,1))
+  assert.equal(calls.length, 2, 'should draw 2 pixels (transparent . should be skipped)');
+
+  // First call: pixel at (0,0) — fillRect(0, 0, 1, 1)
+  assert.deepEqual(calls[0], [0, 0, 1, 1], 'first pixel at (0,0)');
+
+  // Second call: pixel at (1,1) — fillRect(1, 1, 1, 1)
+  assert.deepEqual(calls[1], [1, 1, 1, 1], 'second pixel at (1,1)');
+
+  // Test that fillStyle is set correctly
+  const styleLog = [];
+  const styleCtx = {
+    fillStyle: undefined,
+    set fillStyle(val) { styleLog.push(val); },
+    get fillStyle() { return styleLog[styleLog.length - 1]; },
+    fillRect: () => {},
+  };
+  drawBitmap(styleCtx, ['0'], 0, 0);
+  assert.equal(styleLog.length, 1, 'fillStyle should be set once');
+  assert.equal(styleLog[0], PALETTE[0], 'fillStyle should be palette[0]');
+});

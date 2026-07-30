@@ -1,0 +1,469 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS,
+} from '../js/constants.js';
+import { parseLevel, tileAt } from '../js/level.js';
+import { createRenderer } from '../js/renderer.js';
+
+// Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
+function mapText(overrides = {}) {
+  const rows = Array.from({ length: GRID }, () => Array(GRID).fill(' '));
+  rows[24][12] = 'E'; rows[24][13] = 'E';
+  rows[25][12] = 'E'; rows[25][13] = 'E';
+  for (const [key, char] of Object.entries(overrides)) {
+    const [x, y] = key.split(',').map(Number);
+    rows[y][x] = char;
+  }
+  return rows.map((r) => r.join('')).join('\n');
+}
+
+// Stub sheet that records draw calls
+class RecordingSheet {
+  constructor() {
+    this.drawCalls = [];
+  }
+
+  draw(ctx, name, dx, dy, quarterTurns = 0) {
+    this.drawCalls.push({ name, dx, dy, quarterTurns });
+  }
+}
+
+// Stub context that records fillRect and fillStyle
+class RecordingContext {
+  constructor() {
+    this.fillRectCalls = [];
+    this.fillStyle = '#000';
+  }
+
+  fillRect(x, y, w, h) {
+    this.fillRectCalls.push({ x, y, w, h, fillStyle: this.fillStyle });
+  }
+}
+
+test('drawTerrain rysuje kafle cegły z właściwą nazwą sprite i współrzędnymi', () => {
+  const level = parseLevel(mapText({ '2,3': '#' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  // Powinno być jedno wywołanie dla cegły w (2,3)
+  const brickCalls = sheet.drawCalls.filter((c) => c.name === 'tile-brick');
+  assert.equal(brickCalls.length, 1);
+  assert.deepEqual(brickCalls[0], {
+    name: 'tile-brick',
+    dx: 2 * CELL,
+    dy: 3 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawTerrain rysuje kafle stali z właściwą nazwą sprite i współrzędnymi', () => {
+  const level = parseLevel(mapText({ '5,7': '@' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  const steelCalls = sheet.drawCalls.filter((c) => c.name === 'tile-steel');
+  assert.equal(steelCalls.length, 1);
+  assert.deepEqual(steelCalls[0], {
+    name: 'tile-steel',
+    dx: 5 * CELL,
+    dy: 7 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawTerrain rysuje kafle lodu z właściwą nazwą sprite i współrzędnymi', () => {
+  const level = parseLevel(mapText({ '10,12': '-' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  const iceCalls = sheet.drawCalls.filter((c) => c.name === 'tile-ice');
+  assert.equal(iceCalls.length, 1);
+  assert.deepEqual(iceCalls[0], {
+    name: 'tile-ice',
+    dx: 10 * CELL,
+    dy: 12 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawTerrain nie rysuje dla TILE.EMPTY', () => {
+  const level = parseLevel(mapText({ '0,0': ' ' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  // (0,0) powinno być puste - brak sprite
+  const cell00Calls = sheet.drawCalls.filter((c) => c.dx === 0 * CELL && c.dy === 0 * CELL);
+  assert.equal(cell00Calls.length, 0);
+});
+
+test('drawTerrain nie rysuje dla TILE.FOREST', () => {
+  const level = parseLevel(mapText({ '1,1': '%' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  // Las powinien być w drawForestOverlay, nie w drawTerrain
+  const cell11Calls = sheet.drawCalls.filter((c) => c.dx === 1 * CELL && c.dy === 1 * CELL);
+  assert.equal(cell11Calls.length, 0);
+});
+
+test('drawTerrain nie rysuje dla TILE.EAGLE', () => {
+  // Eagle jest zwykle na pozycji (12,24)-(13,25), ale dla tego testu umieścimy go na (3,4)
+  const level = parseLevel(mapText({
+    '3,4': 'E', '4,4': 'E', '3,5': 'E', '4,5': 'E',
+    '12,24': ' ', '13,24': ' ', '12,25': ' ', '13,25': ' ',
+  }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level);
+
+  // Eagle kafle powinny być pominięte w drawTerrain
+  const eagleRegion = sheet.drawCalls.filter(
+    (c) => (c.dx === 3 * CELL || c.dx === 4 * CELL)
+      && (c.dy === 4 * CELL || c.dy === 5 * CELL),
+  );
+  assert.equal(eagleRegion.length, 0);
+});
+
+test('drawTerrain selectuje tile-water-0 dla waterFrame 0', () => {
+  const level = parseLevel(mapText({ '6,8': '~' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level, 0);
+
+  const waterCalls = sheet.drawCalls.filter((c) => c.name === 'tile-water-0');
+  assert.equal(waterCalls.length, 1);
+  assert.deepEqual(waterCalls[0], {
+    name: 'tile-water-0',
+    dx: 6 * CELL,
+    dy: 8 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawTerrain selectuje tile-water-1 dla waterFrame 1', () => {
+  const level = parseLevel(mapText({ '6,8': '~' }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawTerrain(level, 1);
+
+  const waterCalls = sheet.drawCalls.filter((c) => c.name === 'tile-water-1');
+  assert.equal(waterCalls.length, 1);
+  assert.deepEqual(waterCalls[0], {
+    name: 'tile-water-1',
+    dx: 6 * CELL,
+    dy: 8 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawForestOverlay rysuje tylko dla TILE.FOREST', () => {
+  const level = parseLevel(mapText({
+    '2,2': '%',  // forest
+    '3,3': '#',  // brick - nie powinno być w overlay
+  }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawForestOverlay(level);
+
+  // Tylko las powinien być narysowany w overlay
+  assert.equal(sheet.drawCalls.length, 1);
+  assert.deepEqual(sheet.drawCalls[0], {
+    name: 'tile-forest',
+    dx: 2 * CELL,
+    dy: 2 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawForestOverlay nie rysuje dla żadnego innego kafla', () => {
+  const level = parseLevel(mapText({
+    '0,0': '#',  // brick
+    '1,1': '@',  // steel
+    '2,2': '-',  // ice
+    '3,3': '~',  // water
+  }), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawForestOverlay(level);
+
+  assert.equal(sheet.drawCalls.length, 0);
+});
+
+test('drawEagle rysuje dokładnie jeden sprite "eagle" na obrysie bloku orła', () => {
+  // Eagle domyślnie na (12-13, 24-25)
+  const level = parseLevel(mapText(), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawEagle(level, true);
+
+  // Powinno być dokładnie jedno wywołanie draw dla "eagle"
+  assert.equal(sheet.drawCalls.length, 1);
+  assert.deepEqual(sheet.drawCalls[0], {
+    name: 'eagle',
+    dx: 12 * CELL,  // min x współrzędna
+    dy: 24 * CELL,  // min y współrzędna
+    quarterTurns: 0,
+  });
+});
+
+test('drawEagle rysuje dokładnie jeden sprite "eagle-dead" gdy alive=false', () => {
+  const level = parseLevel(mapText(), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawEagle(level, false);
+
+  // Powinno być dokładnie jedno wywołanie draw dla "eagle-dead"
+  assert.equal(sheet.drawCalls.length, 1);
+  assert.deepEqual(sheet.drawCalls[0], {
+    name: 'eagle-dead',
+    dx: 12 * CELL,
+    dy: 24 * CELL,
+    quarterTurns: 0,
+  });
+});
+
+test('drawBullets rysuje sprite "bullet" dla każdego żywego pocisku z quarterTurns = dir', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const bullets = [
+    { rect: { x: 10, y: 20, w: 4, h: 4 }, dir: 1, dead: false },
+    { rect: { x: 30, y: 40, w: 4, h: 4 }, dir: 3, dead: false },
+  ];
+
+  renderer.drawBullets(bullets);
+
+  assert.equal(sheet.drawCalls.length, 2);
+  assert.deepEqual(sheet.drawCalls[0], { name: 'bullet', dx: 10, dy: 20, quarterTurns: 1 });
+  assert.deepEqual(sheet.drawCalls[1], { name: 'bullet', dx: 30, dy: 40, quarterTurns: 3 });
+});
+
+test('drawBullets pomija pociski oznaczone jako dead', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const bullets = [
+    { rect: { x: 10, y: 20, w: 4, h: 4 }, dir: 0, dead: true },
+    { rect: { x: 50, y: 60, w: 4, h: 4 }, dir: 2, dead: false },
+  ];
+
+  renderer.drawBullets(bullets);
+
+  assert.equal(sheet.drawCalls.length, 1);
+  assert.deepEqual(sheet.drawCalls[0], { name: 'bullet', dx: 50, dy: 60, quarterTurns: 2 });
+});
+
+test('drawEffects przechodzi przez klatki boom-0/1/2 w oknie 150 ms, z zaciskiem na końcu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  const samples = [
+    { msLeft: 150, expected: 'boom-0' }, // start okna, upłynęło 0 ms
+    { msLeft: 100, expected: 'boom-1' }, // upłynęło 50 ms z 150
+    { msLeft: 50, expected: 'boom-2' },  // upłynęło 100 ms z 150
+    { msLeft: 1, expected: 'boom-2' },   // tuż przed końcem — zacisk do ostatniej klatki
+    { msLeft: 0, expected: 'boom-2' },   // dokładnie koniec okna — zacisk, nie boom-3
+  ];
+
+  for (const { msLeft, expected } of samples) {
+    sheet.drawCalls.length = 0;
+    renderer.drawEffects([{ kind: 'boom', x: 5, y: 6, msLeft }]);
+    assert.deepEqual(sheet.drawCalls, [{ name: expected, dx: 5, dy: 6, quarterTurns: 0 }], `msLeft=${msLeft}`);
+  }
+});
+
+test('drawEffects przechodzi przez klatki bigboom-0/1 w oknie 400 ms, z zaciskiem na końcu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  const samples = [
+    { msLeft: 400, expected: 'bigboom-0' }, // start okna
+    { msLeft: 200, expected: 'bigboom-1' }, // upłynęło 200 ms z 400
+    { msLeft: 1, expected: 'bigboom-1' },   // tuż przed końcem — zacisk
+    { msLeft: 0, expected: 'bigboom-1' },   // dokładnie koniec okna — zacisk, nie bigboom-2
+  ];
+
+  for (const { msLeft, expected } of samples) {
+    sheet.drawCalls.length = 0;
+    renderer.drawEffects([{ kind: 'bigboom', x: 7, y: 8, msLeft }]);
+    assert.deepEqual(sheet.drawCalls, [{ name: expected, dx: 7, dy: 8, quarterTurns: 0 }], `msLeft=${msLeft}`);
+  }
+});
+
+test('drawShields rysuje shield-0/shield-1 naprzemiennie zgodnie z SHIELD_BLINK_MS, w pozycji czołgu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const tank = { rect: { x: 40, y: 56, w: 16, h: 16 }, dead: false, shieldMs: 5000 };
+
+  const samples = [
+    { elapsedMs: 0, expected: 'shield-0' },
+    { elapsedMs: SHIELD_BLINK_MS - 1, expected: 'shield-0' },
+    { elapsedMs: SHIELD_BLINK_MS, expected: 'shield-1' },
+    { elapsedMs: SHIELD_BLINK_MS * 2 - 1, expected: 'shield-1' },
+    { elapsedMs: SHIELD_BLINK_MS * 2, expected: 'shield-0' }, // zawinięcie z powrotem do parzystej klatki
+    { elapsedMs: SHIELD_BLINK_MS * 3, expected: 'shield-1' },
+  ];
+
+  for (const { elapsedMs, expected } of samples) {
+    sheet.drawCalls.length = 0;
+    renderer.drawShields([tank], elapsedMs);
+    assert.deepEqual(
+      sheet.drawCalls,
+      [{ name: expected, dx: 40, dy: 56, quarterTurns: 0 }],
+      `elapsedMs=${elapsedMs}`,
+    );
+  }
+});
+
+test('drawShields pomija czołg bez aktywnej tarczy', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const tank = { rect: { x: 0, y: 0, w: 16, h: 16 }, dead: false, shieldMs: 0 };
+
+  renderer.drawShields([tank], 0);
+
+  assert.equal(sheet.drawCalls.length, 0);
+});
+
+test('drawShields pomija martwy czołg, nawet z aktywną tarczą', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const tank = { rect: { x: 0, y: 0, w: 16, h: 16 }, dead: true, shieldMs: 5000 };
+
+  renderer.drawShields([tank], 0);
+
+  assert.equal(sheet.drawCalls.length, 0);
+});
+
+test('drawPowerups rysuje sprite powerup-<rodzaj> w pozycji bonusu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const powerups = [
+    { kind: 'star', rect: { x: 24, y: 40, w: 16, h: 16 }, taken: false },
+    { kind: 'shovel', rect: { x: 88, y: 8, w: 16, h: 16 }, taken: false },
+  ];
+
+  // 0 ms to widoczna faza migotania — bonus widać od razu po upuszczeniu.
+  renderer.drawPowerups(powerups, 0);
+
+  assert.equal(sheet.drawCalls.length, 2);
+  assert.deepEqual(sheet.drawCalls[0], { name: 'powerup-star', dx: 24, dy: 40, quarterTurns: 0 });
+  assert.deepEqual(sheet.drawCalls[1], { name: 'powerup-shovel', dx: 88, dy: 8, quarterTurns: 0 });
+});
+
+test('drawPowerups miga od fazy widocznej: co drugie okno 200 ms bonus znika', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const powerup = { kind: 'clock', rect: { x: 16, y: 16, w: 16, h: 16 }, taken: false };
+
+  const samples = [
+    { elapsedMs: 0, visible: true },     // start od fazy widocznej
+    { elapsedMs: 199, visible: true },
+    { elapsedMs: 200, visible: false },
+    { elapsedMs: 399, visible: false },
+    { elapsedMs: 400, visible: true },   // zawinięcie do fazy widocznej
+    { elapsedMs: 600, visible: false },
+  ];
+
+  for (const { elapsedMs, visible } of samples) {
+    sheet.drawCalls.length = 0;
+    renderer.drawPowerups([powerup], elapsedMs);
+    assert.deepEqual(
+      sheet.drawCalls,
+      visible ? [{ name: 'powerup-clock', dx: 16, dy: 16, quarterTurns: 0 }] : [],
+      `elapsedMs=${elapsedMs}`,
+    );
+  }
+});
+
+test('drawPowerups nie rysuje bonusu już podniesionego', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const powerups = [
+    { kind: 'helmet', rect: { x: 0, y: 0, w: 16, h: 16 }, taken: true },
+    { kind: 'tank', rect: { x: 32, y: 64, w: 16, h: 16 }, taken: false },
+  ];
+
+  renderer.drawPowerups(powerups, 0);
+
+  assert.deepEqual(sheet.drawCalls, [{ name: 'powerup-tank', dx: 32, dy: 64, quarterTurns: 0 }]);
+});
+
+test('drawPowerups zaokrągla ułamkowe współrzędne bonusu', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+  const powerup = { kind: 'grenade', rect: { x: 10.4, y: 20.6, w: 16, h: 16 }, taken: false };
+
+  renderer.drawPowerups([powerup], 0);
+
+  assert.deepEqual(sheet.drawCalls, [{ name: 'powerup-grenade', dx: 10, dy: 21, quarterTurns: 0 }]);
+});
+
+test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
+  const level = parseLevel(mapText(), 1);
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.clear();
+
+  // Powinny być dokładnie 2 fillRect: jeden dla całego canvas, jeden dla HUD
+  assert.equal(ctx.fillRectCalls.length, 2);
+
+  // Pierwszy: czarny canvas
+  assert.deepEqual(ctx.fillRectCalls[0], {
+    x: 0,
+    y: 0,
+    w: CANVAS_W,
+    h: CANVAS_H,
+    fillStyle: '#000',
+  });
+
+  // Drugi: szary HUD
+  assert.deepEqual(ctx.fillRectCalls[1], {
+    x: FIELD_PX,
+    y: 0,
+    w: CANVAS_W - FIELD_PX,
+    h: CANVAS_H,
+    fillStyle: '#6b6b6b',
+  });
+});
