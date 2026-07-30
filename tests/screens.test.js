@@ -605,3 +605,164 @@ test('logika ekranów nie sięga po Math.random poza wstrzykniętym rng', () => 
   assert.equal(uses.length, 1, 'jedyne dozwolone wystąpienie to domyślna wartość parametru rng');
   assert.ok(source.includes('rng = Math.random'), 'i tylko jako domyślny parametr');
 });
+
+// --- zaległe akcje jednorazowe na granicy ekranów -------------------------
+// `consumeAction` to kolejka bez terminu ważności: klawisz wciśnięty na jednym
+// ekranie czekał do skutku i odczytywał go dopiero następny ekran.
+
+test('Enter wciśnięty na kurtynie nie startuje planszy od razu na pauzie', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'curtain');
+
+  // Niecierpliwy gracz dobija Enter w trakcie kurtyny.
+  input.queue('start');
+  advance(instance, input, CURTAIN_MS + 32);
+
+  assert.equal(instance.screen, 'playing', 'gra ma ruszyć, a nie stanąć na pauzie');
+  assert.equal(instance.state.elapsedMs > 0, true, 'logika gry faktycznie ruszyła');
+});
+
+test('Enter z ekranu podsumowania nie pauzuje kolejnej planszy', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
+  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  instance.step(16, input);
+  assert.equal(instance.screen, 'cleared');
+
+  input.queue('start');
+  advance(instance, input, CLEARED_HOLD_MS + CURTAIN_MS + 64);
+  assert.equal(instance.screen, 'playing');
+});
+
+// Osobno dla 'up' i dla 'down': zakolejkowane razem znoszą się nawzajem w jednym
+// `stepTitle` i przeciek zostałby niezauważony.
+for (const stale of ['up', 'down']) {
+  test(`zaległe '${stale}' z rozgrywki nie przesuwa wyboru planszy po powrocie na tytuł`, () => {
+    const instance = app();
+    const input = fakeInput();
+    input.queue('down');
+    instance.step(16, input);
+    input.queue('down');
+    instance.step(16, input);
+    assert.equal(instance.startStageIndex, 2);
+
+    input.queue('start');
+    instance.step(16, input);
+    advance(instance, input, CURTAIN_MS + 32);
+    assert.equal(instance.screen, 'playing');
+
+    // Gracz jeździ czołgiem — ArrowUp/ArrowDown kolejkują też akcje menu.
+    input.queue(stale);
+    instance.state.eagleAlive = false;
+    advance(instance, input, GAMEOVER_MS + 64);
+
+    assert.equal(instance.screen, 'title');
+    assert.equal(instance.startStageIndex, 2, 'wybór planszy nie może się sam przesunąć');
+  });
+}
+
+test('Enter wciśnięty w trakcie rozgrywki nadal pauzuje', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.screen, 'playing');
+
+  // Wciśnięcie po pojawieniu się nowego ekranu, nie w chwili przejścia.
+  advance(instance, input, 200);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'paused');
+
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'playing', 'wyjście z pauzy też działa');
+});
+
+test('strzałka na ekranie tytułowym nadal przesuwa wybór planszy', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('down');
+  instance.step(16, input);
+  input.queue('down');
+  instance.step(16, input);
+  assert.equal(instance.startStageIndex, 2);
+  input.queue('up');
+  instance.step(16, input);
+  assert.equal(instance.startStageIndex, 1);
+});
+
+test('nowa gra po powrocie na tytuł nadal rusza z Entera', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  instance.state.eagleAlive = false;
+  advance(instance, input, GAMEOVER_MS + 64);
+  assert.equal(instance.screen, 'title');
+
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'curtain', 'Enter po powrocie na tytuł startuje nową grę');
+});
+
+test('wyciszenie przeżywa zmianę ekranu, choć akcje ekranowe są kasowane', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'curtain');
+
+  // Gracz wycisza dźwięk w trakcie kurtyny i dobija Enter.
+  input.queue('mute');
+  input.queue('start');
+  input.queue('up');
+  advance(instance, input, CURTAIN_MS + 32);
+
+  assert.equal(instance.screen, 'playing', 'Enter z kurtyny skasowany');
+  assert.equal(input.consumeAction('mute'), true, 'mute musi doczekać na warstwę audio');
+  assert.equal(input.consumeAction('start'), false, 'start skasowany na granicy ekranu');
+  assert.equal(input.consumeAction('up'), false, 'up skasowany na granicy ekranu');
+});
+
+test('akcje ekranowe kasuje wyłącznie zmiana ekranu, nie każdy krok', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+  assert.equal(instance.screen, 'playing');
+
+  // Bez zmiany ekranu kolejka ma przetrwać kolejne kroki do najbliższego odczytu.
+  input.queue('up');
+  advance(instance, input, 200);
+  assert.equal(instance.screen, 'playing', 'żadnej zmiany ekranu w międzyczasie');
+  assert.equal(input.consumeAction('up'), true, 'nikt nie kasuje akcji w środku ekranu');
+});
+
+test('pauza dopisuje dźwięk do istniejącej tablicy, a nie podmienia jej', () => {
+  const instance = app();
+  const input = fakeInput();
+  input.queue('start');
+  instance.step(16, input);
+  advance(instance, input, CURTAIN_MS + 32);
+
+  // Pętla główna i testy trzymają referencję do `state.sounds`; podmiana tablicy
+  // zostawiłaby je z nieaktualną, na zawsze pustą listą.
+  const held = instance.state.sounds;
+  held.length = 0;
+  input.queue('start');
+  instance.step(16, input);
+
+  assert.equal(instance.state.sounds, held, 'ta sama tablica, nie nowa');
+  assert.deepEqual(held, ['pause']);
+});

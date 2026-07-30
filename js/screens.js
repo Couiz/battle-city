@@ -4,6 +4,14 @@ import {
 } from './constants.js';
 import { createGameState, tick, startStage, stageNumber, stageTally, totalPoints } from './game.js';
 
+// Akcje jednorazowe, które przy zmianie ekranu tracą ważność. `consumeAction`
+// jest kolejką: klawisz wciśnięty i nieskonsumowany czeka w nieskończoność, więc
+// bez tego Enter z kurtyny zapauzowałby planszę zaraz po jej starcie, a strzałki
+// z rozgrywki przesuwałyby wybór planszy po powrocie na ekran tytułowy.
+// `mute` celowo poza listą — wyciszenie jest globalne i nie należy do żadnego
+// ekranu, więc wciśnięte w trakcie przejścia musi dojść do warstwy audio.
+const SCREEN_ACTIONS = ['start', 'up', 'down'];
+
 export function createApp({ storage, rng = Math.random }) {
   const app = {
     screen: 'title',
@@ -15,11 +23,18 @@ export function createApp({ storage, rng = Math.random }) {
 
     step(dtMs, input) {
       app.screenMs += dtMs;
+      const from = app.screen;
       const handlers = {
         title: stepTitle, curtain: stepCurtain, playing: stepPlaying,
         paused: stepPaused, cleared: stepCleared, gameover: stepGameOver,
       };
       handlers[app.screen](dtMs, input);
+      // Wyłącznie na granicy ekranów: cokolwiek zostało w kolejce, wciśnięto
+      // patrząc jeszcze na poprzedni ekran. Klawisz wciśnięty już po zmianie
+      // trafia do kolejki później i zostanie odczytany normalnie.
+      if (app.screen !== from) {
+        for (const action of SCREEN_ACTIONS) input.consumeAction(action);
+      }
     },
 
     view() {
@@ -61,7 +76,10 @@ export function createApp({ storage, rng = Math.random }) {
   function stepPlaying(dtMs, input) {
     if (input.consumeAction('start')) {
       goTo('paused');
-      app.state.sounds = ['pause'];
+      // Mutujemy w miejscu, jak wszystkie pozostałe zapisy do `state.sounds` —
+      // podmiana tablicy unieważniłaby referencję trzymaną gdzie indziej.
+      app.state.sounds.length = 0;
+      app.state.sounds.push('pause');
       return;
     }
     tick(app.state, dtMs);
@@ -113,7 +131,9 @@ export function createScreenRenderer(ctx, sheet) {
       centeredText('M MUTE', 160);
     },
 
-    // Kurtyna: dwie szare zasłony zjeżdżają się i rozjeżdżają.
+    // Kurtyna: dwie szare zasłony zjeżdżają się przez pierwszą połowę czasu
+    // i zostają zamknięte do końca — numer planszy pokazujemy po domknięciu.
+    // (Rozjeżdżania się nie ma; ekran po prostu ustępuje miejsca rozgrywce.)
     drawCurtain(view, curtainMs) {
       const half = FIELD_PX / 2;
       const progress = Math.min(1, view.screenMs / (curtainMs / 2));
