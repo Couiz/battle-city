@@ -175,7 +175,10 @@ export function startStage(state, stageIndex) {
   state.respawnMs = 0;
   state.phase = 'playing';
   state.phaseMs = 0;
-  state.sounds = ['stage-start'];
+  // Mutujemy w miejscu, jak wszystkie pozostałe zapisy do `state.sounds` —
+  // podmiana tablicy unieważniłaby referencję trzymaną gdzie indziej.
+  state.sounds.length = 0;
+  state.sounds.push('stage-start');
   respawnPlayer(state);
 }
 

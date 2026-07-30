@@ -5,7 +5,8 @@ import { SOUND_NAMES, createAudio } from '../js/audio.js';
 import { createGameState, tick, hitTank, shoot, startStage } from '../js/game.js';
 import { applyPowerup } from '../js/entities/powerup.js';
 import { createTank } from '../js/entities/tank.js';
-import { DIR, CELL } from '../js/constants.js';
+import { setTile, tileAt } from '../js/level.js';
+import { DIR, CELL, TILE, PLAYER_SPAWN } from '../js/constants.js';
 
 // Atrapa Web Audio — zapisuje, co gra próbowała odtworzyć.
 function fakeContext() {
@@ -228,6 +229,87 @@ test('unlock na wznowionym kontekście nie woła resume', () => {
   assert.equal(context.resumeCalls, 0);
 });
 
+// iOS usypia AudioContext po przerwaniu (np. rozmowie). Kolejny gest musi
+// móc go obudzić, inaczej gra milczy do końca sesji.
+test('ponowny unlock budzi kontekst uśpiony po utworzeniu', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  assert.equal(context.resumeCalls, 1);
+  assert.equal(context.state, 'running');
+
+  context.state = 'suspended';   // przerwanie systemowe
+  audio.unlock();
+  assert.equal(context.resumeCalls, 2, 'kolejny gest wznawia uśpiony kontekst');
+  assert.equal(context.state, 'running');
+  assert.equal(audio.isReady(), true);
+
+  // Wznowiony kontekst gra dalej, bez tworzenia drugiego.
+  audio.play('shoot');
+  assert.equal(context.oscillators.length, 2);
+  assert.equal(context.gains.length, 3, 'nie powstał drugi master gain');
+});
+
+test('nieudane pierwsze utworzenie kontekstu da się powtórzyć', () => {
+  let attempts = 0;
+  const context = recordingContext();
+  const audio = createAudio({
+    createContext: () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('brak AudioContext');
+      return context;
+    },
+  });
+  audio.unlock();
+  assert.equal(audio.isReady(), false, 'pierwsza próba nieudana');
+  audio.unlock();
+  assert.equal(attempts, 2);
+  assert.equal(audio.isReady(), true, 'druga próba się udaje');
+  audio.play('shoot');
+  assert.equal(context.oscillators.length, 2);
+});
+
+test('resume zwracające undefined nie wywala unlock', () => {
+  const context = recordingContext();
+  context.resume = () => { context.state = 'running'; return undefined; };
+  const audio = createAudio({ createContext: () => context });
+  assert.doesNotThrow(() => audio.unlock());
+  assert.equal(audio.isReady(), true);
+});
+
+test('resume rzucające synchronicznie nie wywala unlock', () => {
+  const context = recordingContext();
+  const audio = createAudio({ createContext: () => context });
+  audio.unlock();
+  assert.equal(audio.isReady(), true);
+
+  context.state = 'suspended';
+  context.resume = () => { throw new Error('InvalidStateError'); };
+  assert.doesNotThrow(() => audio.unlock());
+  assert.doesNotThrow(() => audio.play('shoot'));
+});
+
+test('odrzucone resume nie wypływa jako nieobsłużone odrzucenie', async () => {
+  const rejections = [];
+  const onUnhandled = (reason) => rejections.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const context = recordingContext();
+    context.resume = () => {
+      context.resumeCalls += 1;
+      return Promise.reject(new Error('wymagany gest użytkownika'));
+    };
+    const audio = createAudio({ createContext: () => context });
+    audio.unlock();
+    assert.equal(context.resumeCalls, 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(rejections, [], 'odrzucenie resume musi być pochłonięte');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
 test('graf węzłów dźwięku shoot ma podane częstotliwości, wzmocnienia i czasy', () => {
   const context = recordingContext();
   const audio = createAudio({ createContext: () => context });
@@ -331,6 +413,7 @@ test('wyciszenie zatrzymuje pracujący silnik i wraca po odciszeniu', () => {
   audio.toggleMute();
   assert.equal(context.oscillators[0].stopCalls, 1, 'wyciszenie zatrzymuje silnik');
   assert.equal(context.oscillators[0].disconnects, 1);
+  assert.equal(context.gains[1].disconnects, 1, 'obwiednia silnika też się odpina');
   audio.setEngine('move');
   assert.equal(context.oscillators.length, 1, 'wyciszony silnik nie startuje');
 
@@ -357,16 +440,23 @@ test('cykl silnika off→idle→move→idle→off nie piętrzy oscylatorów', ()
   assert.equal(context.oscillators.length, 2, 'move tworzy dokładnie jeden nowy węzeł');
   assert.equal(context.oscillators[0].stopCalls, 1, 'poprzedni silnik został zatrzymany');
   assert.equal(context.oscillators[0].disconnects, 1);
+  assert.equal(context.gains[1].disconnects, 1, 'stara obwiednia silnika odpięta');
   assert.deepEqual(context.oscillators[1].frequency.calls, [['setValueAtTime', 105, 0]]);
 
   audio.setEngine('idle');
   assert.equal(context.oscillators.length, 3);
   assert.equal(context.oscillators[1].stopCalls, 1);
+  assert.equal(context.gains[2].disconnects, 1);
 
   for (let i = 0; i < 60; i += 1) audio.setEngine('off');
   assert.equal(context.oscillators.length, 3, 'off nie tworzy węzłów');
   assert.equal(context.oscillators[2].stopCalls, 1);
   assert.equal(context.oscillators[2].disconnects, 1);
+  assert.equal(context.gains[3].disconnects, 1);
+
+  // Master gain przeżywa wszystkie przełączenia — odpinamy tylko obwiednie.
+  assert.equal(context.gains[0].disconnects, 0);
+  assert.equal(context.gains.length, 4, 'jedna obwiednia na przejście, ani jednej więcej');
 });
 
 test('rzucający createContext zostawia moduł w pełni używalny', () => {
@@ -499,6 +589,45 @@ test('trafienie bez zabicia nie zgłasza wybuchu', () => {
   assert.deepEqual(state.sounds, []);
 });
 
+// Ostatnie dwa nietknięte rozgałęzienia emisji: trafienie w stal i wystawienie
+// bonusu. Symulacja trafia w nie zbyt niepewnie, więc ustawiamy je wprost.
+test('trafienie w stal zgłasza hit-steel, a nie hit-brick', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const cx = PLAYER_SPAWN.x / CELL;
+  const cy = PLAYER_SPAWN.y / CELL;
+  // Ściana ze stali tuż nad graczem, na całą szerokość czołgu.
+  for (const dx of [0, 1]) setTile(state.level, cx + dx, cy - 1, TILE.STEEL);
+  state.player.shieldMs = 0;
+
+  const heard = [];
+  shoot(state, state.player);
+  for (let i = 0; i < 40 && !heard.includes('hit-steel'); i += 1) {
+    tick(state, 16);
+    heard.push(...state.sounds);
+  }
+  assert.ok(heard.includes('hit-steel'), `nie usłyszano hit-steel: ${JSON.stringify(heard)}`);
+  assert.ok(!heard.includes('hit-brick'), 'stal nie może brzmieć jak cegła');
+  assert.equal(tileAt(state.level, cx, cy - 1), TILE.STEEL, 'stal przeżywa pocisk gracza');
+});
+
+test('wystawienie bonusu zgłasza powerup-appear dokładnie raz', () => {
+  // rng stały na 0.5 daje zawsze komórkę (12, 12) — zwalniamy pod nią miejsce,
+  // żeby `randomPowerupSpot` trafił za pierwszym razem i test był powtarzalny.
+  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
+  for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    setTile(state.level, 12 + dx, 12 + dy, TILE.EMPTY);
+  }
+  state.pendingPowerup = true;
+  tick(state, 16);
+  assert.equal(state.powerups.length, 1, 'bonus faktycznie stanął na planszy');
+  assert.equal(state.pendingPowerup, false);
+  assert.equal(state.sounds.filter((n) => n === 'powerup-appear').length, 1);
+
+  // Zgłoszenie zgasło, więc kolejne kroki są ciche.
+  tick(state, 16);
+  assert.ok(!state.sounds.includes('powerup-appear'));
+});
+
 test('startStage zgłasza dźwięk startu planszy', () => {
   const state = createGameState({ stageIndex: 0 });
   startStage(state, 1);
@@ -571,13 +700,33 @@ test('audio.js nie dotyka DOM, a game.js nie importuje audio.js', () => {
 });
 
 // `main.js` nie da się zaimportować w Node (sięga do `document` już przy
-// wczytaniu), więc osłonę drenażu dźwięków pinujemy na poziomie źródła.
-test('pętla główna łapie wyjątek z warstwy audio', () => {
+// wczytaniu), więc jego kontrakt wobec audio pinujemy na poziomie źródła.
+test('pętla główna osłania każde wywołanie warstwy audio', () => {
   const source = readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
-  const drain = source.match(/for \(const name of state\.sounds\) \{[\s\S]*?\n {4}\}/);
-  assert.ok(drain, 'nie znaleziono pętli opróżniającej state.sounds w main.js');
-  assert.ok(/try \{/.test(drain[0]) && /\} catch/.test(drain[0]),
-    'audio.play musi być wołane w try/catch, żeby błąd nie zabił klatki');
-  assert.ok(/console\.error/.test(drain[0]),
-    'złapany błąd audio musi być widoczny w konsoli');
+
+  const guard = source.match(/function safeAudio\(action\) \{[\s\S]*?\n\}/);
+  assert.ok(guard, 'brak pomocnika safeAudio w main.js');
+  assert.ok(/try \{/.test(guard[0]), 'safeAudio musi wołać akcję w try');
+  assert.ok(/\} catch/.test(guard[0]), 'safeAudio musi łapać wyjątek');
+  assert.ok(/console\.error/.test(guard[0]), 'złapany błąd musi być widoczny w konsoli');
+
+  // Każde wywołanie warstwy audio w pętli musi iść przez osłonę — inaczej
+  // `InvalidStateError` z Web Audio zabije renderowanie.
+  const calls = [...source.matchAll(/audio\.(play|toggleMute|setEngine)\(/g)];
+  assert.equal(calls.length, 3, 'oczekiwane dokładnie trzy wywołania audio w pętli');
+  for (const match of calls) {
+    const before = source.slice(Math.max(0, match.index - 16), match.index);
+    assert.ok(before.endsWith('safeAudio(() => '),
+      `wywołanie audio.${match[1]} nie jest osłonięte przez safeAudio`);
+  }
+});
+
+// Bez tego `unlock` po pierwszym klawiszu nigdy się nie powtórzy, a jego
+// gałąź wznawiająca uśpiony kontekst staje się martwym kodem.
+test('unlock jest podpięty do każdego klawisza, nie tylko pierwszego', () => {
+  const source = readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+  const listener = source.match(/addEventListener\('keydown',[^\n]*audio\.unlock\(\)[^\n]*/);
+  assert.ok(listener, 'brak nasłuchu keydown wołającego audio.unlock()');
+  assert.ok(!/once/.test(listener[0]),
+    'nasłuch unlock nie może być jednorazowy — uśpiony kontekst musi dać się obudzić');
 });

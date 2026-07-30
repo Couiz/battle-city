@@ -29,6 +29,19 @@ export function createAudio({ createContext }) {
   let engineState = 'off';
   let engineNodes = null;
 
+  // `resume()` potrafi rzucić na zamkniętym kontekście i bywa odrzucone, gdy
+  // wołamy je poza gestem użytkownika. Cisza jest do przyjęcia, wywrócona
+  // klatka i nieobsłużone odrzucenie promise'a już nie. Stare Safari zwraca
+  // `undefined` zamiast promise'a, stąd sprawdzenie przed `catch`.
+  function resumeQuietly() {
+    try {
+      const pending = context.resume();
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch {
+      // Nie ma jak wznowić — gra leci dalej bez dźwięku.
+    }
+  }
+
   function ensureNoise(seconds) {
     const length = Math.max(1, Math.floor(context.sampleRate ? context.sampleRate * seconds : 4410));
     const buffer = context.createBuffer(1, length, context.sampleRate ?? 44100);
@@ -67,7 +80,7 @@ export function createAudio({ createContext }) {
     // przeglądarki blokują autoplay.
     unlock() {
       if (context) {
-        if (context.state === 'suspended') context.resume();
+        if (context.state === 'suspended') resumeQuietly();
         return;
       }
       try {
@@ -75,7 +88,7 @@ export function createAudio({ createContext }) {
         master = context.createGain();
         master.gain.value = 1;
         master.connect(context.destination);
-        if (context.state === 'suspended') context.resume();
+        if (context.state === 'suspended') resumeQuietly();
       } catch {
         context = null;
         master = null;
@@ -109,7 +122,7 @@ export function createAudio({ createContext }) {
     },
 
     setEngine(next) {
-      if (!context || muted && next !== 'off') return;
+      if (!context || (muted && next !== 'off')) return;
       if (next === engineState) return;
       engineState = next;
       if (engineNodes) {

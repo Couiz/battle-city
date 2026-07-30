@@ -58,29 +58,40 @@ const input = createInput(window);
 input.attach();
 
 // Kontekst audio powstaje dopiero przy pierwszym klawiszu — przeglądarki
-// blokują dźwięk przed interakcją użytkownika.
+// blokują dźwięk przed interakcją użytkownika. Bez `{ once: true }`, bo
+// `unlock()` jest idempotentne i wznawia uśpiony kontekst: iOS przełącza
+// `AudioContext` w stan `suspended` po przerwaniu (np. rozmowie), a pierwsze
+// utworzenie kontekstu może się nie udać. Każdy kolejny klawisz jest więc
+// szansą na powrót dźwięku zamiast ciszy do końca sesji.
 const audio = createAudio({ createContext: () => new (window.AudioContext ?? window.webkitAudioContext)() });
-window.addEventListener('keydown', () => audio.unlock(), { once: true });
+window.addEventListener('keydown', () => audio.unlock());
+
+// Awaria dźwięku ma kosztować dźwięk, a nie zatrzymać pętlę renderowania.
+// Osłaniamy wszystkie trzy wywołania warstwy audio, każde osobno, żeby jeden
+// błąd nie uciszył reszty kroku:
+//   - `play` świadomie rzuca przy nieznanej nazwie (literówka w `state.sounds`
+//     ma wysypać test głośno, zamiast po cichu wyciszyć efekt),
+//   - `toggleMute` woła `setEngine('off')`, czyli `osc.stop()`/`disconnect()`,
+//   - `setEngine` woła `createOscillator()`/`start()` przy każdej zmianie stanu.
+// Dwa ostatnie sięgają do Web Audio wprost, więc zamknięty `AudioContext`
+// rzuci `InvalidStateError`. Błąd ląduje w konsoli i pozostaje widoczny
+// przy pracy nad grą.
+function safeAudio(action) {
+  try {
+    action();
+  } catch (error) {
+    console.error('audio:', error);
+  }
+}
 
 startLoop(
   (dt) => {
     state.controls.dir = input.direction();
     state.controls.shoot = input.isShooting();
     tick(state, dt);
-    if (input.consumeAction('mute')) audio.toggleMute();
-    // Osłona jest celowa. `audio.play` świadomie rzuca przy nieznanej nazwie —
-    // literówka w `state.sounds` ma wysypać test głośno, zamiast po cichu
-    // wyciszyć efekt. W przeglądarce nie wolno jej jednak zabić klatki: awaria
-    // dźwięku ma kosztować dźwięk, a nie zatrzymać pętlę renderowania. Błąd
-    // ląduje w konsoli, więc pozostaje widoczny przy pracy nad grą.
-    for (const name of state.sounds) {
-      try {
-        audio.play(name);
-      } catch (error) {
-        console.error('audio:', error);
-      }
-    }
-    audio.setEngine(state.player.dead ? 'off' : (state.player.moving ? 'move' : 'idle'));
+    if (input.consumeAction('mute')) safeAudio(() => audio.toggleMute());
+    for (const name of state.sounds) safeAudio(() => audio.play(name));
+    safeAudio(() => audio.setEngine(state.player.dead ? 'off' : (state.player.moving ? 'move' : 'idle')));
   },
   () => {
     const waterFrame = Math.floor(state.elapsedMs / 300) % 2;
