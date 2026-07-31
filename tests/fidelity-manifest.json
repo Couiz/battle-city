@@ -433,5 +433,77 @@
     "18f264c2545cdefdb226c35400da49ccae1c0f9c0625428727223b957f2cdcce",
     "dcca6d72ff3538b5594511528cdc84a27cd99a2b22a5357e662a5837d5bf48ab",
     "e3acb25d04b8f4ee3d16533784501384ba8cd9d0d5675cc8f9009ad1954955a8"
-  ]
+  ],
+  "physics": {
+    "speedPlayer": {
+      "value": 0.045,
+      "nesPxPerFrame": 0.75,
+      "rom": "$DC09"
+    },
+    "speedBasic": {
+      "value": 0.03,
+      "nesPxPerFrame": 0.5,
+      "rom": "$DC2D"
+    },
+    "speedFast": {
+      "value": 0.06,
+      "nesPxPerFrame": 1,
+      "rom": "$DC29"
+    },
+    "speedPower": {
+      "value": 0.03,
+      "nesPxPerFrame": 0.5,
+      "rom": "$DC2D"
+    },
+    "speedArmor": {
+      "value": 0.03,
+      "nesPxPerFrame": 0.5,
+      "rom": "$DC2D"
+    },
+    "bulletSpeed": {
+      "value": 0.12,
+      "nesPxPerFrame": 2,
+      "rom": "$E063"
+    },
+    "bulletSpeedFast": {
+      "value": 0.24,
+      "nesPxPerFrame": 4,
+      "rom": "$E051"
+    },
+    "shieldMs": {
+      "value": 10666.666667,
+      "nesFrames": 640,
+      "rom": "$E9F0"
+    },
+    "clockFreezeMs": {
+      "value": 10666.666667,
+      "nesFrames": 640,
+      "rom": "$E9F5"
+    },
+    "shovelMs": {
+      "value": 21333.333333,
+      "nesFrames": 1280,
+      "rom": "$E9FB"
+    },
+    "spawnShieldMs": {
+      "value": 3200,
+      "nesFrames": 192,
+      "rom": "$E3C1"
+    },
+    "aiShootChance": {
+      "value": 0.03125,
+      "nesNote": "1/32 na klatkę",
+      "rom": "$E174"
+    },
+    "spawnIntervalStage1Ms": {
+      "value": 3100,
+      "nesFormula": "190-4*stage",
+      "rom": "$C39C"
+    },
+    "spawnIntervalStage35Ms": {
+      "value": 833.333333,
+      "nesFormula": "190-4*stage",
+      "rom": "$C39C"
+    }
+  }
 }
