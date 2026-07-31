@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DIR, CELL, GRID, TILE, TICK_MS, MAX_TIER, SHIELD_MS, SPAWN_SHIELD_MS, PLAYER_LIVES,
-  PLAYER_SPAWN, ARMOR_HITS, KILL_POINTS, SHOOT_COOLDOWN_MS,
+  PLAYER_SPAWN, ARMOR_HITS, KILL_POINTS,
 } from '../js/constants.js';
 import { setTile } from '../js/level.js';
 import {
@@ -41,48 +41,33 @@ test('tarcza działa przez zadany czas i wygasa', () => {
 test('gracz ma jeden pocisk do stopnia 1 i dwa od stopnia 2', () => {
   const state = createGameState({ stageIndex: 0 });
   assert.ok(shoot(state, state.player));
-  // Cooldown to osobna bramka — przewijamy go, żeby test mierzył sam limit
-  // pocisków w locie, a nie przerwę między strzałami.
-  updateTimers(state.player, SHOOT_COOLDOWN_MS);
   assert.equal(canShoot(state, state.player), false);
   state.player.tier = 2;
   assert.equal(canShoot(state, state.player), true);
   assert.ok(shoot(state, state.player));
-  updateTimers(state.player, SHOOT_COOLDOWN_MS);
   assert.equal(canShoot(state, state.player), false);
 });
 
-test('po strzale czołg ma przerwę, nawet gdy pocisk już zniknął', () => {
-  const state = createGameState({ stageIndex: 0 });
-  assert.ok(shoot(state, state.player));
-  // Slot pocisku zwalnia się natychmiast — jedyną blokadą zostaje cooldown.
-  state.bullets.length = 0;
-  assert.equal(canShoot(state, state.player), false);
-  updateTimers(state.player, SHOOT_COOLDOWN_MS - 1);
-  assert.equal(canShoot(state, state.player), false);
-  updateTimers(state.player, 2);
-  assert.equal(canShoot(state, state.player), true);
+test('strzał nie ma cooldownu — limituje wyłącznie pocisk w locie', () => {
+  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
+  assert.ok(shoot(state, state.player), 'pierwszy strzał wychodzi');
+  assert.equal(shoot(state, state.player), null, 'drugi pocisk nie wyjdzie, póki pierwszy leci');
+  // Pocisk ginie — kolejny strzał możliwy natychmiast, bez odczekiwania.
+  state.bullets[0].dead = true;
+  assert.ok(shoot(state, state.player), 'po śmierci pocisku strzał wychodzi od razu');
 });
 
-// Regresja: bez cooldownu trzymana spacja przy ścianie tuż przed lufą dawała
-// 60 strzałów na sekundę — pocisk ginął w tej samej klatce, w której powstał,
-// więc limit „jeden pocisk w locie" nie hamował niczego.
-test('trzymana spacja przy ścianie tuż przed lufą nie zamienia się w karabin', () => {
-  const state = createGameState({ stageIndex: 0 });
+test('controls.shoot działa jak zdarzenie: jeden tick, jeden strzał', () => {
+  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
   state.spawner.cooldownMs = Number.MAX_SAFE_INTEGER;   // izolujemy strzał gracza
-  state.player.shieldMs = 0;
-  // Stal tuż przed lufą: pocisk ginie natychmiast i nie da się jej zniszczyć.
-  for (let cx = 0; cx < GRID; cx += 1) setTile(state.level, cx, 23, TILE.STEEL);
-  state.player.dir = DIR.UP;
   state.controls.shoot = true;
-
-  let shots = 0;
-  for (let i = 0; i < 60; i += 1) {
-    tick(state, TICK_MS);
-    shots += state.sounds.filter((name) => name === 'shoot').length;
-  }
-  const limit = Math.ceil(1000 / SHOOT_COOLDOWN_MS);
-  assert.ok(shots <= limit, `strzałów w sekundę: ${shots}, dopuszczalne najwyżej ${limit}`);
+  tick(state, TICK_MS);
+  const after = state.bullets.filter((b) => !b.dead).length;
+  assert.equal(after, 1);
+  // tick skonsumował zdarzenie — bez nowego wciśnięcia nie ma drugiego strzału.
+  assert.equal(state.controls.shoot, false);
+  tick(state, TICK_MS);
+  assert.equal(state.bullets.filter((b) => !b.dead).length, 1);
 });
 
 test('trafienie gracza z tarczą nie zabija', () => {

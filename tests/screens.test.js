@@ -20,7 +20,6 @@ function fakeInput() {
       return true;
     },
     direction() { return null; },
-    isShooting() { return false; },
   };
 }
 

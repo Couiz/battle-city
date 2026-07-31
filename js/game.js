@@ -1,6 +1,6 @@
 import {
   PLAYER_LIVES, PLAYER_SPAWN, SPAWN_SHIELD_MS, DIR, CELL, TANK_PX,
-  STAGE_COUNT, KILL_POINTS, SHOOT_COOLDOWN_MS,
+  STAGE_COUNT, KILL_POINTS,
 } from './constants.js';
 import { parseLevel, eagleCells } from './level.js';
 import { destroyTank } from './kill.js';
@@ -19,18 +19,16 @@ function maxBullets(tank) {
   return (tank.tier ?? 0) >= 2 ? 2 : 1;
 }
 
+// Jedyną bramką jest limit pocisków w locie — jak w oryginale, gdzie strzał
+// wyzwala zbocze przycisku ($E122), więc „karabin maszynowy" z trzymania
+// nie istnieje i cooldown czasowy nie jest potrzebny.
 export function canShoot(state, tank) {
-  // Dwie niezależne bramki. Limit pocisków w locie odpowiada za strzał w otwarte
-  // pole, cooldown za strzał z bliska: pocisk, który ginie w tej samej klatce,
-  // w której powstał, zwalnia slot natychmiast i sam limit nie hamuje niczego.
-  if ((tank.shootCooldownMs ?? 0) > 0) return false;
   const live = state.bullets.filter((b) => !b.dead && b.owner === tank).length;
   return live < maxBullets(tank);
 }
 
 export function shoot(state, tank) {
   if (!canShoot(state, tank)) return null;
-  tank.shootCooldownMs = SHOOT_COOLDOWN_MS;
   const bullet = spawnBulletFor(tank);
   state.bullets.push(bullet);
   state.sounds.push('shoot');
@@ -244,7 +242,10 @@ export function tick(state, dtMs) {
     if (state.respawnMs <= 0) respawnPlayer(state);
   }
 
+  // `controls.shoot` to zdarzenie wciśnięcia, nie stan trzymania — zerujemy je
+  // po odczycie, żeby jedno wciśnięcie dało dokładnie jeden strzał.
   if (state.controls.shoot && !state.player.dead) shoot(state, state.player);
+  state.controls.shoot = false;
 
   for (const bullet of state.bullets) {
     const events = updateBullet(bullet, state.level, state.tanks, state.bullets, dtMs);

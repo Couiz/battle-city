@@ -46,6 +46,9 @@ export function createInput(target) {
       if (!wasHeld) {
         const action = ACTION_KEYS[code];
         if (action) pending.add(action);
+        // Strzał celowo poza ACTION_KEYS: to akcja rozgrywki, nie menu —
+        // maszyna ekranów nie musi go znać ani czyścić.
+        if (code === 'Space') pending.add('shoot');
       }
     },
 
@@ -58,10 +61,6 @@ export function createInput(target) {
     direction() {
       if (!stack.length) return null;
       return DIRECTION_KEYS[stack[stack.length - 1]];
-    },
-
-    isShooting() {
-      return held.has('Space');
     },
 
     consumeAction(name) {

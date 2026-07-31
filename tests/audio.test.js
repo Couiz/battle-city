@@ -732,8 +732,8 @@ test('gra zgłasza wyłącznie nazwy z SOUND_NAMES', () => {
     }
   };
   for (let i = 0; i < 5000; i += 1) {
-    // Spust trzymany na stałe: tempo strzałów wyznacza teraz SHOOT_COOLDOWN_MS,
-    // a impulsowanie co kilka kroków trafiało głównie w przerwę między strzałami.
+    // Spust wciskany w każdym ticku: po przejściu na strzał-zdarzenie tempo
+    // ogranicza wyłącznie limit pocisków w locie, jak w oryginale.
     state.controls.shoot = true;
     state.controls.dir = i % 3;
     // Po przegranej lub zaliczeniu planszy zaczynamy kolejną, żeby symulacja

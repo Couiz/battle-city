@@ -41,13 +41,15 @@ test('przy przeciwnych kierunkach wygrywa ostatnio wciśnięty klawisz', () => {
   assert.equal(input.direction(), null);
 });
 
-test('strzał jest stanem trzymanym', () => {
+test('Space kolejkuje jednorazową akcję shoot', () => {
   const input = createInput(fakeTarget());
-  assert.equal(input.isShooting(), false);
   input.press('Space');
-  assert.equal(input.isShooting(), true);
+  assert.equal(input.consumeAction('shoot'), true);
+  // Zdarzenie jest skonsumowane — trzymanie klawisza nie strzela ponownie.
+  assert.equal(input.consumeAction('shoot'), false);
   input.release('Space');
-  assert.equal(input.isShooting(), false);
+  input.press('Space');
+  assert.equal(input.consumeAction('shoot'), true, 'nowe wciśnięcie = nowy strzał');
 });
 
 test('akcje jednorazowe konsumują się przy odczycie', () => {
@@ -128,18 +130,20 @@ test('detach czyści stan trzymanych klawiszy, stosu i akcji', () => {
 
 // Przy utracie focusu przeglądarka nie dostarcza keyup trzymanych klawiszy —
 // bez tego czyszczenia czołg jechałby i strzelał sam po powrocie do gry.
-test('utrata focusu czyści trzymany kierunek i strzał', () => {
+test('utrata focusu czyści trzymany kierunek i zakolejkowany strzał', () => {
   const target = fakeTarget();
   const input = createInput(target);
   input.attach();
   target.emit('keydown', { code: 'ArrowLeft', preventDefault() {} });
+  // Zakolejkowanego strzału nie sprawdzamy tutaj przez consumeAction — odczyt
+  // by go skonsumował i test przestałby mierzyć czyszczenie. Że Space kolejkuje
+  // akcję, pilnuje osobny test wyżej.
   target.emit('keydown', { code: 'Space', preventDefault() {} });
   assert.equal(input.direction(), DIR.LEFT);
-  assert.equal(input.isShooting(), true);
 
   target.emit('blur', {});
   assert.equal(input.direction(), null, 'kierunek nie zostaje wciśnięty');
-  assert.equal(input.isShooting(), false, 'strzał nie zostaje wciśnięty');
+  assert.equal(input.consumeAction('shoot'), false, 'zaległy strzał znika razem z resztą stanu');
 
   // Wejście działa dalej normalnie — nasłuchy klawiatury zostały podłączone.
   target.emit('keydown', { code: 'ArrowRight', preventDefault() {} });

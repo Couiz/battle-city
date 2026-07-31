@@ -96,7 +96,7 @@ startLoop(
     if (input.consumeAction('mute')) safeAudio(() => audio.toggleMute());
     if (app.state) {
       app.state.controls.dir = input.direction();
-      app.state.controls.shoot = input.isShooting();
+      app.state.controls.shoot = input.consumeAction('shoot');
     }
     app.step(dt, input);
     if (app.state) {
