@@ -7,9 +7,12 @@ import { INK, ink } from '../js/sprites/palette.js';
 
 const REQUIRED = [
   'tile-brick', 'tile-steel', 'tile-water-0', 'tile-water-1', 'tile-forest', 'tile-ice',
-  'eagle', 'eagle-dead', 'shield-0', 'shield-1', 'hud-enemy',
+  'eagle', 'eagle-dead', 'shield-0', 'shield-1',
+  'hud-enemy', 'hud-player', 'hud-flag',
   ...['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank'].map((p) => `powerup-${p}`),
   'boom-0', 'boom-1', 'boom-2', 'bigboom-0', 'bigboom-1',
+  ...[0, 1, 2, 3].map((k) => `star-${k}`),
+  ...[100, 200, 300, 400, 500].map((v) => `points-${v}`),
   ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-${c}`),
   'glyph--',
 ];
@@ -27,8 +30,13 @@ const REQUIRED_DIRECTIONAL = [...REQUIRED_TANKS, 'bullet'];
 
 const EXPECTED_SIZE = {
   tile: { w: 8, h: 8 }, tank: { w: 16, h: 16 }, bullet: { w: 4, h: 4 },
-  glyph: { w: 5, h: 7 }, big: { w: 32, h: 32 },
+  glyph: { w: 5, h: 7 }, big: { w: 32, h: 32 }, icon: { w: 8, h: 8 },
 };
+
+// Sprite'y rysowane w komórce czołgu (16×16): bonusy, eksplozje, tarcza,
+// gwiazdka pojawiania się i wyskakująca punktacja. Rozmiar musi się zgadzać,
+// bo renderer rysuje je po współrzędnych czołgu/bonusu, bez centrowania.
+const REQUIRED_TANK_SIZED = REQUIRED.filter((n) => /^(powerup|boom|shield|star|points)-/.test(n));
 
 test('wszystkie wymagane sprite\'y są zdefiniowane', () => {
   const missing = REQUIRED.filter((name) => !BITMAPS[name]);
@@ -65,6 +73,10 @@ test('rozmiary sprite\'ów zgodne z rolą', () => {
     assert.deepEqual(bitmapSize(DIRECTIONAL.bullet[dir]), EXPECTED_SIZE.bullet, `bullet#${dir}`);
   }
   check('bigboom-0', EXPECTED_SIZE.big);
+  check('bigboom-1', EXPECTED_SIZE.big);
+  for (const name of REQUIRED_TANK_SIZED) check(name, EXPECTED_SIZE.tank);
+  for (const name of ['hud-enemy', 'hud-player']) check(name, EXPECTED_SIZE.icon);
+  check('hud-flag', EXPECTED_SIZE.tank);
   for (const name of REQUIRED.filter((n) => n.startsWith('glyph-'))) check(name, EXPECTED_SIZE.glyph);
 });
 

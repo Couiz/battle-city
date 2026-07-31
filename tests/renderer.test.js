@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS, HUD_BG_COLOR,
+  KILL_POINTS, POWERUP_POINTS, SCORE_POPUP_MS,
 } from '../js/constants.js';
 import { parseLevel, tileAt } from '../js/level.js';
 import { createRenderer } from '../js/renderer.js';
-import { DIRECTIONAL } from '../js/sprites.js';
+import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
 
 // Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
 function mapText(overrides = {}) {
@@ -323,6 +324,68 @@ test('drawEffects przechodzi przez klatki bigboom-0/1 w oknie 400 ms, z zaciskie
   }
 });
 
+test('drawEffects rysuje efekt punktów jako statyczny sprite points-<wartość>', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  for (const value of [100, 200, 300, 400, 500]) {
+    sheet.drawCalls.length = 0;
+    // Efekt punktów nie ma klatek: przez całe okno widać tę samą liczbę.
+    for (const msLeft of [600, 300, 1]) {
+      sheet.drawCalls.length = 0;
+      renderer.drawEffects([{
+        kind: 'score', value, x: 32, y: 64, msLeft,
+      }]);
+      assert.deepEqual(
+        sheet.drawCalls,
+        [{ name: `points-${value}`, dx: 32, dy: 64, quarterTurns: 0 }],
+        `value=${value} msLeft=${msLeft}`,
+      );
+    }
+  }
+});
+
+test('drawEffects rysuje wybuch i punkty obok siebie, zaokrąglając pozycje', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawEffects([
+    { kind: 'boom', x: 10, y: 20, msLeft: 150 },
+    {
+      kind: 'score', value: 400, x: 10.6, y: 19.4, msLeft: 600,
+    },
+  ]);
+
+  assert.deepEqual(sheet.drawCalls, [
+    { name: 'boom-0', dx: 10, dy: 20, quarterTurns: 0 },
+    { name: 'points-400', dx: 11, dy: 19, quarterTurns: 0 },
+  ]);
+});
+
+// Wartości punktowe są konfigurowalne, a arkusz ma tylko pięć sprite'ów
+// „points-*". Ten strażnik pilnuje, żeby zmiana KILL_POINTS/POWERUP_POINTS
+// bez dorobienia sprite'a wywaliła test, a nie grę w trakcie rozgrywki.
+test('każda nazwa, jaką drawEffects potrafi wygenerować, istnieje w arkuszu', () => {
+  const sheet = new RecordingSheet();
+  const renderer = createRenderer(new RecordingContext(), sheet);
+  const values = [...new Set([...Object.values(KILL_POINTS), POWERUP_POINTS])];
+  const effects = values.map((value) => ({
+    kind: 'score', value, x: 0, y: 0, msLeft: SCORE_POPUP_MS,
+  }));
+  // Okna życia wybuchów są takie, jakie nadaje im gra: 150 ms / 400 ms.
+  for (const [kind, total] of [['boom', 150], ['bigboom', 400]]) {
+    for (const msLeft of [total, total / 2, 1, 0]) effects.push({ kind, x: 0, y: 0, msLeft });
+  }
+
+  renderer.drawEffects(effects);
+
+  for (const { name } of sheet.drawCalls) {
+    assert.ok(BITMAPS[name], `drawEffects rysuje nieznany sprite: ${name}`);
+  }
+});
+
 test('drawShields rysuje shield-0/shield-1 naprzemiennie zgodnie z SHIELD_BLINK_MS, w pozycji czołgu', () => {
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
@@ -524,7 +587,29 @@ test('drawTanks pomija martwe i rysuje gwiazdkę zamiast pojawiającego się czo
     tankStub({ dead: true }),
     tankStub({ spawnBlinkMs: 120 }),
   ]);
-  assert.deepEqual(calls.map((c) => c.name), ['boom-1']);
+  assert.deepEqual(calls.map((c) => c.name), ['star-1']);
+});
+
+test('drawTanks animuje pojawianie się czterema klatkami gwiazdki, nie eksplozją', () => {
+  // W oryginale czołg materializuje się z rosnącej gwiazdki (sheet 256..304, y=96),
+  // a nie z klatek wybuchu. Okno 100 ms na klatkę, cykl czterech klatek.
+  const samples = [
+    { spawnBlinkMs: 1, expected: 'star-0' },
+    { spawnBlinkMs: 99, expected: 'star-0' },
+    { spawnBlinkMs: 100, expected: 'star-1' },
+    { spawnBlinkMs: 250, expected: 'star-2' },
+    { spawnBlinkMs: 399, expected: 'star-3' },
+    { spawnBlinkMs: 400, expected: 'star-0' }, // zawinięcie cyklu
+  ];
+
+  for (const { spawnBlinkMs, expected } of samples) {
+    const calls = drawnNames([tankStub({ spawnBlinkMs, rect: { x: 24, y: 48 } })]);
+    assert.deepEqual(
+      calls,
+      [{ name: expected, dx: 24, dy: 48, quarterTurns: 0 }],
+      `spawnBlinkMs=${spawnBlinkMs}`,
+    );
+  }
 });
 
 test('każda nazwa, jaką drawTanks potrafi wygenerować, istnieje w arkuszu', () => {

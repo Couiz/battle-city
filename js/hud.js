@@ -4,9 +4,12 @@ import {
 import { remainingEnemies } from './enemy-ai.js';
 import { stageNumber } from './game.js';
 
-const ICON_W = 12;
+// Ikona wroga to teraz sprite 8×8 wprost z arkusza, a nie dawny rysunek 12×8,
+// więc siatka idzie krok w krok co 8 px — dokładnie jak w oryginale
+// (hg101-nes03.png: ikony w kolumnach x=232 i 240, wiersze co 8 px od y=16).
+const ICON_W = 8;
 const ICON_H = 8;
-const ICON_GAP = 2;
+const ICON_GAP = 0;
 const ICONS_PER_ROW = 2;
 const ICONS_ORIGIN = { x: 8, y: 16 };
 

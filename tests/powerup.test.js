@@ -233,6 +233,32 @@ test('nieudane wystawienie bonusu nie gubi zgłoszenia — próba ponawia się',
   );
 });
 
+// Za podniesienie bonusu w oryginale wyskakuje białe „500" — ten sam efekt co
+// przy zestrzeleniu, tylko z wartością POWERUP_POINTS i na pozycji bonusu.
+test('podniesiony bonus zostawia wyskakujące punkty na swojej pozycji', () => {
+  const state = createGameState({ stageIndex: 0 });
+
+  applyPowerup(state, 'helmet', 3 * CELL, 5 * CELL);
+
+  const score = state.effects.find((e) => e.kind === 'score');
+  assert.ok(score, 'brak efektu punktów po bonusie');
+  assert.equal(score.value, POWERUP_POINTS);
+  assert.deepEqual([score.x, score.y], [3 * CELL, 5 * CELL]);
+  assert.ok(score.msLeft > 0, 'efekt gaśnie natychmiast');
+});
+
+test('podniesienie bonusu w rozgrywce stawia punkty tam, gdzie leżał bonus', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const { x, y } = state.player.rect;
+  state.powerups.push(createPowerup('clock', x, y));
+
+  tick(state, 16);
+
+  const score = state.effects.find((e) => e.kind === 'score');
+  assert.ok(score, 'brak efektu punktów po podniesieniu bonusu');
+  assert.deepEqual([score.x, score.y], [x, y]);
+});
+
 test('bonus czołgu dodaje życie', () => {
   const state = createGameState({ stageIndex: 0 });
   applyPowerup(state, 'tank');

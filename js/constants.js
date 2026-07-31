@@ -55,6 +55,8 @@ export const ENEMY_SPAWNS = [
 
 export const KILL_POINTS = { basic: 100, fast: 200, power: 300, armor: 400 };
 export const POWERUP_POINTS = 500;
+// Jak długo nad wrakiem (albo nad podniesionym bonusem) wisi biała liczba punktów.
+export const SCORE_POPUP_MS = 600;
 
 // Prędkości w pikselach na milisekundę. Gracz ~2,9 px/klatkę przy 60 Hz.
 export const SPEED = {

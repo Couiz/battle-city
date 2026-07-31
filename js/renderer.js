@@ -43,10 +43,10 @@ export function createRenderer(ctx, sheet) {
       for (const tank of tanks) {
         if (tank.dead) continue;
         if (tank.spawnBlinkMs > 0) {
-          // W fazie pojawiania się rysujemy tylko migającą gwiazdkę zamiast czołgu.
-          const frame = Math.floor(tank.spawnBlinkMs / 100) % 2;
-          sheet.draw(ctx, frame === 0 ? 'boom-0' : 'boom-1',
-            Math.round(tank.rect.x), Math.round(tank.rect.y));
+          // W fazie pojawiania się rysujemy tylko gwiazdkę zamiast czołgu —
+          // cztery klatki z arkusza po 100 ms, w kółko aż do końca odliczania.
+          const frame = Math.floor(tank.spawnBlinkMs / 100) % 4;
+          sheet.draw(ctx, `star-${frame}`, Math.round(tank.rect.x), Math.round(tank.rect.y));
           continue;
         }
         const frame = tank.treadPhase === 0 ? 'a' : 'b';
@@ -86,6 +86,12 @@ export function createRenderer(ctx, sheet) {
 
     drawEffects(effects) {
       for (const effect of effects) {
+        if (effect.kind === 'score') {
+          // Punkty nie mają klatek — przez całe okno wisi ta sama liczba.
+          sheet.draw(ctx, `points-${effect.value}`,
+            Math.round(effect.x), Math.round(effect.y));
+          continue;
+        }
         const total = effect.kind === 'bigboom' ? 400 : 150;
         const frames = effect.kind === 'bigboom' ? 2 : 3;
         const index = Math.min(frames - 1, Math.floor((1 - effect.msLeft / total) * frames));

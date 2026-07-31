@@ -1,45 +1,122 @@
-// Bonusy: ramka + symbol. Symbol to dokładnie 10 wierszy po 10 znaków,
-// wstawianych w środek ramki 16×16 przez buildPowerup.
-const POWERUP_SYMBOLS = {
-  star: [
-    '....11....', '...1111...', '1111111111', '.11111111.', '..111111..',
-    '.11.11.11.', '11.....11.', '..........', '..........', '..........',
-  ],
-  grenade: [
-    '....55....', '...5555...', '..555555..', '..555555..', '..555555..',
-    '...5555...', '....55....', '..........', '..........', '..........',
-  ],
-  helmet: [
-    '..333333..', '.33333333.', '3333333333', '3300000033', '3000000003',
-    '..........', '..........', '..........', '..........', '..........',
-  ],
-  clock: [
-    '..333333..', '.33000033.', '3300330033', '3300330033', '3300333333',
-    '3300000033', '.33000033.', '..333333..', '..........', '..........',
-  ],
-  shovel: [
-    '....44....', '....44....', '....44....', '...4444...', '..444444..',
-    '..444444..', '...4444...', '..........', '..........', '..........',
-  ],
-  tank: [
-    '.4......4.', '.4.4444.4.', '.4.4444.4.', '.4.4444.4.', '.4.4444.4.',
-    '.4......4.', '..........', '..........', '..........', '..........',
-  ],
-};
+// Bonusy wyekstrahowane z oryginalnego arkusza Battle City (NES): `sheet.png`
+// (400x256, skala 1) z The Spriters Resource. Ikony leżą w jednym rzędzie
+// y=112, komórki 16x16 z krokiem 16 px, w kolejności:
+//   x=256 hełm, 272 zegar, 288 łopata, 304 gwiazda, 320 granat, 336 czołg.
+// Siódma ikona rzędu (x=352, pistolet) nie występuje w rozgrywce — pomijamy ją.
+//
+// Każda ikona to biała ramka, 1 px czarnego odstępu i turkusowe wypełnienie
+// (#00424a, indeks 'g') z symbolem w szarości #adadad. Czerń jest tłem arkusza,
+// a w oryginale kolorem 0 sprite'a NES, czyli przezroczystością — dlatego
+// wąska szczelina tuż pod ramką i wnętrze symboli przepuszczają teren.
+// Ostatni wiersz i ostatnia kolumna komórki to cień ramki (ostatni wiersz 15
+// jest pusty — rysunek zajmuje 15 z 16 wierszy, tak jak w arkuszu).
 
-function buildPowerup(symbol) {
-  const rows = [];
-  rows.push('6'.repeat(16));
-  rows.push(`6${'0'.repeat(14)}6`);
-  rows.push(`60${'3'.repeat(12)}06`);
-  for (const line of symbol) {
-    rows.push(`603${line.padEnd(10, '.')}306`);
-  }
-  rows.push(`60${'3'.repeat(12)}06`);
-  rows.push(`6${'0'.repeat(14)}6`);
-  rows.push('6'.repeat(16));
-  return rows.slice(0, 16).map((r) => r.padEnd(16, '6').slice(0, 16));
-}
-
-export const POWERUP_BITMAPS = Object.fromEntries(Object.entries(POWERUP_SYMBOLS)
-  .map(([key, symbol]) => [`powerup-${key}`, buildPowerup(symbol)]));
+export const POWERUP_BITMAPS = {
+  'powerup-helmet': [
+    '.33333333333334.',
+    '3.............3g',
+    '3.gggggggggggg3g',
+    '3.gggggggggggg3g',
+    '3.ggg33344.ggg3g',
+    '3.gg3344444.gg3g',
+    '3.gg3444444.gg3g',
+    '3.gg4444444.gg3g',
+    '3.g44444444.gg3g',
+    '3.g.....4444.g3g',
+    '3.gggggg.....g3g',
+    '3.gggggggggggg3g',
+    '3.gggggggggggg3g',
+    '433333333333334g',
+    '.gggggggggggggg.',
+    '................',
+  ],
+  'powerup-clock': [
+    '.33333333333334.',
+    '3.............3g',
+    '3.gggg3434.ggg3g',
+    '3.gggg4...34.g3g',
+    '3.ggg4444....g3g',
+    '3.gg433334.ggg3g',
+    '3.g433g3334.gg3g',
+    '3.g433g3334.gg3g',
+    '3.g4333g334.gg3g',
+    '3.g.433334.ggg3g',
+    '3.gg.4444.gggg3g',
+    '3.ggg....ggggg3g',
+    '3.gggggggggggg3g',
+    '433333333333334g',
+    '.gggggggggggggg.',
+    '................',
+  ],
+  'powerup-shovel': [
+    '.33333333333334.',
+    '3.............3g',
+    '3.gggggggg3ggg3g',
+    '3.gggggggg34gg3g',
+    '3.gggggggg444g3g',
+    '3.ggggggg3...g3g',
+    '3.ggg3gg3.gggg3g',
+    '3.gg3343.ggggg3g',
+    '3.g334g4.ggggg3g',
+    '3.g34g444.gggg3g',
+    '3.g44444.ggggg3g',
+    '3.g4444.gggggg3g',
+    '3.g....ggggggg3g',
+    '433333333333334g',
+    '.gggggggggggggg.',
+    '................',
+  ],
+  'powerup-star': [
+    '.33333333333334.',
+    '3.............3g',
+    '3.ggggg3.ggggg3g',
+    '3.gggg334.gggg3g',
+    '3.gggg334.gggg3g',
+    '3.33333443333.3g',
+    '3.g444343444..3g',
+    '3.gg4333344..g3g',
+    '3.gg3344334.gg3g',
+    '3.g4344.4434.g3g',
+    '3.g344...443.g3g',
+    '3.g4...gg..4.g3g',
+    '3.g..gggggg..g3g',
+    '433333333333334g',
+    '.gggggggggggggg.',
+    '................',
+  ],
+  'powerup-grenade': [
+    '.33333333333334.',
+    '3.............3g',
+    '3.ggg33344.ggg3g',
+    '3.ggg34g..4.gg3g',
+    '3.gg3444g..4.g3g',
+    '3.g34g34g4.4.g3g',
+    '3.g4.4..4..4.g3g',
+    '3.g34g34g4.4.g3g',
+    '3.g4.4..4..4.g3g',
+    '3.g34g34g4..gg3g',
+    '3.gg4g..4.gggg3g',
+    '3.ggg344.ggggg3g',
+    '3.ggg...gggggg3g',
+    '433333333333334g',
+    '.gggggggggggggg.',
+    '................',
+  ],
+  'powerup-tank': [
+    '.33333333333334.',
+    '3.............3g',
+    '3.gggggggggggg3g',
+    '3.ggggg344.ggg3g',
+    '3.g3333444g.gg3g',
+    '3.g....444g.gg3g',
+    '3.ggg344gg4g.g3g',
+    '3.gg344444gg.g3g',
+    '3.g443333444g.3g',
+    '3.g434......4.3g',
+    '3.g.3.3.3.3g4.3g',
+    '3.gg.4444444.g3g',
+    '3.ggg.......gg3g',
+    '433333333333334g',
+    '.gggggggggggggg.',
+    '................',
+  ],};
