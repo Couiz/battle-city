@@ -1,7 +1,8 @@
 import {
-  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS, HUD_BG_COLOR,
+  CANVAS_W, CANVAS_H, FIELD_PX, FIELD_X, FIELD_Y, CELL, GRID, TILE, SHIELD_BLINK_MS,
 } from './constants.js';
 import { tileAt, eagleCells } from './level.js';
+import { ink } from './sprites/palette.js';
 
 const TILE_SPRITE = {
   [TILE.BRICK]: () => 'tile-brick',
@@ -12,11 +13,14 @@ const TILE_SPRITE = {
 
 export function createRenderer(ctx, sheet) {
   return {
+    // Cały ekran to szara ramka oryginału, a czarne jest tylko pole gry w
+    // (FIELD_X, FIELD_Y). Rysujemy absolutnie — `clear` woła się przed
+    // translacją do układu pola.
     clear() {
-      ctx.fillStyle = '#000';
+      ctx.fillStyle = ink('darkGray');
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-      ctx.fillStyle = HUD_BG_COLOR;
-      ctx.fillRect(FIELD_PX, 0, CANVAS_W - FIELD_PX, CANVAS_H);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(FIELD_X, FIELD_Y, FIELD_PX, FIELD_PX);
     },
 
     // Las rysujemy osobno, po encjach, żeby maskował czołgi.
@@ -39,27 +43,30 @@ export function createRenderer(ctx, sheet) {
       sheet.draw(ctx, alive ? 'eagle' : 'eagle-dead', ox, oy);
     },
 
-    drawTanks(tanks) {
+    drawTanks(tanks, elapsedMs = 0) {
       for (const tank of tanks) {
         if (tank.dead) continue;
         if (tank.spawnBlinkMs > 0) {
-          // W fazie pojawiania się rysujemy tylko migającą gwiazdkę zamiast czołgu.
-          const frame = Math.floor(tank.spawnBlinkMs / 100) % 2;
-          sheet.draw(ctx, frame === 0 ? 'boom-0' : 'boom-1',
-            Math.round(tank.rect.x), Math.round(tank.rect.y));
+          // W fazie pojawiania się rysujemy tylko gwiazdkę zamiast czołgu —
+          // cztery klatki z arkusza po 100 ms, w kółko aż do końca odliczania.
+          const frame = Math.floor(tank.spawnBlinkMs / 100) % 4;
+          sheet.draw(ctx, `star-${frame}`, Math.round(tank.rect.x), Math.round(tank.rect.y));
           continue;
         }
         const frame = tank.treadPhase === 0 ? 'a' : 'b';
-        const name = tank.side === 'player'
-          ? `player-${tank.tier ?? 0}-${frame}`
-          : `enemy-${tank.kind}-${frame}`;
-        // Pancerny jaśnieje w miarę tracenia wytrzymałości: 4 trafienia → 1.0,
-        // 1 trafienie → 0.55.
-        ctx.globalAlpha = tank.kind === 'armor'
-          ? 0.4 + 0.15 * tank.armorHits
-          : 1;
+        let name;
+        if (tank.side === 'player') {
+          name = `player-${tank.tier ?? 0}-${frame}`;
+        } else if (tank.flashing && Math.floor(elapsedMs / 150) % 2 === 1) {
+          // Wróg z bonusem miga czerwienią, jak w oryginale.
+          name = `enemy-${tank.kind}-flash-${frame}`;
+        } else if (tank.kind === 'armor') {
+          // Pancerny pokazuje pozostałą wytrzymałość barwą, nie przezroczystością.
+          name = `enemy-armor-${tank.armorHits}-${frame}`;
+        } else {
+          name = `enemy-${tank.kind}-${frame}`;
+        }
         sheet.draw(ctx, name, Math.round(tank.rect.x), Math.round(tank.rect.y), tank.dir);
-        ctx.globalAlpha = 1;
       }
     },
 
@@ -83,6 +90,12 @@ export function createRenderer(ctx, sheet) {
 
     drawEffects(effects) {
       for (const effect of effects) {
+        if (effect.kind === 'score') {
+          // Punkty nie mają klatek — przez całe okno wisi ta sama liczba.
+          sheet.draw(ctx, `points-${effect.value}`,
+            Math.round(effect.x), Math.round(effect.y));
+          continue;
+        }
         const total = effect.kind === 'bigboom' ? 400 : 150;
         const frames = effect.kind === 'bigboom' ? 2 : 3;
         const index = Math.min(frames - 1, Math.floor((1 - effect.msLeft / total) * frames));

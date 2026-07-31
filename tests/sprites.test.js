@@ -1,31 +1,63 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PALETTE, BITMAPS, rotateBitmap, bitmapSize, buildSpriteSheet, drawBitmap } from '../js/sprites.js';
+import {
+  PALETTE, BITMAPS, DIRECTIONAL, UNROTATED,
+  rotateBitmap, bitmapSize, buildSpriteSheet, drawBitmap,
+} from '../js/sprites.js';
+import { INK, ink } from '../js/sprites/palette.js';
 
 const REQUIRED = [
   'tile-brick', 'tile-steel', 'tile-water-0', 'tile-water-1', 'tile-forest', 'tile-ice',
-  'eagle', 'eagle-dead', 'bullet', 'shield-0', 'shield-1', 'hud-enemy',
-  ...[0, 1, 2, 3].flatMap((t) => [`player-${t}-a`, `player-${t}-b`]),
-  ...['basic', 'fast', 'power', 'armor'].flatMap((k) => [`enemy-${k}-a`, `enemy-${k}-b`]),
+  'eagle', 'eagle-dead', 'shield-0', 'shield-1',
+  'hud-enemy', 'hud-player', 'hud-flag',
+  'title-logo',
   ...['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank'].map((p) => `powerup-${p}`),
   'boom-0', 'boom-1', 'boom-2', 'bigboom-0', 'bigboom-1',
-  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-${c}`),
-  'glyph--',
+  ...[0, 1, 2, 3].map((k) => `star-${k}`),
+  ...[100, 200, 300, 400, 500].map((v) => `points-${v}`),
+  // Czcionka: pełny alfabet w bieli + po jednym reprezentancie pozostałych wariantów
+  // barwnych (czarny na pasku HUD, czerwony PAUSE/GAME OVER, pomarańczowe punkty).
+  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-white-${c}`),
+  'glyph-white--', 'glyph-black-0', 'glyph-red-A', 'glyph-orange-A',
+  // Rzymska jedynka: czarna w pasku HUD, biała w górnej linii ekranu tytułowego,
+  // czerwona w „I-PLAYER" na podsumowaniu planszy.
+  'roman-1-black', 'roman-1-white', 'roman-1-red',
 ];
+
+// Czołgi mają w oryginale osobny rysunek na każdy kierunek, więc żyją w DIRECTIONAL.
+const REQUIRED_TANKS = ['a', 'b'].flatMap((f) => [
+  ...[0, 1, 2, 3].map((t) => `player-${t}-${f}`),
+  ...['basic', 'fast', 'power'].map((k) => `enemy-${k}-${f}`),
+  ...[4, 3, 2, 1].map((h) => `enemy-armor-${h}-${f}`),
+  ...['basic', 'fast', 'power', 'armor'].map((k) => `enemy-${k}-flash-${f}`),
+]);
+
+// Pocisk też ma osobny rysunek na kierunek (czubek z przodu), więc żyje w DIRECTIONAL.
+const REQUIRED_DIRECTIONAL = [...REQUIRED_TANKS, 'bullet'];
 
 const EXPECTED_SIZE = {
   tile: { w: 8, h: 8 }, tank: { w: 16, h: 16 }, bullet: { w: 4, h: 4 },
-  glyph: { w: 5, h: 7 }, big: { w: 32, h: 32 },
+  glyph: { w: 8, h: 8 }, big: { w: 32, h: 32 }, icon: { w: 8, h: 8 },
 };
+
+// Sprite'y rysowane w komórce czołgu (16×16): bonusy, eksplozje, tarcza,
+// gwiazdka pojawiania się i wyskakująca punktacja. Rozmiar musi się zgadzać,
+// bo renderer rysuje je po współrzędnych czołgu/bonusu, bez centrowania.
+const REQUIRED_TANK_SIZED = REQUIRED.filter((n) => /^(powerup|boom|shield|star|points)-/.test(n));
 
 test('wszystkie wymagane sprite\'y są zdefiniowane', () => {
   const missing = REQUIRED.filter((name) => !BITMAPS[name]);
   assert.deepEqual(missing, [], `brakujące sprite'y: ${missing.join(', ')}`);
+  const missingDirectional = REQUIRED_DIRECTIONAL.filter((name) => !DIRECTIONAL[name]);
+  assert.deepEqual(missingDirectional, [], `brakujące kierunkowe: ${missingDirectional.join(', ')}`);
 });
 
 test('każda bitmapa jest prostokątna i używa wyłącznie indeksów palety', () => {
   const allowed = new Set(['.', ...PALETTE.map((_, i) => i.toString(36))]);
-  for (const [name, bitmap] of Object.entries(BITMAPS)) {
+  const all = Object.entries(BITMAPS)
+    .concat(Object.entries(DIRECTIONAL).flatMap(([name, variants]) => variants
+      .map((bitmap, dir) => [`${name}#${dir}`, bitmap])));
+  for (const [name, bitmap] of all) {
     const width = bitmap[0].length;
     bitmap.forEach((row, y) => {
       assert.equal(row.length, width, `${name}: wiersz ${y} ma inną długość`);
@@ -39,18 +71,44 @@ test('każda bitmapa jest prostokątna i używa wyłącznie indeksów palety', (
 test('rozmiary sprite\'ów zgodne z rolą', () => {
   const check = (name, size) => assert.deepEqual(bitmapSize(BITMAPS[name]), size, name);
   for (const name of REQUIRED.filter((n) => n.startsWith('tile-'))) check(name, EXPECTED_SIZE.tile);
-  for (const name of REQUIRED.filter((n) => n.startsWith('player-') || n.startsWith('enemy-'))) {
-    check(name, EXPECTED_SIZE.tank);
+  for (const name of REQUIRED_TANKS) {
+    for (let dir = 0; dir < 4; dir += 1) {
+      assert.deepEqual(bitmapSize(DIRECTIONAL[name][dir]), EXPECTED_SIZE.tank, `${name}#${dir}`);
+    }
   }
-  check('bullet', EXPECTED_SIZE.bullet);
+  for (let dir = 0; dir < 4; dir += 1) {
+    assert.deepEqual(bitmapSize(DIRECTIONAL.bullet[dir]), EXPECTED_SIZE.bullet, `bullet#${dir}`);
+  }
   check('bigboom-0', EXPECTED_SIZE.big);
-  for (const name of REQUIRED.filter((n) => n.startsWith('glyph-'))) check(name, EXPECTED_SIZE.glyph);
+  check('bigboom-1', EXPECTED_SIZE.big);
+  for (const name of REQUIRED_TANK_SIZED) check(name, EXPECTED_SIZE.tank);
+  for (const name of ['hud-enemy', 'hud-player', 'roman-1-black']) check(name, EXPECTED_SIZE.icon);
+  check('hud-flag', EXPECTED_SIZE.tank);
+  for (const name of REQUIRED.filter((n) => /^(glyph|roman-1)-/.test(n))) {
+    check(name, EXPECTED_SIZE.glyph);
+  }
+});
+
+// Wymiary logo wzięte wprost z referencji: prostokąt otaczający napis „BATTLE CITY"
+// na $REF/hg101-nes01.png (256×224, ten sam kadr co nasz canvas) to x=28..215,
+// y=40..107. Gdyby ktoś przyciął albo dopchał bitmapę, ekran tytułowy przestałby
+// odpowiadać oryginałowi co do piksela — a tego na oko nie widać.
+test('logo tytułowe ma wymiary zmierzone na referencji i mieści się w kadrze', () => {
+  assert.deepEqual(bitmapSize(BITMAPS['title-logo']), { w: 188, h: 68 });
+  const colors = new Set(BITMAPS['title-logo'].flatMap((row) => [...row]));
+  assert.deepEqual([...colors].sort(), ['.', '3', '6'],
+    'logo ma tylko czerwień liter i biel zaprawy — „faktura cegły" to te dwie barwy');
 });
 
 test('paleta ma unikalne kolory w zapisie szesnastkowym', () => {
-  assert.ok(PALETTE.length >= 8);
+  // Stare bitmapy wciąż odwołują się do indeksów 0-13, więc paleta nie może się skurczyć.
+  assert.ok(PALETTE.length >= 14, `paleta ma tylko ${PALETTE.length} wpisów`);
+  assert.equal(PALETTE[0], '#000000', 'indeks 0 musi być czernią');
   for (const color of PALETTE) assert.match(color, /^#[0-9a-f]{6}$/);
   assert.equal(new Set(PALETTE).size, PALETTE.length);
+  for (const name of Object.keys(INK)) {
+    assert.match(ink(name), /^#[0-9a-f]{6}$/, `INK.${name} wskazuje poza paletę`);
+  }
 });
 
 test('rotateBitmap obraca zgodnie z ruchem wskazówek zegara i wraca po czterech obrotach', () => {
@@ -58,11 +116,24 @@ test('rotateBitmap obraca zgodnie z ruchem wskazówek zegara i wraca po czterech
   assert.deepEqual(rotateBitmap(bitmap, 1), ['31', '42']);
   assert.deepEqual(rotateBitmap(bitmap, 2), ['43', '21']);
   assert.deepEqual(rotateBitmap(bitmap, 4), bitmap);
-  assert.deepEqual(rotateBitmap(BITMAPS.bullet, 4), BITMAPS.bullet);
+  assert.deepEqual(rotateBitmap(BITMAPS['tile-steel'], 4), BITMAPS['tile-steel']);
+});
+
+// Etykieta „I P" w pasku HUD nie jest literą I z czcionki: oryginał ma tam własny
+// kafel rzymskiej jedynki (belki 4 px zamiast 6, inne położenie trzonu). Gdyby ktoś
+// „uprościł" HUD do sheet.text('IP', …), różnica zniknie z ekranu — ten test pilnuje,
+// że oba kafle świadomie żyją obok siebie.
+test('kafel rzymskiej jedynki z HUD różni się od litery I z czcionki', () => {
+  assert.notDeepEqual(BITMAPS['roman-1-black'], BITMAPS['glyph-black-I']);
+  assert.equal(BITMAPS['roman-1-black'][0], '..0000..', 'górna belka szeroka na 4 px');
+  assert.equal(BITMAPS['glyph-black-I'][0], '..000000', 'glif czcionki ma belkę 6 px');
+  // Warianty barwne to ten sam rysunek w innym indeksie palety — jak w czcionce.
+  assert.equal(BITMAPS['roman-1-white'][0], '..3333..');
+  assert.equal(BITMAPS['roman-1-red'][0], '..6666..');
 });
 
 test('obrót zachowuje wymiary sprite\'ów kwadratowych', () => {
-  for (const name of ['player-0-a', 'bullet', 'shield-0']) {
+  for (const name of ['eagle', 'tile-steel', 'shield-0']) {
     assert.deepEqual(bitmapSize(rotateBitmap(BITMAPS[name], 1)), bitmapSize(BITMAPS[name]), name);
   }
 });
@@ -100,10 +171,14 @@ test('buildSpriteSheet rezerwuje frame dla każdego sprite\'a w czterech obrotac
     return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
   }
   const sheet = buildSpriteSheet(createStubCanvas);
-  const expectedFrameCount = Object.keys(BITMAPS).length * 4;
+  // Bitmapy z UNROTATED (dziś: logo tytułowe) dostają jedną klatkę zamiast czterech.
+  const expectedFrameCount = Object.keys(BITMAPS).length * 4
+    + Object.keys(DIRECTIONAL).length * 4
+    - UNROTATED.size * 3;
   assert.equal(sheet.frames.size, expectedFrameCount, `frames count should be ${expectedFrameCount}`);
-  for (const name of REQUIRED) {
-    for (let turn = 0; turn < 4; turn += 1) {
+  for (const name of [...REQUIRED, ...REQUIRED_DIRECTIONAL]) {
+    const turns = UNROTATED.has(name) ? 1 : 4;
+    for (let turn = 0; turn < turns; turn += 1) {
       const key = `${name}#${turn}`;
       const frame = sheet.frames.get(key);
       assert.ok(frame, `frame ${key} should exist`);
@@ -129,6 +204,25 @@ test('każdy frame leży wewnątrz przydzielonego canvas', () => {
       frame.y + frame.h <= sheet.canvas.height,
       `frame ${key}: y=${frame.y} + h=${frame.h} > canvas.height=${sheet.canvas.height}`
     );
+  }
+});
+
+// Logo tytułowe ma 188×68 px. Gdyby trafiło do zwykłej pętli obrotów, arkusz
+// urósłby o 512 px szerokości i z 68 do 188 px wysokości — trzy razy więcej
+// pikseli malowanych przy starcie za klatki, których nikt nigdy nie narysuje.
+test('bitmapy z UNROTATED dostają jedną klatkę i nie rozdymają arkusza', () => {
+  const stub = (w, h) => ({ width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) });
+  const sheet = buildSpriteSheet(stub);
+  assert.ok(UNROTATED.size > 0, 'rejestr nieobracanych bitmap nie może być pusty');
+  for (const name of UNROTATED) {
+    assert.ok(sheet.frames.get(`${name}#0`), `${name} musi mieć klatkę bazową`);
+    for (let turn = 1; turn < 4; turn += 1) {
+      assert.equal(sheet.frames.get(`${name}#${turn}`), undefined, `${name}#${turn} nie istnieje`);
+    }
+    // Wysokość arkusza to najwyższa klatka — logo obrócone byłoby wyższe niż szerokie.
+    const { w, h } = bitmapSize(BITMAPS[name]);
+    assert.ok(sheet.canvas.height >= h, 'arkusz mieści nieobróconą bitmapę');
+    assert.ok(sheet.canvas.height < w, 'i nie urósł do jej obróconej wysokości');
   }
 });
 
@@ -188,7 +282,7 @@ test('sheet.draw rzuca "nieznany sprite" dla złej nazwy', () => {
   );
 });
 
-test('sheet.text rysuje tekst i przesunięcia kursor o 5+spacing na znak', () => {
+test('sheet.text rysuje tekst i przesuwa kursor o 8+spacing na znak', () => {
   function createStubCanvas(w, h) {
     return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
   }
@@ -200,32 +294,55 @@ test('sheet.text rysuje tekst i przesunięcia kursor o 5+spacing na znak', () =>
     drawImage: (...args) => calls.push({ dx: args[5], dy: args[6] }),
   };
 
-  // Test text rendering with default spacing=1
+  // Domyślnie spacing=0: kafle stykają się jak w oryginale (siatka 8px NES).
   sheet.text(recordingCtx, 'HI', 10, 20);
   assert.equal(calls.length, 2, 'should draw 2 glyphs for "HI"');
-  // H should be at dx=10
   assert.equal(calls[0].dx, 10, 'first char (H) at dx=10');
-  // I should be at dx=10+(5+1)=16
-  assert.equal(calls[1].dx, 16, 'second char (I) at dx=16 (10+5+1)');
+  assert.equal(calls[1].dx, 18, 'second char (I) at dx=18 (10+8)');
 
-  // Test with space
+  // Spacja nie rysuje glifu, ale przesuwa kursor o tyle samo co znak.
   calls.length = 0;
   sheet.text(recordingCtx, 'A B', 5, 15);
   assert.equal(calls.length, 2, 'space should not create a draw call');
-  // A at dx=5, then cursor advances by 5+1=6 to 11
   assert.equal(calls[0].dx, 5, 'A at dx=5');
-  // Space advances cursor by 5+1=6, from 11 to 17
-  // B at dx=17
-  assert.equal(calls[1].dx, 17, 'B at dx=17 (5+6 for A, then +6 for space)');
+  assert.equal(calls[1].dx, 21, 'B at dx=21 (5 + 8 za A + 8 za spację)');
 
-  // Test with custom spacing
+  // Opcjonalny odstęp dodatkowy przekazywany w obiekcie opcji.
   calls.length = 0;
-  sheet.text(recordingCtx, 'XY', 0, 0, 2);
+  sheet.text(recordingCtx, 'XY', 0, 0, { spacing: 2 });
   assert.equal(calls.length, 2, 'should draw 2 glyphs');
-  // X at dx=0
   assert.equal(calls[0].dx, 0, 'X at dx=0');
-  // Y at dx=0+(5+2)=7
-  assert.equal(calls[1].dx, 7, 'Y at dx=7 (0+5+2)');
+  assert.equal(calls[1].dx, 10, 'Y at dx=10 (0+8+2)');
+});
+
+test('sheet.text rysuje wybranym kolorem czcionki', () => {
+  const stub = (w, h) => ({
+    width: w,
+    height: h,
+    getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }),
+  });
+  const sheet = buildSpriteSheet(stub);
+  const calls = [];
+  const ctx = { drawImage: (...args) => calls.push({ sx: args[1] }) };
+  sheet.text(ctx, 'A', 0, 0);
+  sheet.text(ctx, 'A', 0, 0, { color: 'red' });
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].sx, calls[1].sx, 'wariant czerwony to inna klatka arkusza');
+  assert.equal(calls[0].sx, sheet.frames.get('glyph-white-A#0').x);
+  assert.equal(calls[1].sx, sheet.frames.get('glyph-red-A#0').x);
+});
+
+test('sprite kierunkowy dostaje jawne klatki zamiast obrotów', () => {
+  const stub = (w, h) => ({ width: w, height: h, getContext: () => ({ fillStyle: 0, fillRect: () => {}, drawImage: () => {} }) });
+  const name = Object.keys(DIRECTIONAL)[0];
+  assert.ok(name, 'rejestr DIRECTIONAL nie może być pusty');
+  const variants = DIRECTIONAL[name];
+  assert.equal(variants.length, 4, `${name}: cztery kierunki`);
+  const sheet = buildSpriteSheet(stub);
+  for (let turn = 0; turn < 4; turn += 1) {
+    const frame = sheet.frames.get(`${name}#${turn}`);
+    assert.deepEqual({ w: frame.w, h: frame.h }, bitmapSize(variants[turn]), `${name}#${turn}`);
+  }
 });
 
 test('drawBitmap rysuje fillRect dla każdego nieprzezroczystego piksela', () => {

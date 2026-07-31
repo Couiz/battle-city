@@ -122,7 +122,8 @@ test('zamrożenie obejmuje też wrogów pojawiających się w trakcie jego trwan
 test('łopata zmienia osłonę bazy na stal i przywraca cegłę po czasie', () => {
   const state = createGameState({ stageIndex: 0 });
   const wall = state.level.wallCells;
-  assert.equal(wall.length, 14, 'cała dwuwarstwowa osłona planszy 1');
+  // Oryginalna plansza 1 ma osłonę jednokomórkowej grubości — 8 cegieł w kształcie U.
+  assert.equal(wall.length, 8, 'cała osłona planszy 1');
   applyPowerup(state, 'shovel');
   for (const { cx, cy } of wall) {
     assert.equal(tileAt(state.level, cx, cy), TILE.STEEL, `komórka ${cx},${cy}`);
@@ -231,6 +232,32 @@ test('nieudane wystawienie bonusu nie gubi zgłoszenia — próba ponawia się',
     { x: state.powerups[0].rect.x, y: state.powerups[0].rect.y },
     { x: 0, y: 0 },
   );
+});
+
+// Za podniesienie bonusu w oryginale wyskakuje białe „500" — ten sam efekt co
+// przy zestrzeleniu, tylko z wartością POWERUP_POINTS i na pozycji bonusu.
+test('podniesiony bonus zostawia wyskakujące punkty na swojej pozycji', () => {
+  const state = createGameState({ stageIndex: 0 });
+
+  applyPowerup(state, 'helmet', 3 * CELL, 5 * CELL);
+
+  const score = state.effects.find((e) => e.kind === 'score');
+  assert.ok(score, 'brak efektu punktów po bonusie');
+  assert.equal(score.value, POWERUP_POINTS);
+  assert.deepEqual([score.x, score.y], [3 * CELL, 5 * CELL]);
+  assert.ok(score.msLeft > 0, 'efekt gaśnie natychmiast');
+});
+
+test('podniesienie bonusu w rozgrywce stawia punkty tam, gdzie leżał bonus', () => {
+  const state = createGameState({ stageIndex: 0 });
+  const { x, y } = state.player.rect;
+  state.powerups.push(createPowerup('clock', x, y));
+
+  tick(state, 16);
+
+  const score = state.effects.find((e) => e.kind === 'score');
+  assert.ok(score, 'brak efektu punktów po podniesieniu bonusu');
+  assert.deepEqual([score.x, score.y], [x, y]);
 });
 
 test('bonus czołgu dodaje życie', () => {

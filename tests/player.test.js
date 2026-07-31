@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DIR, CELL, MAX_TIER, SHIELD_MS, SPAWN_SHIELD_MS, PLAYER_LIVES, PLAYER_SPAWN, ARMOR_HITS,
+  KILL_POINTS,
 } from '../js/constants.js';
 import {
   createTank, upgradeTank, giveShield, isShielded, updateTimers,
@@ -95,6 +96,37 @@ test('pozostałe typy wrogów giną od jednego trafienia', () => {
     state.tanks.push(enemy);
     assert.equal(hitTank(state, enemy), true, kind);
   }
+});
+
+// W oryginale nad zestrzelonym wrogiem przez chwilę wisi biała wartość jego
+// punktów. Efekt musi wychodzić z tej samej ścieżki co wybuch i punktacja,
+// czyli z `destroyTank` — inaczej granat rozjechałby się z trafieniem pociskiem.
+test('zestrzelony wróg zostawia obok wybuchu wyskakujące punkty za swój typ', () => {
+  for (const kind of ['basic', 'fast', 'power']) {
+    const state = createGameState({ stageIndex: 0 });
+    const enemy = createTank({
+      side: 'enemy', kind, x: 4 * CELL, y: 6 * CELL, dir: DIR.DOWN,
+    });
+    state.tanks.push(enemy);
+
+    hitTank(state, enemy);
+
+    assert.ok(state.effects.some((e) => e.kind === 'boom'), `${kind}: brak wybuchu`);
+    const score = state.effects.find((e) => e.kind === 'score');
+    assert.ok(score, `${kind}: brak efektu punktów`);
+    assert.equal(score.value, KILL_POINTS[kind], `${kind}: zła wartość punktów`);
+    assert.deepEqual([score.x, score.y], [enemy.rect.x, enemy.rect.y], `${kind}: zła pozycja`);
+    assert.ok(score.msLeft > 0, `${kind}: efekt gaśnie natychmiast`);
+  }
+});
+
+test('zestrzelony gracz nie zostawia wyskakujących punktów', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.player.shieldMs = 0;
+
+  hitTank(state, state.player);
+
+  assert.equal(state.effects.filter((e) => e.kind === 'score').length, 0);
 });
 
 test('gracz bez żyć nie odradza się', () => {

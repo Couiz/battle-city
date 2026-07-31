@@ -1,5 +1,6 @@
 import {
   TANK_PX, CELL, GRID, TILE, SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, POWERUP_POINTS,
+  SCORE_POPUP_MS,
 } from '../constants.js';
 import { tileAt, setTile } from '../level.js';
 import { destroyTank } from '../kill.js';
@@ -41,8 +42,14 @@ export function dropPowerup(state, rng = Math.random) {
   return powerup;
 }
 
-export function applyPowerup(state, kind) {
+// `x`/`y` to lewy górny róg podniesionego bonusu — stąd wyskakuje biała liczba
+// punktów. Domyślne zero zostawiamy dla wywołań, które sprawdzają wyłącznie
+// skutek bonusu i nie mają planszy pod ręką.
+export function applyPowerup(state, kind, x = 0, y = 0) {
   state.score += POWERUP_POINTS;
+  state.effects.push({
+    kind: 'score', value: POWERUP_POINTS, x, y, msLeft: SCORE_POPUP_MS,
+  });
 
   if (kind === 'star') {
     upgradeTank(state.player);

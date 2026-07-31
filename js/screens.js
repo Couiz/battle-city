@@ -1,8 +1,9 @@
 import {
   STAGE_COUNT, CURTAIN_MS, CLEARED_HOLD_MS, GAMEOVER_MS,
-  CANVAS_W, CANVAS_H, FIELD_PX, KILL_POINTS, PAUSE_BLINK_MS,
+  CANVAS_W, CANVAS_H, FIELD_PX, PAUSE_BLINK_MS, GLYPH_PX, DIR,
 } from './constants.js';
 import { createGameState, tick, startStage, stageNumber, stageTally, totalPoints } from './game.js';
+import { ink } from './sprites/palette.js';
 
 // Akcje jednorazowe, które przy zmianie ekranu tracą ważność. `consumeAction`
 // jest kolejką: klawisz wciśnięty i nieskonsumowany czeka w nieskończoność, więc
@@ -117,63 +118,167 @@ export function createApp({ storage, rng = Math.random }) {
   return app;
 }
 
+// --- układ ekranu tytułowego ------------------------------------------------
+// Zdjęty piksel po pikselu z $REF/hg101-nes01.png (256×224, czyli nasz kadr 1:1;
+// rip $REF/title.png pokazuje ten sam ekran w pełnej klatce NES 256×240, więc jego
+// współrzędne są o 8 większe). Górna linia „I- 00  HI- 20000" stoi w wierszu y=16
+// z kafla x=16, logo w (28,40), menu w kolumnie x=88 co 16 px od y=128, a kursor
+// w kształcie czołgu gracza (zwrócony w prawo) w (64,124).
+//
+// ŚWIADOME ODSTĘPSTWA od oryginału:
+//   * pomijamy trzy dolne linie („namcot", „© 1980 1985 NAMCO LTD.", „ALL RIGHTS
+//     RESERVED") — to cudzy znak towarowy i cudza nota prawna, nie nasze;
+//   * zamiast pozycji „1 PLAYER / 2 PLAYERS / CONSTRUCTION" (tryb dwuosobowy
+//     i edytor plansz, których nie mamy) wypisujemy w tej samej kolumnie, tą samą
+//     czcionką i w tym samym rytmie 16 px własne pozycje: START, wybór planszy
+//     startowej i przypomnienie o wyciszeniu.
+const TITLE_TOP_Y = 16;
+const TITLE_ROMAN_X = 16;
+const TITLE_LOGO = { x: 28, y: 40 };
+const TITLE_MENU_X = 88;
+const TITLE_MENU_Y = 128;
+const TITLE_MENU_STEP = 16;
+const TITLE_CURSOR = { x: 64, y: 124 };
+
+// --- układ ekranu podsumowania planszy --------------------------------------
+// Zdjęty z $REF/score-tally-frame.png (klatka wideo 154×144 — służy WYŁĄCZNIE za
+// referencję układu, nie kolorów). Klatka pokrywa pełne 256×240 NES, więc skala to
+// 256/154 w poziomie i 240/144 w pionie; przeliczone pozycje wypadają równo na
+// siatce kafli 8 px, a po odjęciu 8 wierszy overscanu dają współrzędne naszego
+// kadru 256×224: wiersze 16, 32, 48, 64, potem cztery wiersze zestrzeleń co 24 px
+// od 88, kreska w 172 i „TOTAL" w 176.
+const TALLY = {
+  hiScoreX: 64,        // „HI-SCORE" (czerwone)
+  valueX: 152,         // kolumna wartości: rekord i numer planszy
+  stageX: 96,          // „STAGE"
+  playerX: 24,         // „I-PLAYER" (czerwone, z rzymską jedynką)
+  scoreRight: 88,      // wynik gracza dosunięty do prawej krawędzi „I-PLAYER"
+  pointsRight: 56,     // punkty za rodzaj wroga, dosunięte do prawej
+  ptsX: 64,            // „PTS"
+  countRight: 112,     // liczba zestrzeleń, dosunięta do prawej
+  iconX: 120,          // ikona czołgu 16×16
+  rowY: 88,
+  rowStep: 24,
+  ruleX: 96,
+  ruleW: 64,
+  ruleY: 172,
+  totalX: 48,
+  totalRight: 160,     // suma dosunięta do prawego końca kreski
+  totalY: 176,
+};
+
+// Ikona rodzaju wroga w wierszu podsumowania. Pancerny ma cztery warianty barwne
+// (po jednym na pozostałe trafienia) — w zestawieniu pokazujemy nietknięty.
+function tallyIcon(kind) {
+  return kind === 'armor' ? 'enemy-armor-4-a' : `enemy-${kind}-a`;
+}
+
 export function createScreenRenderer(ctx, sheet) {
-  function centeredText(text, y, spacing = 1) {
-    const width = text.length * (5 + spacing) - spacing;
-    sheet.text(ctx, text, Math.round((FIELD_PX - width) / 2), y);
+  // Glify to sąsiadujące kafle 8×8, więc szerokość napisu to liczba znaków razy
+  // krok kursora — bez odejmowania odstępu na końcu. `spacing` z opcji też się
+  // liczy, inaczej rozstrzelony napis uciekłby w lewo.
+  function textWidth(text, options) {
+    return text.length * (GLYPH_PX + (options?.spacing ?? 0));
+  }
+
+  // Ekrany zajmujące całą klatkę (tytuł, kurtyna, podsumowanie) rysują się
+  // w układzie absolutnym 256×224…
+  function centeredText(text, y, options) {
+    sheet.text(ctx, text, Math.round((CANVAS_W - textWidth(text, options)) / 2), y, options);
+  }
+
+  // …a nakładki rozgrywki (PAUSE, GAME OVER) w układzie pola gry, bo main.js
+  // rysuje je po translacji do (FIELD_X, FIELD_Y).
+  function centeredFieldText(text, y, options) {
+    sheet.text(ctx, text, Math.round((FIELD_PX - textWidth(text, options)) / 2), y, options);
+  }
+
+  // Liczby w podsumowaniu oryginał dosuwa do prawej krawędzi kolumny, a nie do lewej.
+  function rightText(text, right, y, options) {
+    sheet.text(ctx, text, right - textWidth(text, options), y, options);
   }
 
   return {
     drawTitle(view) {
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-      centeredText('TANK 1990', 40);
-      centeredText(`HI-SCORE ${view.hiScore}`, 70);
-      centeredText(`STAGE ${view.startStageNumber}`, 100);
-      centeredText('UP DOWN SELECT', 130);
-      centeredText('ENTER START', 145);
-      centeredText('M MUTE', 160);
+      // „I- 00  HI- <rekord>". Rzymska jedynka (numer gracza) to osobny kafel, nie
+      // litera I, więc idzie przez `draw`; „00" to wynik gracza 1, na ekranie
+      // tytułowym zawsze zerowy. Odstępy w napisie odtwarzają puste kafle oryginału.
+      sheet.draw(ctx, 'roman-1-white', TITLE_ROMAN_X, TITLE_TOP_Y);
+      sheet.text(ctx, `-    00 HI- ${view.hiScore}`, TITLE_ROMAN_X + GLYPH_PX, TITLE_TOP_Y);
+
+      sheet.draw(ctx, 'title-logo', TITLE_LOGO.x, TITLE_LOGO.y);
+
+      sheet.text(ctx, 'START', TITLE_MENU_X, TITLE_MENU_Y);
+      sheet.text(ctx, `STAGE ${view.startStageNumber}`, TITLE_MENU_X, TITLE_MENU_Y + TITLE_MENU_STEP);
+      sheet.text(ctx, 'M MUTE', TITLE_MENU_X, TITLE_MENU_Y + 2 * TITLE_MENU_STEP);
+      // Kursor stoi przy pierwszej pozycji, dokładnie jak w oryginale przy „1 PLAYER".
+      sheet.draw(ctx, 'player-0-a', TITLE_CURSOR.x, TITLE_CURSOR.y, DIR.RIGHT);
     },
 
     // Kurtyna: dwie szare zasłony zjeżdżają się przez pierwszą połowę czasu
     // i zostają zamknięte do końca — numer planszy pokazujemy po domknięciu.
     // (Rozjeżdżania się nie ma; ekran po prostu ustępuje miejsca rozgrywce.)
+    // Zakrywa cały kadr razem z ramką i paskiem HUD, więc main.js rysuje ją poza
+    // translacją pola gry. Napis „STAGE N" jest czarny — czytelny na szarym tle.
     drawCurtain(view, curtainMs) {
-      const half = FIELD_PX / 2;
+      const half = CANVAS_H / 2;
       const progress = Math.min(1, view.screenMs / (curtainMs / 2));
       const cover = view.screenMs < curtainMs / 2 ? progress : 1;
-      ctx.fillStyle = '#6b6b6b';
-      ctx.fillRect(0, 0, FIELD_PX, half * cover);
-      ctx.fillRect(0, FIELD_PX - half * cover, FIELD_PX, half * cover);
-      if (cover >= 1) centeredText(`STAGE ${view.stageNumber}`, half - 4);
+      // Oryginał zasuwa kurtynę skokami o cały kafel, nie o ułamek piksela —
+      // stąd zaokrąglenie wysokości zasłony w dół do wielokrotności 8 px.
+      const height = Math.floor((half * cover) / GLYPH_PX) * GLYPH_PX;
+      ctx.fillStyle = ink('darkGray');
+      ctx.fillRect(0, 0, CANVAS_W, height);
+      ctx.fillRect(0, CANVAS_H - height, CANVAS_W, height);
+      if (cover >= 1) centeredText(`STAGE ${view.stageNumber}`, half - 4, { color: 'black' });
     },
 
     drawPause(view) {
       if (Math.floor(view.screenMs / PAUSE_BLINK_MS) % 2 === 0) return;
-      centeredText('PAUSE', FIELD_PX / 2 - 4);
+      centeredFieldText('PAUSE', FIELD_PX / 2 - 4, { color: 'red' });
     },
 
     drawCleared(view) {
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-      centeredText('HI-SCORE', 16);
-      centeredText(String(view.hiScore), 28);
-      centeredText(`STAGE ${view.stageNumber}`, 48);
-      let y = 72;
+      sheet.text(ctx, 'HI-SCORE', TALLY.hiScoreX, 16, { color: 'red' });
+      sheet.text(ctx, String(view.hiScore), TALLY.valueX, 16, { color: 'orange' });
+      sheet.text(ctx, 'STAGE', TALLY.stageX, 32);
+      sheet.text(ctx, String(view.stageNumber), TALLY.valueX, 32);
+
+      sheet.draw(ctx, 'roman-1-red', TALLY.playerX, 48);
+      sheet.text(ctx, '-PLAYER', TALLY.playerX + GLYPH_PX, 48, { color: 'red' });
+      rightText(String(view.score), TALLY.scoreRight, 64, { color: 'orange' });
+
+      // Wiersz zestrzeleń: „<punkty> PTS <liczba> <ikona czołgu>". Oryginał wstawia
+      // między liczbę a ikonę jeszcze mały grot — nie mamy takiego kafla, więc go
+      // pomijamy. Ikony stoją zwrócone do góry (DIR.UP, czyli zero obrotów).
+      let y = TALLY.rowY;
       for (const row of view.tally) {
-        sheet.text(ctx, `${row.points}`.padStart(5, ' '), 40, y);
-        sheet.text(ctx, `PTS ${row.count} X ${KILL_POINTS[row.kind]}`, 92, y);
-        y += 20;
+        rightText(String(row.points), TALLY.pointsRight, y);
+        sheet.text(ctx, 'PTS', TALLY.ptsX, y);
+        rightText(String(row.count), TALLY.countRight, y);
+        // Ikona ma 16 px, napis 8 — wyrównanie w pionie środkiem wiersza.
+        sheet.draw(ctx, tallyIcon(row.kind), TALLY.iconX, y - 4, DIR.UP);
+        y += TALLY.rowStep;
       }
-      centeredText(`TOTAL ${view.totalPoints}`, y + 8);
+
+      ctx.fillStyle = ink('white');
+      ctx.fillRect(TALLY.ruleX, TALLY.ruleY, TALLY.ruleW, 2);
+      sheet.text(ctx, 'TOTAL', TALLY.totalX, TALLY.totalY);
+      // Oryginał sumuje tu ZESTRZELONE CZOŁGI; my sumujemy punkty, bo cała kolumna
+      // po lewej wypisuje punkty, a liczbę czołgów widać wiersz w wiersz obok ikon.
+      rightText(String(view.totalPoints), TALLY.totalRight, TALLY.totalY);
     },
 
     drawGameOver(view, gameOverMs) {
-      // Napis wjeżdża z dołu ekranu.
+      // Napis wjeżdża z dołu ekranu, czerwoną czcionką jak w oryginale.
       const from = FIELD_PX;
       const to = FIELD_PX / 2 - 4;
       const progress = Math.min(1, view.screenMs / (gameOverMs / 2));
-      centeredText('GAME OVER', Math.round(from + (to - from) * progress));
+      centeredFieldText('GAME OVER', Math.round(from + (to - from) * progress), { color: 'red' });
     },
   };
 }

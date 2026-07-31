@@ -198,18 +198,18 @@ test('pozycja startowa gracza jest wolna na każdej planszy', () => {
 
 // Mur bazy jest wyznaczany raz, przy wczytaniu mapy, i trzymany w
 // `level.wallCells`. Od tej geometrii zależy poprawność łopaty na 35 planszach.
-test('mur bazy planszy 1 to dokładnie 14 komórek dwuwarstwowej osłony w kształcie U', () => {
+test('mur bazy planszy 1 to dokładnie 8 komórek osłony w kształcie U', () => {
   const level = parseLevel(STAGE_MAPS[0], 1);
   const wall = level.wallCells.map(({ cx, cy }) => `${cx},${cy}`).sort();
   const expected = [
     // górna krawędź, pełna szerokość osłony
-    '10,23', '11,23', '12,23', '13,23', '14,23', '15,23',
-    // boki: po dwie komórki z każdej strony orła, w dwóch wierszach
-    '10,24', '11,24', '14,24', '15,24',
-    '10,25', '11,25', '14,25', '15,25',
+    '11,23', '12,23', '13,23', '14,23',
+    // boki: po jednej komórce z każdej strony orła, w dwóch wierszach
+    '11,24', '14,24',
+    '11,25', '14,25',
   ].sort();
   assert.deepEqual(wall, expected);
-  assert.equal(wall.length, 14);
+  assert.equal(wall.length, 8);
 });
 
 test('mur bazy nigdy nie zawiera komórek samego orła', () => {
@@ -299,14 +299,17 @@ test('osłona bazy jest szczelna na każdej planszy', () => {
   });
 });
 
-test('punkty startu wrogów są wolne na każdej planszy', () => {
+// Warunek to przejezdność, nie pustka: oryginalna plansza 32 jest w całości
+// pokryta lodem, więc wrogowie startują na lodzie. Lód (jak i las) nie blokuje
+// czołgu, więc spawn działa; blokada oznaczałaby zakleszczenie kolejki wrogów.
+test('punkty startu wrogów nie są zablokowane na żadnej planszy', () => {
   STAGE_MAPS.forEach((text, index) => {
     const level = parseLevel(text, index + 1);
     for (const point of ENEMY_SPAWNS) {
       const cx = point.x / CELL; const cy = point.y / CELL;
       for (let dx = 0; dx < 2; dx += 1) {
         for (let dy = 0; dy < 2; dy += 1) {
-          assert.equal(tileAt(level, cx + dx, cy + dy), TILE.EMPTY,
+          assert.equal(blocksTank(tileAt(level, cx + dx, cy + dy)), false,
             `plansza ${index + 1}: punkt startu (${cx}, ${cy}) zajęty`);
         }
       }
@@ -405,24 +408,17 @@ test('żadna plansza nie jest identyczna z inną', () => {
   });
 });
 
-// UWAGA: kolejność wprowadzania terenu jest autorska dla TEGO zestawu danych.
-// W oryginale las jest już na planszy 2, a lód na 4, więc po podmianie
-// `js/levels-data.js` na wierne mapy ten test trzeba przepisać albo usunąć.
-test('kolejne plansze wprowadzają nowe rodzaje terenu', () => {
-  const has = (index, tile) => {
-    const level = parseLevel(STAGE_MAPS[index - 1], index);
-    return level.cells.includes(tile);
-  };
-  assert.ok(has(4, TILE.WATER), 'woda pojawia się od planszy 4');
-  assert.ok(has(6, TILE.FOREST), 'las pojawia się od planszy 6');
-  assert.ok(has(9, TILE.ICE), 'lód pojawia się od planszy 9');
-  assert.ok(has(12, TILE.STEEL), 'stal na planszy 12');
-  // Późne plansze mają mieć wyraźnie więcej stali niż wczesne.
-  const steel = (index) => parseLevel(STAGE_MAPS[index - 1], index)
-    .cells.filter((t) => t === TILE.STEEL).length;
-  const early = [1, 2, 3, 4, 5].reduce((sum, i) => sum + steel(i), 0);
-  const late = [31, 32, 33, 34, 35].reduce((sum, i) => sum + steel(i), 0);
-  assert.ok(late > early, `stali na końcu ${late}, na początku ${early}`);
+// Numery plansz odczytane z map oryginału (Task 7), nie wymyślone na potrzeby
+// testu: to strażnik przed cichym przestawieniem/pomieszaniem plansz przy
+// kolejnej edycji `levels-data.js`.
+test('rodzaje terenu debiutują na tych planszach co w oryginale', () => {
+  const firstStageWith = (tile) => 1 + STAGE_MAPS
+    .findIndex((text, index) => parseLevel(text, index + 1).cells.includes(tile));
+  assert.equal(firstStageWith(TILE.BRICK), 1, 'cegła od planszy 1');
+  assert.equal(firstStageWith(TILE.STEEL), 1, 'stal od planszy 1');
+  assert.equal(firstStageWith(TILE.FOREST), 2, 'las od planszy 2');
+  assert.equal(firstStageWith(TILE.WATER), 4, 'woda od planszy 4');
+  assert.equal(firstStageWith(TILE.ICE), 17, 'lód od planszy 17');
 });
 
 test('mur bazy pochodzi z nietkniętej mapy — dziura po strzale go nie zmniejsza', () => {

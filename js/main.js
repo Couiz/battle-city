@@ -1,5 +1,6 @@
 import {
-  CANVAS_W, CANVAS_H, TICK_MS, MAX_CATCHUP_TICKS, CURTAIN_MS, GAMEOVER_MS,
+  CANVAS_W, CANVAS_H, FIELD_X, FIELD_Y, FIELD_PX,
+  TICK_MS, MAX_CATCHUP_TICKS, CURTAIN_MS, GAMEOVER_MS,
 } from './constants.js';
 import { buildSpriteSheet } from './sprites.js';
 import { createRenderer } from './renderer.js';
@@ -130,18 +131,29 @@ startLoop(
     const state = app.state;
     const waterFrame = Math.floor(state.elapsedMs / 300) % 2;
     renderer.clear();
+    // Renderer i nakładki rozgrywki liczą w układzie pola (0,0 = lewy górny róg
+    // planszy), więc przesuwamy tu cały układ. `clip` przejmuje rolę dawnego
+    // podwójnego malowania paska HUD: wybuch 32×32 przy krawędzi planszy nie
+    // ma prawa wyjechać na ramkę.
+    ctx.save();
+    ctx.translate(FIELD_X, FIELD_Y);
+    ctx.beginPath();
+    ctx.rect(0, 0, FIELD_PX, FIELD_PX);
+    ctx.clip();
     renderer.drawTerrain(state.level, waterFrame);
     renderer.drawPowerups(state.powerups, state.elapsedMs);
-    renderer.drawTanks(state.tanks);
+    renderer.drawTanks(state.tanks, state.elapsedMs);
     renderer.drawShields(state.tanks, state.elapsedMs);
     renderer.drawBullets(state.bullets);
     renderer.drawEagle(state.level, state.eagleAlive);
     renderer.drawForestOverlay(state.level);
     renderer.drawEffects(state.effects);
-    hud.draw(state);
-
-    if (view.screen === 'curtain') screens.drawCurtain(view, CURTAIN_MS);
     if (view.screen === 'paused') screens.drawPause(view);
     if (view.screen === 'gameover') screens.drawGameOver(view, GAMEOVER_MS);
+    ctx.restore();
+
+    hud.draw(state);
+    // Kurtyna zakrywa cały ekran razem z ramką i paskiem, więc poza translacją.
+    if (view.screen === 'curtain') screens.drawCurtain(view, CURTAIN_MS);
   },
 );

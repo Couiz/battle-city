@@ -1,4 +1,4 @@
-import { KILL_POINTS, RESPAWN_DELAY_MS } from './constants.js';
+import { KILL_POINTS, RESPAWN_DELAY_MS, SCORE_POPUP_MS } from './constants.js';
 
 // Jedno miejsce, w którym czołg faktycznie ginie: wybuch, odjęcie życia graczowi
 // oraz punkty, licznik zestrzeleń i zgłoszenie bonusu po migającym wrogu.
@@ -20,6 +20,15 @@ export function destroyTank(state, tank) {
   if (tank.side === 'enemy') {
     state.kills[tank.kind] += 1;
     state.score += KILL_POINTS[tank.kind];
+    // Biała wartość punktów wyskakuje na miejscu wraku, tak jak w oryginale.
+    // Idzie tą samą drogą co punkty, więc granat i pocisk pokazują to samo.
+    state.effects.push({
+      kind: 'score',
+      value: KILL_POINTS[tank.kind],
+      x: tank.rect.x,
+      y: tank.rect.y,
+      msLeft: SCORE_POPUP_MS,
+    });
     if (tank.flashing) state.pendingPowerup = true;
   }
 }

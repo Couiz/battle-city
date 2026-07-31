@@ -1,49 +1,61 @@
 import {
-  FIELD_PX, HUD_W, ENEMIES_PER_STAGE, HUD_BG_COLOR,
+  FIELD_X, FIELD_Y, FIELD_PX, GLYPH_PX, ENEMIES_PER_STAGE,
 } from './constants.js';
 import { remainingEnemies } from './enemy-ai.js';
 import { stageNumber } from './game.js';
 
-const ICON_W = 12;
-const ICON_H = 8;
-const ICON_GAP = 2;
+// Pasek boczny rysuje się w układzie absolutnym ekranu (main.js woła `hud.draw`
+// już po `ctx.restore()`), więc wszystkie liczby poniżej to współrzędne canvasu.
+//
+// Układ zdjęty piksel po pikselu z $REF/hg101-nes03.png (256×224, skala 1)
+// i potwierdzony na nes02/04/05/06:
+//   ikony wrogów 8×8 w kolumnach x=232 i x=240, wiersze co 8 px od y=16,
+//   etykieta „I P" w (232,128), ikona czołgu gracza w (232,136), liczba żyć w (240,136),
+//   flaga 16×16 w (232,176), numer planszy POD flagą, w wierszu y=192.
+const SIDEBAR_X = FIELD_X + FIELD_PX + 8;   // 232
+const ICON_PX = 8;
 const ICONS_PER_ROW = 2;
-const ICONS_ORIGIN = { x: 8, y: 16 };
+const ICONS_Y = 16;
+const LABEL_Y = 128;                        // „I P"
+const LIVES_Y = LABEL_Y + ICON_PX;          // 136 — ikona czołgu i liczba żyć
+const FLAG_Y = 176;
+const STAGE_Y = FLAG_Y + 16;                // 192 — tuż pod flagą 16×16
 
-// Dół bloku ikon przy pełnym komplecie wrogów, wraz z odstępem pod ostatnim
-// wierszem. Licznik żyć i numer planszy wyliczamy od tej wartości, żeby przy
-// zmianie ENEMIES_PER_STAGE albo rozmiaru ikony bloki nie nasunęły się na siebie.
-const ICON_ROWS = Math.ceil(ENEMIES_PER_STAGE / ICONS_PER_ROW);
-const ICONS_BOTTOM = ICONS_ORIGIN.y + ICON_ROWS * (ICON_H + ICON_GAP);
-const BLOCK_GAP = 24;
-const LIVES_Y = ICONS_BOTTOM + BLOCK_GAP;
+// Liczby w pasku są dosunięte do prawej krawędzi pola szerokiego na dwa kafle:
+// „13" zaczyna się w x=232, samo „9" dopiero w x=240 (nes03 vs nes02). Ta sama
+// reguła trzyma dwucyfrową liczbę żyć w pasku, zamiast wypychać ją poza ekran.
+const NUMBERS_RIGHT = SIDEBAR_X + 2 * GLYPH_PX;   // 248
+
+function numberX(text) {
+  return NUMBERS_RIGHT - text.length * GLYPH_PX;
+}
 
 export function enemyIconLayout(count) {
   const total = Math.min(count, ENEMIES_PER_STAGE);
   return Array.from({ length: total }, (_, index) => ({
-    x: ICONS_ORIGIN.x + (index % ICONS_PER_ROW) * (ICON_W + ICON_GAP),
-    y: ICONS_ORIGIN.y + Math.floor(index / ICONS_PER_ROW) * (ICON_H + ICON_GAP),
+    x: SIDEBAR_X + (index % ICONS_PER_ROW) * ICON_PX,
+    y: ICONS_Y + Math.floor(index / ICONS_PER_ROW) * ICON_PX,
   }));
 }
 
 export function createHud(ctx, sheet) {
   return {
     draw(state) {
-      const ox = FIELD_PX;
-      ctx.fillStyle = HUD_BG_COLOR;
-      ctx.fillRect(ox, 0, HUD_W, FIELD_PX);
-
-      const left = remainingEnemies(state.spawner, state.tanks);
-      for (const icon of enemyIconLayout(left)) {
-        sheet.draw(ctx, 'hud-enemy', ox + icon.x, icon.y);
+      // Tła nie malujemy: `renderer.clear()` pokrywa szarością cały ekran,
+      // a pole gry przycina się klipem w main.js.
+      for (const icon of enemyIconLayout(remainingEnemies(state.spawner, state.tanks))) {
+        sheet.draw(ctx, 'hud-enemy', icon.x, icon.y);
       }
 
-      sheet.text(ctx, '1P', ox + 8, LIVES_Y);
-      sheet.draw(ctx, 'player-0-a', ox + 8, LIVES_Y + 10);
-      sheet.text(ctx, String(Math.max(0, state.lives)), ox + 28, LIVES_Y + 12);
+      sheet.draw(ctx, 'roman-1-black', SIDEBAR_X, LABEL_Y);
+      sheet.text(ctx, 'P', SIDEBAR_X + GLYPH_PX, LABEL_Y, { color: 'black' });
+      sheet.draw(ctx, 'hud-player', SIDEBAR_X, LIVES_Y);
+      const lives = String(Math.max(0, state.lives));
+      sheet.text(ctx, lives, numberX(lives), LIVES_Y, { color: 'black' });
 
-      sheet.text(ctx, 'STAGE', ox + 8, LIVES_Y + 34);
-      sheet.text(ctx, String(stageNumber(state)), ox + 8, LIVES_Y + 44);
+      sheet.draw(ctx, 'hud-flag', SIDEBAR_X, FLAG_Y);
+      const stage = String(stageNumber(state));
+      sheet.text(ctx, stage, numberX(stage), STAGE_Y, { color: 'black' });
     },
   };
 }

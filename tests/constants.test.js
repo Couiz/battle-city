@@ -1,15 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
-  CELL, GRID, FIELD_PX, HUD_W, CANVAS_W, CANVAS_H, TANK_PX,
+  CELL, GRID, FIELD_PX, FIELD_X, FIELD_Y, CANVAS_W, CANVAS_H, TANK_PX,
   TILE, DIR, DIR_VEC, PLAYER_SPAWN, ENEMY_SPAWNS, KILL_POINTS,
 } from '../js/constants.js';
 
 test('wymiary pola gry wynikają z rozmiaru komórki i siatki', () => {
   assert.equal(FIELD_PX, CELL * GRID);
-  assert.equal(CANVAS_W, FIELD_PX + HUD_W);
-  assert.equal(CANVAS_H, FIELD_PX);
+  assert.equal(FIELD_PX, 208);
   assert.equal(TANK_PX, CELL * 2, 'czołg zajmuje 2×2 komórki');
+});
+
+// Liczby zdjęte z pełnoekranowego zrzutu oryginału $REF/hg101-nes03.png (256×224,
+// skala 1): czarny prostokąt pola gry zajmuje dokładnie x=16..223, y=8..215,
+// reszta ekranu to szara ramka z paskiem HUD po prawej.
+test('ekran ma rozdzielczość NES, a pole gry leży w nim tam, gdzie w oryginale', () => {
+  assert.equal(CANVAS_W, 256);
+  assert.equal(CANVAS_H, 224);
+  assert.equal(FIELD_X, 16);
+  assert.equal(FIELD_Y, 8);
+});
+
+test('pole gry mieści się w ekranie i zostawia miejsce na pasek boczny', () => {
+  assert.equal(FIELD_X + FIELD_PX, 224, 'prawa krawędź pola');
+  assert.equal(FIELD_Y + FIELD_PX, 216, 'dolna krawędź pola');
+  assert.ok(CANVAS_W - (FIELD_X + FIELD_PX) >= 32, 'pasek boczny mieści ikony 8×8 w dwóch kolumnach');
+  assert.ok(CANVAS_H - (FIELD_Y + FIELD_PX) >= 0, 'pole nie wychodzi poza dolną krawędź ekranu');
+});
+
+test('canvas w index.html ma dokładnie wymiary ekranu z constants', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const match = html.match(/<canvas[^>]*width="(\d+)"[^>]*height="(\d+)"/);
+  assert.ok(match, 'nie znaleziono canvas z wymiarami w index.html');
+  assert.deepEqual([Number(match[1]), Number(match[2])], [CANVAS_W, CANVAS_H]);
 });
 
 test('każdy kierunek ma wektor jednostkowy', () => {

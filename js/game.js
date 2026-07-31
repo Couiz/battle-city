@@ -261,7 +261,7 @@ export function tick(state, dtMs) {
     if (powerup.taken || state.player.dead) continue;
     if (rectsOverlap(powerup.rect, state.player.rect)) {
       powerup.taken = true;
-      applyPowerup(state, powerup.kind);
+      applyPowerup(state, powerup.kind, powerup.rect.x, powerup.rect.y);
     }
   }
   state.powerups = state.powerups.filter((p) => !p.taken);

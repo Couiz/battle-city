@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   STAGE_COUNT, CURTAIN_MS, CLEARED_HOLD_MS, GAMEOVER_MS, PLAYER_LIVES,
-  PAUSE_BLINK_MS, FIELD_PX, CANVAS_W, CANVAS_H,
+  PAUSE_BLINK_MS, FIELD_PX, CANVAS_W, CANVAS_H, GLYPH_PX, DIR,
 } from '../js/constants.js';
 import { createApp, createScreenRenderer } from '../js/screens.js';
-import { BITMAPS } from '../js/sprites.js';
+import { BITMAPS, DIRECTIONAL, bitmapSize } from '../js/sprites.js';
+import { ink } from '../js/sprites/palette.js';
 
 // Atrapa wejścia: kolejkuje akcje do skonsumowania w kolejnym kroku.
 function fakeInput() {
@@ -224,8 +225,10 @@ class RecordingSheet {
     this.drawCalls.push({ name, dx, dy, quarterTurns });
   }
 
-  text(ctx, string, dx, dy, spacing = 1) {
-    this.textCalls.push({ string, dx, dy, spacing });
+  text(ctx, string, dx, dy, { spacing = 0, color = 'white' } = {}) {
+    this.textCalls.push({
+      string, dx, dy, spacing, color,
+    });
   }
 }
 
@@ -261,7 +264,8 @@ function drawScreen(screens, view) {
 // a nie przepisany z pamięci. `sheet.text` rzuca `nieznany sprite:` na wszystkim
 // innym, więc jeden wykrzyknik albo polski ogonek wysypuje pętlę renderowania.
 const GLYPHS = new Set(
-  Object.keys(BITMAPS).filter((name) => name.startsWith('glyph-')).map((name) => name.slice(6)),
+  Object.keys(BITMAPS).filter((name) => name.startsWith('glyph-white-'))
+    .map((name) => name.slice('glyph-white-'.length)),
 );
 
 function unknownChars(string) {
@@ -269,13 +273,21 @@ function unknownChars(string) {
 }
 
 // Środek napisu w polu gry, liczony z metryki czcionki wziętej z arkusza.
-const TEXT_ADVANCE = BITMAPS['glyph-A'][0].length + 1;
+// Glify stykają się (kafle 8×8), więc krok kursora = szerokość glifu.
+const TEXT_ADVANCE = BITMAPS['glyph-white-A'][0].length;
 
 function textWidth(string) {
-  return string.length * TEXT_ADVANCE - 1;
+  return string.length * TEXT_ADVANCE;
 }
 
+// Ekrany pełnoekranowe centrują się na całej klatce 256×224…
 function isCentered({ string, dx }) {
+  return Math.abs((dx + textWidth(string) / 2) - CANVAS_W / 2) <= 1;
+}
+
+// …a nakładki rozgrywki (PAUSE, GAME OVER) na polu gry, bo main.js rysuje je
+// po translacji do (FIELD_X, FIELD_Y).
+function isCenteredInField({ string, dx }) {
   return Math.abs((dx + textWidth(string) / 2) - FIELD_PX / 2) <= 1;
 }
 
@@ -301,7 +313,19 @@ test('każdy napis ekranu tytułowego składa się ze znanych znaków', () => {
   }
 });
 
-test('ekran tytułowy czyści cały canvas i pokazuje rekord, planszę i sterowanie', () => {
+// Pozycje zdjęte z $REF/hg101-nes01.png (256×224, ten sam kadr co nasz canvas):
+// górna linia w wierszu 16 od kafla 16, logo w (28,40), menu w kolumnie 88 co 16 px
+// od 128, kursor-czołg w (64,124). Test pinuje je co do piksela, bo „na oko podobnie"
+// to za mało — cały sens zadania to wierność układu.
+const TITLE_REF = {
+  roman: { x: 16, y: 16 },
+  logo: { x: 28, y: 40 },
+  cursor: { x: 64, y: 124 },
+  menuX: 88,
+  menuY: [128, 144, 160],
+};
+
+test('ekran tytułowy czyści canvas i odtwarza układ oryginału', () => {
   const { ctx, sheet, screens } = recorder();
   screens.drawTitle({ screen: 'title', hiScore: 12300, startStageNumber: 7 });
 
@@ -309,19 +333,42 @@ test('ekran tytułowy czyści cały canvas i pokazuje rekord, planszę i sterowa
     x: 0, y: 0, w: CANVAS_W, h: CANVAS_H, fillStyle: '#000',
   }], 'tło musi zakryć także panel boczny');
 
+  // Górna linia: „I- 00  HI- <rekord>". Rzymska jedynka to osobny kafel, nie litera I,
+  // więc napis zaczyna się od myślnika w kaflu obok.
   assert.deepEqual(sheet.textCalls.map((c) => c.string), [
-    'TANK 1990', 'HI-SCORE 12300', 'STAGE 7', 'UP DOWN SELECT', 'ENTER START', 'M MUTE',
+    '-    00 HI- 12300', 'START', 'STAGE 7', 'M MUTE',
   ]);
-  const ys = sheet.textCalls.map((c) => c.dy);
-  assert.deepEqual([...ys].sort((a, b) => a - b), ys, 'wiersze idą z góry na dół');
+  assert.deepEqual(sheet.textCalls.map((c) => [c.dx, c.dy]), [
+    [TITLE_REF.roman.x + GLYPH_PX, TITLE_REF.roman.y],
+    [TITLE_REF.menuX, TITLE_REF.menuY[0]],
+    [TITLE_REF.menuX, TITLE_REF.menuY[1]],
+    [TITLE_REF.menuX, TITLE_REF.menuY[2]],
+  ]);
   for (const call of sheet.textCalls) {
-    assert.ok(isCentered(call), `napis "${call.string}" nie jest wyśrodkowany (dx=${call.dx})`);
-    assert.ok(call.dy >= 0 && call.dy + BITMAPS['glyph-A'].length <= CANVAS_H, 'napis w kadrze');
+    assert.deepEqual(unknownChars(call.string), [], `nieznany znak w "${call.string}"`);
+    assert.ok(call.dx >= 0 && call.dx + textWidth(call.string) <= CANVAS_W, 'napis w kadrze');
+    assert.ok(call.dy >= 0 && call.dy + BITMAPS['glyph-white-A'].length <= CANVAS_H, 'napis w kadrze');
   }
+
+  assert.deepEqual(sheet.drawCalls, [
+    { name: 'roman-1-white', dx: 16, dy: 16, quarterTurns: 0 },
+    { name: 'title-logo', dx: 28, dy: 40, quarterTurns: 0 },
+    { name: 'player-0-a', dx: 64, dy: 124, quarterTurns: DIR.RIGHT },
+  ]);
+});
+
+test('logo tytułowe mieści się w kadrze i nie zachodzi na linię rekordu ani na menu', () => {
+  const { w, h } = bitmapSize(BITMAPS['title-logo']);
+  assert.ok(TITLE_REF.logo.x + w <= CANVAS_W, 'logo nie wychodzi poza prawą krawędź');
+  assert.ok(TITLE_REF.logo.y + h <= CANVAS_H, 'logo nie wychodzi poza dolną krawędź');
+  assert.ok(TITLE_REF.logo.y >= TITLE_REF.roman.y + GLYPH_PX, 'logo pod linią rekordu');
+  assert.ok(TITLE_REF.logo.y + h <= TITLE_REF.cursor.y, 'logo nad kursorem menu');
 });
 
 test('kurtyna zasuwa się w pierwszej połowie, a numer planszy pokazuje po zamknięciu', () => {
-  const half = FIELD_PX / 2;
+  // Kurtyna oryginału zakrywa cały ekran razem z ramką i paskiem HUD, więc
+  // main.js rysuje ją poza translacją pola — stąd wymiary całej klatki.
+  const half = CANVAS_H / 2;
   const samples = [0, CURTAIN_MS / 4, CURTAIN_MS / 2, CURTAIN_MS - 1];
   const heights = [];
   for (const screenMs of samples) {
@@ -330,11 +377,13 @@ test('kurtyna zasuwa się w pierwszej połowie, a numer planszy pokazuje po zamk
 
     assert.equal(ctx.fillRectCalls.length, 2, 'zawsze dwie zasłony');
     const [top, bottom] = ctx.fillRectCalls;
-    assert.equal(top.fillStyle, '#6b6b6b');
-    assert.deepEqual({ x: top.x, y: top.y, w: top.w }, { x: 0, y: 0, w: FIELD_PX });
+    assert.equal(top.fillStyle, ink('darkGray'), 'kurtyna w szarości z palety, nie w literale');
+    assert.deepEqual({ x: top.x, y: top.y, w: top.w }, { x: 0, y: 0, w: CANVAS_W });
     assert.equal(top.h, bottom.h, 'obie zasłony tej samej wysokości');
-    assert.equal(bottom.y, FIELD_PX - bottom.h, 'dolna zasłona wjeżdża od dołu');
-    assert.ok(top.h <= half, 'zasłona nie przekracza połowy pola');
+    assert.equal(bottom.y, CANVAS_H - bottom.h, 'dolna zasłona wjeżdża od dołu');
+    assert.ok(top.h <= half, 'zasłona nie przekracza połowy ekranu');
+    // Oryginał zasuwa kurtynę kaflami, nie ułamkami piksela.
+    assert.equal(top.h % 8, 0, 'wysokość zasłony jest wielokrotnością kafla 8 px');
     heights.push(top.h);
 
     const closed = screenMs >= CURTAIN_MS / 2;
@@ -346,6 +395,7 @@ test('kurtyna zasuwa się w pierwszej połowie, a numer planszy pokazuje po zamk
     for (const call of sheet.textCalls) {
       assert.deepEqual(unknownChars(call.string), []);
       assert.ok(isCentered(call), 'numer planszy wyśrodkowany');
+      assert.equal(call.color, 'black', 'na szarej kurtynie napis jest czarny');
     }
   }
   assert.deepEqual(heights, [0, half / 2, half, half], 'zasłony domykają się liniowo');
@@ -368,7 +418,7 @@ test('napis PAUSE miga z okresem dwóch PAUSE_BLINK_MS', () => {
     if (sheet.textCalls.length) {
       assert.deepEqual(sheet.textCalls.map((c) => c.string), ['PAUSE']);
       assert.deepEqual(unknownChars('PAUSE'), []);
-      assert.ok(isCentered(sheet.textCalls[0]), 'PAUSE wyśrodkowany');
+      assert.ok(isCenteredInField(sheet.textCalls[0]), 'PAUSE wyśrodkowany w polu gry');
       visible.push(true);
     } else {
       visible.push(false);
@@ -386,41 +436,76 @@ test('pauza nie zamalowuje planszy — rysuje się na wierzchu rozgrywki', () =>
   assert.deepEqual(ctx.fillRectCalls, [], 'żadnego tła pod napisem');
 });
 
-test('podsumowanie planszy wypisuje cztery wiersze zestrzeleń i sumę', () => {
+// Kolumny podsumowania zdjęte z $REF/score-tally-frame.png (klatka wideo — układ,
+// nie kolory). Po przeliczeniu na nasz kadr 256×224: „HI-SCORE" w (64,16), wartości
+// w kolumnie 152, „I-PLAYER" w (24,48), wynik dosunięty do 88, cztery wiersze co
+// 24 px od 88, kreska i „TOTAL" na dole.
+const TALLY_REF = {
+  rowY: [88, 112, 136, 160],
+  pointsRight: 56,
+  ptsX: 64,
+  countRight: 112,
+  iconX: 120,
+  totalY: 176,
+};
+
+test('podsumowanie planszy odtwarza kolumny oryginału i wypisuje cztery wiersze', () => {
   const instance = app();
   const input = fakeInput();
   input.queue('start');
   instance.step(16, input);
   advance(instance, input, CURTAIN_MS + 32);
   instance.state.kills = { basic: 3, fast: 2, power: 1, armor: 4 };
+  instance.state.score = 4321;
 
   const view = { ...instance.view(), screen: 'cleared', hiScore: 20000 };
   const { ctx, sheet, screens } = recorder();
   screens.drawCleared(view);
 
-  assert.deepEqual(ctx.fillRectCalls, [{
-    x: 0, y: 0, w: CANVAS_W, h: CANVAS_H, fillStyle: '#000',
-  }]);
+  assert.deepEqual(ctx.fillRectCalls, [
+    { x: 0, y: 0, w: CANVAS_W, h: CANVAS_H, fillStyle: '#000' },
+    // Kreska nad sumą, w tej samej kolumnie co liczby zestrzeleń i ikony.
+    { x: 96, y: 172, w: 64, h: 2, fillStyle: ink('white') },
+  ]);
 
-  assert.deepEqual(sheet.textCalls.map((c) => c.string), [
-    'HI-SCORE',
-    '20000',
-    'STAGE 1',
-    '  300', 'PTS 3 X 100',
-    '  400', 'PTS 2 X 200',
-    '  300', 'PTS 1 X 300',
-    ' 1600', 'PTS 4 X 400',
-    'TOTAL 2600',
+  assert.deepEqual(sheet.textCalls.map((c) => [c.string, c.dx, c.dy, c.color]), [
+    ['HI-SCORE', 64, 16, 'red'],
+    ['20000', 152, 16, 'orange'],
+    ['STAGE', 96, 32, 'white'],
+    ['1', 152, 32, 'white'],
+    ['-PLAYER', 32, 48, 'red'],
+    ['4321', 88 - 4 * 8, 64, 'orange'],
+    ['300', TALLY_REF.pointsRight - 3 * 8, 88, 'white'],
+    ['PTS', TALLY_REF.ptsX, 88, 'white'],
+    ['3', TALLY_REF.countRight - 8, 88, 'white'],
+    ['400', TALLY_REF.pointsRight - 3 * 8, 112, 'white'],
+    ['PTS', TALLY_REF.ptsX, 112, 'white'],
+    ['2', TALLY_REF.countRight - 8, 112, 'white'],
+    ['300', TALLY_REF.pointsRight - 3 * 8, 136, 'white'],
+    ['PTS', TALLY_REF.ptsX, 136, 'white'],
+    ['1', TALLY_REF.countRight - 8, 136, 'white'],
+    ['1600', TALLY_REF.pointsRight - 4 * 8, 160, 'white'],
+    ['PTS', TALLY_REF.ptsX, 160, 'white'],
+    ['4', TALLY_REF.countRight - 8, 160, 'white'],
+    ['TOTAL', 48, TALLY_REF.totalY, 'white'],
+    ['2600', 160 - 4 * 8, TALLY_REF.totalY, 'white'],
   ]);
   for (const call of sheet.textCalls) {
     assert.deepEqual(unknownChars(call.string), [], `nieznany znak w "${call.string}"`);
     assert.ok(call.dx >= 0 && call.dx + textWidth(call.string) <= CANVAS_W, 'napis w kadrze');
   }
 
-  const rows = sheet.textCalls.slice(3, 11);
-  for (let i = 0; i < rows.length; i += 2) {
-    assert.equal(rows[i].dy, rows[i + 1].dy, 'punkty i mnożnik w jednym wierszu');
-    assert.ok(rows[i].dx < rows[i + 1].dx, 'punkty po lewej, mnożnik po prawej');
+  // Rzymska jedynka „I-PLAYER" i ikony czterech rodzajów wroga, zwrócone do góry.
+  assert.deepEqual(sheet.drawCalls, [
+    { name: 'roman-1-red', dx: 24, dy: 48, quarterTurns: 0 },
+    { name: 'enemy-basic-a', dx: TALLY_REF.iconX, dy: 84, quarterTurns: DIR.UP },
+    { name: 'enemy-fast-a', dx: TALLY_REF.iconX, dy: 108, quarterTurns: DIR.UP },
+    { name: 'enemy-power-a', dx: TALLY_REF.iconX, dy: 132, quarterTurns: DIR.UP },
+    // Pancerny w wariancie nietkniętym (cztery trafienia do zniszczenia).
+    { name: 'enemy-armor-4-a', dx: TALLY_REF.iconX, dy: 156, quarterTurns: DIR.UP },
+  ]);
+  for (const call of sheet.drawCalls.slice(1)) {
+    assert.ok(DIRECTIONAL[call.name], `${call.name} musi być sprite'em kierunkowym`);
   }
 });
 
@@ -434,14 +519,14 @@ test('podsumowanie bez zestrzeleń pokazuje same zera, nie puste pola', () => {
   const { sheet, screens } = recorder();
   screens.drawCleared({ ...instance.view(), screen: 'cleared' });
   assert.deepEqual(sheet.textCalls.map((c) => c.string), [
-    'HI-SCORE',
-    '0',
-    'STAGE 1',
-    '    0', 'PTS 0 X 100',
-    '    0', 'PTS 0 X 200',
-    '    0', 'PTS 0 X 300',
-    '    0', 'PTS 0 X 400',
-    'TOTAL 0',
+    'HI-SCORE', '0',
+    'STAGE', '1',
+    '-PLAYER', '0',
+    '0', 'PTS', '0',
+    '0', 'PTS', '0',
+    '0', 'PTS', '0',
+    '0', 'PTS', '0',
+    'TOTAL', '0',
   ]);
 });
 
@@ -453,7 +538,7 @@ test('napis GAME OVER wjeżdża z dołu i zatrzymuje się w połowie ekranu', ()
     assert.deepEqual(ctx.fillRectCalls, [], 'plansza zostaje widoczna pod napisem');
     assert.deepEqual(sheet.textCalls.map((c) => c.string), ['GAME OVER']);
     assert.deepEqual(unknownChars('GAME OVER'), []);
-    assert.ok(isCentered(sheet.textCalls[0]), 'GAME OVER wyśrodkowany w poziomie');
+    assert.ok(isCenteredInField(sheet.textCalls[0]), 'GAME OVER wyśrodkowany w polu gry');
     ys.push(sheet.textCalls[0].dy);
   }
   assert.deepEqual(ys, [FIELD_PX, 154, FIELD_PX / 2 - 4, FIELD_PX / 2 - 4]);
@@ -497,7 +582,7 @@ test('żaden napis w pełnej rozgrywce nie wychodzi poza znane znaki', () => {
 
   assert.equal(instance.screen, 'title', 'przebieg musi domknąć pełne kółko');
   assert.ok(seen.size >= 15, `za mało różnych napisów w przebiegu: ${seen.size}`);
-  assert.ok(seen.has('HI-SCORE 999999'), 'rekord trafia na ekran tytułowy');
+  assert.ok(seen.has('-    00 HI- 999999'), 'rekord trafia na górną linię ekranu tytułowego');
   for (const string of seen) {
     assert.deepEqual(unknownChars(string), [], `nieznany znak w "${string}"`);
     assert.equal(string, string.toUpperCase(), `napis nie jest wersalikami: "${string}"`);
@@ -587,7 +672,7 @@ test('rekord z poprzedniej gry widać na ekranie tytułowym następnej', () => {
   assert.equal(instance.state, null, 'stan gry zwolniony po powrocie do tytułu');
   const { sheet, screens } = recorder();
   screens.drawTitle(instance.view());
-  assert.ok(sheet.textCalls.some((c) => c.string === 'HI-SCORE 4200'));
+  assert.ok(sheet.textCalls.some((c) => c.string === '-    00 HI- 4200'));
 });
 
 test('js/screens.js nie sięga do DOM ani do modułów przeglądarki', () => {
@@ -596,7 +681,11 @@ test('js/screens.js nie sięga do DOM ani do modułów przeglądarki', () => {
     assert.ok(!source.includes(forbidden), `screens.js odwołuje się do ${forbidden}`);
   }
   const imports = [...source.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(imports, ['./constants.js', './game.js'], 'lista importów musi zostać wąska');
+  assert.deepEqual(
+    imports,
+    ['./constants.js', './game.js', './sprites/palette.js'],
+    'lista importów musi zostać wąska',
+  );
 });
 
 test('logika ekranów nie sięga po Math.random poza wstrzykniętym rng', () => {

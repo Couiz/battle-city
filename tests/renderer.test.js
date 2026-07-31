@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS,
+  CANVAS_W, CANVAS_H, FIELD_PX, FIELD_X, FIELD_Y, CELL, GRID, TILE, SHIELD_BLINK_MS,
+  KILL_POINTS, POWERUP_POINTS, SCORE_POPUP_MS,
 } from '../js/constants.js';
 import { parseLevel, tileAt } from '../js/level.js';
 import { createRenderer } from '../js/renderer.js';
+import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
+import { ink } from '../js/sprites/palette.js';
 
 // Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
 function mapText(overrides = {}) {
@@ -322,6 +325,68 @@ test('drawEffects przechodzi przez klatki bigboom-0/1 w oknie 400 ms, z zaciskie
   }
 });
 
+test('drawEffects rysuje efekt punktów jako statyczny sprite points-<wartość>', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  for (const value of [100, 200, 300, 400, 500]) {
+    sheet.drawCalls.length = 0;
+    // Efekt punktów nie ma klatek: przez całe okno widać tę samą liczbę.
+    for (const msLeft of [600, 300, 1]) {
+      sheet.drawCalls.length = 0;
+      renderer.drawEffects([{
+        kind: 'score', value, x: 32, y: 64, msLeft,
+      }]);
+      assert.deepEqual(
+        sheet.drawCalls,
+        [{ name: `points-${value}`, dx: 32, dy: 64, quarterTurns: 0 }],
+        `value=${value} msLeft=${msLeft}`,
+      );
+    }
+  }
+});
+
+test('drawEffects rysuje wybuch i punkty obok siebie, zaokrąglając pozycje', () => {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  const renderer = createRenderer(ctx, sheet);
+
+  renderer.drawEffects([
+    { kind: 'boom', x: 10, y: 20, msLeft: 150 },
+    {
+      kind: 'score', value: 400, x: 10.6, y: 19.4, msLeft: 600,
+    },
+  ]);
+
+  assert.deepEqual(sheet.drawCalls, [
+    { name: 'boom-0', dx: 10, dy: 20, quarterTurns: 0 },
+    { name: 'points-400', dx: 11, dy: 19, quarterTurns: 0 },
+  ]);
+});
+
+// Wartości punktowe są konfigurowalne, a arkusz ma tylko pięć sprite'ów
+// „points-*". Ten strażnik pilnuje, żeby zmiana KILL_POINTS/POWERUP_POINTS
+// bez dorobienia sprite'a wywaliła test, a nie grę w trakcie rozgrywki.
+test('każda nazwa, jaką drawEffects potrafi wygenerować, istnieje w arkuszu', () => {
+  const sheet = new RecordingSheet();
+  const renderer = createRenderer(new RecordingContext(), sheet);
+  const values = [...new Set([...Object.values(KILL_POINTS), POWERUP_POINTS])];
+  const effects = values.map((value) => ({
+    kind: 'score', value, x: 0, y: 0, msLeft: SCORE_POPUP_MS,
+  }));
+  // Okna życia wybuchów są takie, jakie nadaje im gra: 150 ms / 400 ms.
+  for (const [kind, total] of [['boom', 150], ['bigboom', 400]]) {
+    for (const msLeft of [total, total / 2, 1, 0]) effects.push({ kind, x: 0, y: 0, msLeft });
+  }
+
+  renderer.drawEffects(effects);
+
+  for (const { name } of sheet.drawCalls) {
+    assert.ok(BITMAPS[name], `drawEffects rysuje nieznany sprite: ${name}`);
+  }
+});
+
 test('drawShields rysuje shield-0/shield-1 naprzemiennie zgodnie z SHIELD_BLINK_MS, w pozycji czołgu', () => {
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
@@ -438,32 +503,125 @@ test('drawPowerups zaokrągla ułamkowe współrzędne bonusu', () => {
   assert.deepEqual(sheet.drawCalls, [{ name: 'powerup-grenade', dx: 10, dy: 21, quarterTurns: 0 }]);
 });
 
-test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
-  const level = parseLevel(mapText(), 1);
+test('clear() maluje szarą ramkę na całym ekranie i czarne pole gry w środku', () => {
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
 
   renderer.clear();
 
-  // Powinny być dokładnie 2 fillRect: jeden dla całego canvas, jeden dla HUD
+  // Dokładnie 2 fillRect: ramka na pełnym ekranie i czarne pole gry na niej.
   assert.equal(ctx.fillRectCalls.length, 2);
 
-  // Pierwszy: czarny canvas
   assert.deepEqual(ctx.fillRectCalls[0], {
     x: 0,
     y: 0,
     w: CANVAS_W,
     h: CANVAS_H,
-    fillStyle: '#000',
-  });
+    fillStyle: ink('darkGray'),
+  }, 'ramka w szarości z palety, nie w literale');
 
-  // Drugi: szary HUD
   assert.deepEqual(ctx.fillRectCalls[1], {
-    x: FIELD_PX,
-    y: 0,
-    w: CANVAS_W - FIELD_PX,
-    h: CANVAS_H,
-    fillStyle: '#6b6b6b',
+    x: FIELD_X,
+    y: FIELD_Y,
+    w: FIELD_PX,
+    h: FIELD_PX,
+    fillStyle: '#000',
+  }, 'czarne pole gry dokładnie tam, gdzie w oryginale');
+});
+
+// --- czołgi: nazwy sprite'ów kierunkowych ---
+
+// Minimalny czołg dla drawTanks (renderer czyta tylko te pola).
+function tankStub(over = {}) {
+  return {
+    side: 'enemy', kind: 'basic', tier: 0, armorHits: 1, flashing: false,
+    treadPhase: 0, dir: 0, spawnBlinkMs: 0, dead: false, rect: { x: 32, y: 48 }, ...over,
+  };
+}
+
+function drawnNames(tanks, elapsedMs = 0) {
+  const sheet = new RecordingSheet();
+  createRenderer(new RecordingContext(), sheet).drawTanks(tanks, elapsedMs);
+  return sheet.drawCalls;
+}
+
+test('drawTanks wybiera sprite gracza po tierze i klatce gąsienic', () => {
+  assert.equal(drawnNames([tankStub({ side: 'player', tier: 2 })])[0].name, 'player-2-a');
+  assert.equal(
+    drawnNames([tankStub({ side: 'player', tier: 3, treadPhase: 1 })])[0].name,
+    'player-3-b',
+  );
+});
+
+test('drawTanks przekazuje kierunek czołgu jako quarterTurns i zaokrągla pozycję', () => {
+  const call = drawnNames([tankStub({ dir: 3, rect: { x: 12.7, y: 40.2 } })])[0];
+  assert.deepEqual(call, {
+    name: 'enemy-basic-a', dx: 13, dy: 40, quarterTurns: 3,
   });
+});
+
+test('drawTanks pokazuje wytrzymałość pancernego osobnym sprite\'em, bez przezroczystości', () => {
+  const ctx = new RecordingContext();
+  const sheet = new RecordingSheet();
+  createRenderer(ctx, sheet).drawTanks([4, 3, 2, 1].map((armorHits) => tankStub({ kind: 'armor', armorHits })));
+  assert.deepEqual(sheet.drawCalls.map((c) => c.name), [
+    'enemy-armor-4-a', 'enemy-armor-3-a', 'enemy-armor-2-a', 'enemy-armor-1-a',
+  ]);
+  assert.equal(ctx.globalAlpha, undefined, 'renderer nie rusza globalAlpha');
+});
+
+test('drawTanks miga czerwonym wariantem wroga z bonusem', () => {
+  const flashing = [tankStub({ kind: 'power', flashing: true })];
+  assert.equal(drawnNames(flashing, 0)[0].name, 'enemy-power-a', 'faza widoczna: zwykła barwa');
+  assert.equal(drawnNames(flashing, 150)[0].name, 'enemy-power-flash-a', 'faza migania: czerwień');
+  // Pancerny z bonusem miga zamiast pokazywać stan trafień.
+  const armor = [tankStub({ kind: 'armor', armorHits: 4, flashing: true })];
+  assert.equal(drawnNames(armor, 150)[0].name, 'enemy-armor-flash-a');
+});
+
+test('drawTanks pomija martwe i rysuje gwiazdkę zamiast pojawiającego się czołgu', () => {
+  const calls = drawnNames([
+    tankStub({ dead: true }),
+    tankStub({ spawnBlinkMs: 120 }),
+  ]);
+  assert.deepEqual(calls.map((c) => c.name), ['star-1']);
+});
+
+test('drawTanks animuje pojawianie się czterema klatkami gwiazdki, nie eksplozją', () => {
+  // W oryginale czołg materializuje się z rosnącej gwiazdki (sheet 256..304, y=96),
+  // a nie z klatek wybuchu. Okno 100 ms na klatkę, cykl czterech klatek.
+  const samples = [
+    { spawnBlinkMs: 1, expected: 'star-0' },
+    { spawnBlinkMs: 99, expected: 'star-0' },
+    { spawnBlinkMs: 100, expected: 'star-1' },
+    { spawnBlinkMs: 250, expected: 'star-2' },
+    { spawnBlinkMs: 399, expected: 'star-3' },
+    { spawnBlinkMs: 400, expected: 'star-0' }, // zawinięcie cyklu
+  ];
+
+  for (const { spawnBlinkMs, expected } of samples) {
+    const calls = drawnNames([tankStub({ spawnBlinkMs, rect: { x: 24, y: 48 } })]);
+    assert.deepEqual(
+      calls,
+      [{ name: expected, dx: 24, dy: 48, quarterTurns: 0 }],
+      `spawnBlinkMs=${spawnBlinkMs}`,
+    );
+  }
+});
+
+test('każda nazwa, jaką drawTanks potrafi wygenerować, istnieje w arkuszu', () => {
+  const tanks = [];
+  for (const treadPhase of [0, 1]) {
+    for (const tier of [0, 1, 2, 3]) tanks.push(tankStub({ side: 'player', tier, treadPhase }));
+    for (const kind of ['basic', 'fast', 'power', 'armor']) {
+      tanks.push(tankStub({ kind, treadPhase, flashing: true }));
+      for (const armorHits of [4, 3, 2, 1]) tanks.push(tankStub({ kind, armorHits, treadPhase }));
+    }
+  }
+  for (const elapsedMs of [0, 150]) {
+    for (const { name } of drawnNames(tanks, elapsedMs)) {
+      assert.ok(DIRECTIONAL[name], `drawTanks rysuje nieznany sprite: ${name}`);
+    }
+  }
 });
