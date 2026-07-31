@@ -122,7 +122,8 @@ test('zamrożenie obejmuje też wrogów pojawiających się w trakcie jego trwan
 test('łopata zmienia osłonę bazy na stal i przywraca cegłę po czasie', () => {
   const state = createGameState({ stageIndex: 0 });
   const wall = state.level.wallCells;
-  assert.equal(wall.length, 14, 'cała dwuwarstwowa osłona planszy 1');
+  // Oryginalna plansza 1 ma osłonę jednokomórkowej grubości — 8 cegieł w kształcie U.
+  assert.equal(wall.length, 8, 'cała osłona planszy 1');
   applyPowerup(state, 'shovel');
   for (const { cx, cy } of wall) {
     assert.equal(tileAt(state.level, cx, cy), TILE.STEEL, `komórka ${cx},${cy}`);
