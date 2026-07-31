@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   CELL, GRID, FIELD_PX, FIELD_X, FIELD_Y, CANVAS_W, CANVAS_H, TANK_PX,
   TILE, DIR, DIR_VEC, PLAYER_SPAWN, ENEMY_SPAWNS, KILL_POINTS,
+  pxPerFrame, frames, SPEED, BULLET_SPEED, BULLET_SPEED_FAST,
 } from '../js/constants.js';
 
 test('wymiary pola gry wynikają z rozmiaru komórki i siatki', () => {
@@ -59,4 +60,23 @@ test('punktacja za typy wrogów zgodna ze specyfikacją', () => {
 test('enumeracja kafli ma unikalne wartości', () => {
   const values = Object.values(TILE);
   assert.equal(new Set(values).size, values.length);
+});
+
+test('helpery klatkowe przeliczają klatki NES na jednostki silnika', () => {
+  assert.equal(pxPerFrame(1), 0.06);
+  assert.equal(pxPerFrame(0.75), 0.045);
+  assert.ok(Math.abs(frames(60) - 1000) < 1e-6);
+  assert.ok(Math.abs(frames(640) - 10666.6666667) < 1e-6);
+});
+
+test('prędkości ruchu i pocisków odpowiadają oryginałowi NES', () => {
+  // Wartości w px/klatkę z disassembly: gracz 0.75, zwykli wrogowie 0.5,
+  // fast 1, pocisk 2, szybki pocisk 4 (docs/nes-physics-reference.md §2-3).
+  assert.equal(SPEED.player, pxPerFrame(0.75));
+  assert.equal(SPEED.basic, pxPerFrame(0.5));
+  assert.equal(SPEED.power, pxPerFrame(0.5));
+  assert.equal(SPEED.armor, pxPerFrame(0.5));
+  assert.equal(SPEED.fast, pxPerFrame(1));
+  assert.equal(BULLET_SPEED, pxPerFrame(2));
+  assert.equal(BULLET_SPEED_FAST, pxPerFrame(4));
 });

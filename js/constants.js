@@ -25,6 +25,12 @@ export const GLYPH_PX = 8;
 export const TICK_MS = 1000 / 60;
 export const MAX_CATCHUP_TICKS = 5;
 
+// Przeliczniki wierności: stałe fizyki zapisujemy w jednostkach oryginału
+// (piksele na klatkę NES, klatki NES), a silnik dalej liczy w px/ms i ms.
+// 1 klatka NES = TICK_MS; różnicę 0,16% wobec NTSC (60,0988 Hz) pomijamy.
+export const pxPerFrame = (px) => px * 60 / 1000; // px/klatkę → px/ms
+export const frames = (n) => n * TICK_MS;         // klatki → ms
+
 // Reguły rozgrywki
 export const STAGE_COUNT = 35;
 export const ENEMIES_PER_STAGE = 20;
@@ -63,16 +69,18 @@ export const POWERUP_POINTS = 500;
 // Jak długo nad wrakiem (albo nad podniesionym bonusem) wisi biała liczba punktów.
 export const SCORE_POPUP_MS = 600;
 
-// Prędkości w pikselach na milisekundę. Gracz ~2,9 px/klatkę przy 60 Hz.
+// Prędkości z disassembly oryginału (docs/nes-physics-reference.md §2-3):
+// gracz rusza się w 3 z 4 klatek po 1 px, zwykli wrogowie co drugą klatkę,
+// fast co klatkę — tu wyrażone jako średnie px/klatkę.
 export const SPEED = {
-  player: 0.048,
-  basic: 0.036,
-  fast: 0.072,
-  power: 0.036,
-  armor: 0.036,
+  player: pxPerFrame(0.75),
+  basic: pxPerFrame(0.5),
+  fast: pxPerFrame(1),
+  power: pxPerFrame(0.5),
+  armor: pxPerFrame(0.5),
 };
-export const BULLET_SPEED = 0.18;        // px/ms — pocisk podstawowy
-export const BULLET_SPEED_FAST = 0.27;   // px/ms — po pierwszym ulepszeniu
+export const BULLET_SPEED = pxPerFrame(2);      // $E063: 2 px co klatkę
+export const BULLET_SPEED_FAST = pxPerFrame(4); // $E051: 2×2 px co klatkę
 export const ICE_SLIDE_MS = 250;
 // Dociąganie osi prostopadłej do ruchu. Czołg ma 16 px, a korytarze są
 // wielokrotnością 8 px, więc snap do 8 px gwarantuje wjazd w każdy korytarz.
