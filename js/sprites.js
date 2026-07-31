@@ -1,3 +1,4 @@
+import { GLYPH_PX } from './constants.js';
 import { PALETTE } from './sprites/palette.js';
 import { FONT_BITMAPS } from './sprites/font.js';
 import { TANK_DIRECTIONAL } from './sprites/tanks.js';
@@ -88,12 +89,13 @@ export function buildSpriteSheet(createCanvas) {
       if (!frame) throw new Error(`nieznany sprite: ${name}`);
       target.drawImage(canvas, frame.x, frame.y, frame.w, frame.h, dx, dy, frame.w, frame.h);
     },
-    text(target, string, dx, dy, spacing = 1) {
+    // Kursor idzie co GLYPH_PX (+ opcjonalny odstęp), bo w oryginale glify to
+    // sąsiadujące kafle 8×8 — odstęp jest już wbudowany w bitmapę znaku.
+    text(target, string, dx, dy, { spacing = 0, color = 'white' } = {}) {
       let cursor = dx;
       for (const char of string.toUpperCase()) {
-        if (char === ' ') { cursor += 5 + spacing; continue; }
-        this.draw(target, `glyph-${char}`, cursor, dy);
-        cursor += 5 + spacing;
+        if (char !== ' ') this.draw(target, `glyph-${color}-${char}`, cursor, dy);
+        cursor += GLYPH_PX + spacing;
       }
     },
   };

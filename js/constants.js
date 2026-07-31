@@ -11,6 +11,11 @@ export const CANVAS_H = FIELD_PX;
 export const TANK_PX = 16;
 export const BULLET_PX = 4;
 
+// Kafel czcionki. Glify z oryginału to kafle 8×8 rysowane bez przerw — odstęp
+// między literami jest już częścią bitmapy, więc szerokość napisu przy domyślnym
+// `spacing = 0` to `string.length * GLYPH_PX`.
+export const GLYPH_PX = 8;
+
 // Tło bocznego panelu. Ta sama szarość co ramka wokół pola gry. Panel maluje się
 // dwa razy w klatce: raz w `clear`, raz na końcu w HUD — to drugie malowanie
 // przycina wybuchy 32×32, które przy prawej krawędzi pola wychodzą poza FIELD_PX.

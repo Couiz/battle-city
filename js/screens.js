@@ -1,6 +1,6 @@
 import {
   STAGE_COUNT, CURTAIN_MS, CLEARED_HOLD_MS, GAMEOVER_MS,
-  CANVAS_W, CANVAS_H, FIELD_PX, KILL_POINTS, PAUSE_BLINK_MS,
+  CANVAS_W, CANVAS_H, FIELD_PX, KILL_POINTS, PAUSE_BLINK_MS, GLYPH_PX,
 } from './constants.js';
 import { createGameState, tick, startStage, stageNumber, stageTally, totalPoints } from './game.js';
 import { ink } from './sprites/palette.js';
@@ -119,9 +119,11 @@ export function createApp({ storage, rng = Math.random }) {
 }
 
 export function createScreenRenderer(ctx, sheet) {
-  function centeredText(text, y, spacing = 1) {
-    const width = text.length * (5 + spacing) - spacing;
-    sheet.text(ctx, text, Math.round((FIELD_PX - width) / 2), y);
+  // Glify to sąsiadujące kafle 8×8, więc szerokość napisu to wprost liczba znaków
+  // razy GLYPH_PX — bez odejmowania odstępu na końcu.
+  function centeredText(text, y, options) {
+    const width = text.length * GLYPH_PX;
+    sheet.text(ctx, text, Math.round((FIELD_PX - width) / 2), y, options);
   }
 
   return {

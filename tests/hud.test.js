@@ -50,8 +50,10 @@ class RecordingSheet {
     this.drawCalls.push({ name, dx, dy, quarterTurns });
   }
 
-  text(ctx, string, dx, dy, spacing = 1) {
-    this.textCalls.push({ string, dx, dy, spacing });
+  text(ctx, string, dx, dy, { spacing = 0, color = 'white' } = {}) {
+    this.textCalls.push({
+      string, dx, dy, spacing, color,
+    });
   }
 }
 
@@ -92,11 +94,13 @@ function spriteHeight(name) {
 }
 
 // Metryka czcionki brana z prawdziwego glifu, nie przepisana z pamięci.
-const GLYPH_W = spriteWidth('glyph-A');
-const GLYPH_H = spriteHeight('glyph-A');
+const GLYPH_W = spriteWidth('glyph-white-A');
+const GLYPH_H = spriteHeight('glyph-white-A');
 
-function textWidth(string, spacing = 1) {
-  return string.length === 0 ? 0 : string.length * (GLYPH_W + spacing) - spacing;
+// Glify to stykające się kafle 8×8 — odstęp jest już w bitmapie, więc szerokość
+// napisu to po prostu liczba znaków razy szerokość kafla (plus ewentualny spacing).
+function textWidth(string, spacing = 0) {
+  return string.length * (GLYPH_W + spacing);
 }
 
 function renderHud(state) {
@@ -176,11 +180,12 @@ test('draw używa wyłącznie znanych sprite’ów i glifów z czcionki arkusza'
     for (const { name } of sheet.drawCalls) {
       assert.ok(spriteBitmap(name), `nieznany sprite: ${name}`);
     }
-    for (const { string } of sheet.textCalls) {
+    for (const { string, color } of sheet.textCalls) {
       assert.match(string, /^[A-Z0-9 -]+$/, `napis spoza alfabetu czcionki: ${string}`);
       for (const char of string) {
         if (char === ' ') continue;
-        assert.ok(BITMAPS[`glyph-${char}`], `czcionka nie zna znaku ${char} z napisu ${string}`);
+        assert.ok(BITMAPS[`glyph-${color}-${char}`],
+          `czcionka nie zna znaku ${char} (${color}) z napisu ${string}`);
       }
     }
   }

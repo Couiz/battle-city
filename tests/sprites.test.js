@@ -13,8 +13,10 @@ const REQUIRED = [
   'boom-0', 'boom-1', 'boom-2', 'bigboom-0', 'bigboom-1',
   ...[0, 1, 2, 3].map((k) => `star-${k}`),
   ...[100, 200, 300, 400, 500].map((v) => `points-${v}`),
-  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-${c}`),
-  'glyph--',
+  // Czcionka: pełny alfabet w bieli + po jednym reprezentancie pozostałych wariantów
+  // barwnych (czarny na pasku HUD, czerwony PAUSE/GAME OVER, pomarańczowe punkty).
+  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-white-${c}`),
+  'glyph-white--', 'glyph-black-0', 'glyph-red-A', 'glyph-orange-A',
 ];
 
 // Czołgi mają w oryginale osobny rysunek na każdy kierunek, więc żyją w DIRECTIONAL.
@@ -30,7 +32,7 @@ const REQUIRED_DIRECTIONAL = [...REQUIRED_TANKS, 'bullet'];
 
 const EXPECTED_SIZE = {
   tile: { w: 8, h: 8 }, tank: { w: 16, h: 16 }, bullet: { w: 4, h: 4 },
-  glyph: { w: 5, h: 7 }, big: { w: 32, h: 32 }, icon: { w: 8, h: 8 },
+  glyph: { w: 8, h: 8 }, big: { w: 32, h: 32 }, icon: { w: 8, h: 8 },
 };
 
 // Sprite'y rysowane w komórce czołgu (16×16): bonusy, eksplozje, tarcza,
@@ -226,7 +228,7 @@ test('sheet.draw rzuca "nieznany sprite" dla złej nazwy', () => {
   );
 });
 
-test('sheet.text rysuje tekst i przesunięcia kursor o 5+spacing na znak', () => {
+test('sheet.text rysuje tekst i przesuwa kursor o 8+spacing na znak', () => {
   function createStubCanvas(w, h) {
     return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
   }
@@ -238,32 +240,42 @@ test('sheet.text rysuje tekst i przesunięcia kursor o 5+spacing na znak', () =>
     drawImage: (...args) => calls.push({ dx: args[5], dy: args[6] }),
   };
 
-  // Test text rendering with default spacing=1
+  // Domyślnie spacing=0: kafle stykają się jak w oryginale (siatka 8px NES).
   sheet.text(recordingCtx, 'HI', 10, 20);
   assert.equal(calls.length, 2, 'should draw 2 glyphs for "HI"');
-  // H should be at dx=10
   assert.equal(calls[0].dx, 10, 'first char (H) at dx=10');
-  // I should be at dx=10+(5+1)=16
-  assert.equal(calls[1].dx, 16, 'second char (I) at dx=16 (10+5+1)');
+  assert.equal(calls[1].dx, 18, 'second char (I) at dx=18 (10+8)');
 
-  // Test with space
+  // Spacja nie rysuje glifu, ale przesuwa kursor o tyle samo co znak.
   calls.length = 0;
   sheet.text(recordingCtx, 'A B', 5, 15);
   assert.equal(calls.length, 2, 'space should not create a draw call');
-  // A at dx=5, then cursor advances by 5+1=6 to 11
   assert.equal(calls[0].dx, 5, 'A at dx=5');
-  // Space advances cursor by 5+1=6, from 11 to 17
-  // B at dx=17
-  assert.equal(calls[1].dx, 17, 'B at dx=17 (5+6 for A, then +6 for space)');
+  assert.equal(calls[1].dx, 21, 'B at dx=21 (5 + 8 za A + 8 za spację)');
 
-  // Test with custom spacing
+  // Opcjonalny odstęp dodatkowy przekazywany w obiekcie opcji.
   calls.length = 0;
-  sheet.text(recordingCtx, 'XY', 0, 0, 2);
+  sheet.text(recordingCtx, 'XY', 0, 0, { spacing: 2 });
   assert.equal(calls.length, 2, 'should draw 2 glyphs');
-  // X at dx=0
   assert.equal(calls[0].dx, 0, 'X at dx=0');
-  // Y at dx=0+(5+2)=7
-  assert.equal(calls[1].dx, 7, 'Y at dx=7 (0+5+2)');
+  assert.equal(calls[1].dx, 10, 'Y at dx=10 (0+8+2)');
+});
+
+test('sheet.text rysuje wybranym kolorem czcionki', () => {
+  const stub = (w, h) => ({
+    width: w,
+    height: h,
+    getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }),
+  });
+  const sheet = buildSpriteSheet(stub);
+  const calls = [];
+  const ctx = { drawImage: (...args) => calls.push({ sx: args[1] }) };
+  sheet.text(ctx, 'A', 0, 0);
+  sheet.text(ctx, 'A', 0, 0, { color: 'red' });
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].sx, calls[1].sx, 'wariant czerwony to inna klatka arkusza');
+  assert.equal(calls[0].sx, sheet.frames.get('glyph-white-A#0').x);
+  assert.equal(calls[1].sx, sheet.frames.get('glyph-red-A#0').x);
 });
 
 test('sprite kierunkowy dostaje jawne klatki zamiast obrotów', () => {

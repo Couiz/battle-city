@@ -225,8 +225,10 @@ class RecordingSheet {
     this.drawCalls.push({ name, dx, dy, quarterTurns });
   }
 
-  text(ctx, string, dx, dy, spacing = 1) {
-    this.textCalls.push({ string, dx, dy, spacing });
+  text(ctx, string, dx, dy, { spacing = 0, color = 'white' } = {}) {
+    this.textCalls.push({
+      string, dx, dy, spacing, color,
+    });
   }
 }
 
@@ -262,7 +264,8 @@ function drawScreen(screens, view) {
 // a nie przepisany z pamięci. `sheet.text` rzuca `nieznany sprite:` na wszystkim
 // innym, więc jeden wykrzyknik albo polski ogonek wysypuje pętlę renderowania.
 const GLYPHS = new Set(
-  Object.keys(BITMAPS).filter((name) => name.startsWith('glyph-')).map((name) => name.slice(6)),
+  Object.keys(BITMAPS).filter((name) => name.startsWith('glyph-white-'))
+    .map((name) => name.slice('glyph-white-'.length)),
 );
 
 function unknownChars(string) {
@@ -270,10 +273,11 @@ function unknownChars(string) {
 }
 
 // Środek napisu w polu gry, liczony z metryki czcionki wziętej z arkusza.
-const TEXT_ADVANCE = BITMAPS['glyph-A'][0].length + 1;
+// Glify stykają się (kafle 8×8), więc krok kursora = szerokość glifu.
+const TEXT_ADVANCE = BITMAPS['glyph-white-A'][0].length;
 
 function textWidth(string) {
-  return string.length * TEXT_ADVANCE - 1;
+  return string.length * TEXT_ADVANCE;
 }
 
 function isCentered({ string, dx }) {
@@ -317,7 +321,7 @@ test('ekran tytułowy czyści cały canvas i pokazuje rekord, planszę i sterowa
   assert.deepEqual([...ys].sort((a, b) => a - b), ys, 'wiersze idą z góry na dół');
   for (const call of sheet.textCalls) {
     assert.ok(isCentered(call), `napis "${call.string}" nie jest wyśrodkowany (dx=${call.dx})`);
-    assert.ok(call.dy >= 0 && call.dy + BITMAPS['glyph-A'].length <= CANVAS_H, 'napis w kadrze');
+    assert.ok(call.dy >= 0 && call.dy + BITMAPS['glyph-white-A'].length <= CANVAS_H, 'napis w kadrze');
   }
 });
 
