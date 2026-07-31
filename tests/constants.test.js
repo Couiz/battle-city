@@ -5,6 +5,7 @@ import {
   CELL, GRID, FIELD_PX, FIELD_X, FIELD_Y, CANVAS_W, CANVAS_H, TANK_PX,
   TILE, DIR, DIR_VEC, PLAYER_SPAWN, ENEMY_SPAWNS, KILL_POINTS,
   pxPerFrame, frames, SPEED, BULLET_SPEED, BULLET_SPEED_FAST,
+  SHIELD_MS, SPAWN_SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, AI_SHOOT_CHANCE,
 } from '../js/constants.js';
 
 test('wymiary pola gry wynikają z rozmiaru komórki i siatki', () => {
@@ -79,4 +80,15 @@ test('prędkości ruchu i pocisków odpowiadają oryginałowi NES', () => {
   assert.equal(SPEED.fast, pxPerFrame(1));
   assert.equal(BULLET_SPEED, pxPerFrame(2));
   assert.equal(BULLET_SPEED_FAST, pxPerFrame(4));
+});
+
+test('timery bonusów i tarcz odpowiadają oryginałowi NES', () => {
+  // Hełm/zegar: 10 jednostek × 64 klatki; łopata: 20 × 64; tarcza po
+  // respawnie: 3 × 64 (docs/nes-physics-reference.md §9).
+  assert.equal(SHIELD_MS, frames(640));
+  assert.equal(CLOCK_FREEZE_MS, frames(640));
+  assert.equal(SHOVEL_MS, frames(1280));
+  assert.equal(SPAWN_SHIELD_MS, frames(192));
+  // Wrogowie: szansa strzału random & $1F == 0 → 1/32 na klatkę ($E174).
+  assert.equal(AI_SHOOT_CHANCE, 1 / 32);
 });
