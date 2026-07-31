@@ -28,13 +28,20 @@ export function buildQueue(mix, rng = Math.random) {
 }
 
 export function createSpawner(mix, stageNumber, rng = Math.random) {
+  // Tempo wjazdu kolejnych wrogów zależy od etapu, jak w oryginale.
+  const intervalMs = spawnIntervalMs(stageNumber);
+  // Wywołanie starą, dwuargumentową sygnaturą (mix, rng) podstawia funkcję pod
+  // numer etapu i daje NaN. `cooldownMs = NaN` nie przechodzi żadnego progu,
+  // więc spawner sypałby wrogami co tick, a rng cicho spadałby do Math.random.
+  if (!Number.isFinite(intervalMs)) {
+    throw new TypeError(`createSpawner: numer etapu musi być liczbą, dostał ${typeof stageNumber}`);
+  }
   return {
     rng,
     queue: buildQueue(mix, rng),
     spawnedCount: 0,
     cooldownMs: 0,
-    // Tempo wjazdu kolejnych wrogów zależy od etapu, jak w oryginale.
-    intervalMs: spawnIntervalMs(stageNumber),
+    intervalMs,
     // Cykl punktów spawnu jak w oryginale ($E37C): inkrement przed użyciem,
     // start od 0 — pierwszy wróg wyjeżdża więc ze środka planszy.
     spawnPointIndex: 0,

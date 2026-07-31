@@ -107,6 +107,13 @@ test('mieszanka nie sumująca się do 20 jest błędem danych planszy', () => {
   assert.throws(() => createSpawner({ basic: 10, fast: 3 }, 1, seededRng([0.5])), expected);
 });
 
+// Stara sygnatura (mix, rng) podstawia funkcję pod numer etapu: intervalMs
+// wychodzi NaN, żaden próg nie trzyma i spawner sypie wrogami co tick.
+// Taki błąd musi wybuchnąć od razu, a nie psuć rozgrywkę po cichu.
+test('stara dwuargumentowa sygnatura createSpawner jest błędem, nie cichym NaN', () => {
+  assert.throws(() => createSpawner(MIX, seededRng([0.5])), TypeError);
+});
+
 test('po zniszczeniu wroga spawner wypuszcza następnego', () => {
   const level = parseLevel(mapText(), 1);
   const spawner = createSpawner(MIX, 1, seededRng([0.1, 0.5, 0.9]));

@@ -1,5 +1,11 @@
 # Rdzeń tank-core w Rust + gra solo na WASM — plan implementacji (etap A)
 
+> **Uwaga: stałe i opis AI w tym planie są sprzed korekty fizyki NES z 2026-07-31**
+> (plan `2026-07-31-nes-physics-constants.md`). Wartości podane niżej (prędkości,
+> tarcza, interwał spawnu, szansa strzału) są nieaktualne — przy wykonaniu bierz je
+> z `js/constants.js` i sekcji `physics` w `tests/fidelity-manifest.json`.
+> `hasLineOfFire` już nie istnieje: AI strzela czysto 1/32 na klatkę, jak w oryginale.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Przenieść całą logikę gry Tank 1990 z JavaScriptu do deterministycznego crate'a Rust `tank-core`, potwierdzić wierność portu złotymi replayami i uruchomić grę solo na tym rdzeniu skompilowanym do WASM.
