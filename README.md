@@ -56,7 +56,8 @@ tylko do końca sesji.
 
 ## Ekrany
 
-Ekran tytułowy odtwarza układ oryginału: górną linię `I- 00  HI- <rekord>`, ceglane logo
+Ekran tytułowy odtwarza układ oryginału: górną linię `I- 00  HI- <rekord>` (pierwsza kolumna to
+osobny kafel rzymskiej jedynki — numeru gracza — a nie litera `I`), ceglane logo
 `BATTLE CITY` (bitmapa 188×68 px w `js/sprites/title.js`, zdjęta piksel po pikselu z referencji)
 i menu z kursorem w kształcie czołgu gracza. W miejscu oryginalnych pozycji
 `1 PLAYER / 2 PLAYERS / CONSTRUCTION` — trybu dwuosobowego ani edytora plansz tu nie ma — stoją
@@ -78,19 +79,10 @@ Obok map leży `STAGE_ENEMY_MIX`, czyli skład dwudziestu wrogów każdej plansz
 dokładnie jednego bloku bazy, szczelnej osłony orła, wolnych punktów startowych oraz przejezdnej
 drogi od gracza do każdego punktu startu wrogów.
 
-> **Uwaga o wierności układów plansz** (sekcję do usunięcia, gdy mapy zostaną zastąpione wiernymi):
-> układy plansz 2–35 **nie są** odwzorowaniem komórka po komórce oryginalnych map Battle City.
-> Powstały jako autorskie kompozycje w słowniku terenu i łuku trudności oryginału, ponieważ na
-> etapie budowy nie było wiarygodnego materiału źródłowego z układami map na poziomie komórek.
-> Plansza 1 jest wzorowana na układzie pierwszej planszy oryginału. Mechanika, sprite'y, dźwięk
-> i struktura gry celują w wierność oryginałowi — układy plansz 2–35 takiej wierności nie
-> deklarują. Podmiana danych w `js/levels-data.js` na wierne mapy nie wymaga żadnych zmian
-> w kodzie: walidacja formatu, szczelności osłony bazy i grywalności z `tests/level.test.js`
-> przenosi się bez zmian. Uwaga jednak — dwa testy w `tests/level.test.js` (ok. wierszy
-> 386-426: „trudność rośnie…” i „kolejne plansze wprowadzają nowe rodzaje terenu”) opisują łuk
-> trudności i kolejność wprowadzania terenu **tego** zestawu danych, a nie oryginału
-> (w oryginale las jest już na planszy 2, lód na 4, a składy wrogów nie są monotoniczne).
-> Razem z podmianą danych trzeba je przepisać albo usunąć.
+Układy wszystkich 35 plansz są odwzorowaniem komórka po komórce map oryginału — `tests/fidelity.test.js`
+zamraża je sumami SHA-256 w `tests/fidelity-manifest.json`, a osobny test pilnuje, że rodzaje terenu
+debiutują na tych samych planszach co w oryginale (las na 2, woda na 4, lód na 17). Sam
+`STAGE_ENEMY_MIX` takiej wierności nie deklaruje: to autorski, monotoniczny łuk trudności.
 
 ## Testy
 
@@ -122,7 +114,8 @@ okiem w przeglądarce: wygląd obrazu, brzmienie dźwięku i płynność pętli 
   wielokrotnością, żeby piksele zostały ostre. Logika chodzi stałym krokiem 60 Hz z limitem
   nadrabiania zaległych kroków, więc powrót do karty zostawionej w tle nie powoduje przeskoku
   czołgów.
-- Grafika: bitmapy w `js/sprites.js` w palecie w duchu NES, arkusz sprite'ów budowany w pamięci
+- Grafika: bitmapy w `js/sprites/` w palecie NES (20 kolorów w `js/sprites/palette.js`, zdjętych
+  z referencyjnych obrazów oryginału), arkusz sprite'ów budowany w pamięci
   przy starcie. Dźwięk: `js/audio.js` syntezuje fale prostokątne i szum przez Web Audio. Żadnych
   plików graficznych ani audio.
 
@@ -138,6 +131,8 @@ okiem w przeglądarce: wygląd obrazu, brzmienie dźwięku i płynność pętli 
 - `js/kill.js` — jedno miejsce, w którym czołg ginie: punkty, życia, zgłoszenie bonusu
 - `js/screens.js` — maszyna stanów i ekrany
 - `js/sprites.js`, `js/renderer.js`, `js/hud.js` — grafika
+- `js/sprites/` — dane graficzne: `palette.js` (paleta NES), `font.js` (czcionka 8×8),
+  `tanks.js`, `terrain.js`, `effects.js`, `powerups.js`, `title.js` (logo `BATTLE CITY`)
 - `js/audio.js` — synteza dźwięku
 - `js/input.js`, `js/main.js`, `js/storage.js` — wejście, bootstrap, rekord
 - `tests/` — zestaw testów uruchamiany przez `node --test`
