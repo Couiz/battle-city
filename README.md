@@ -27,7 +27,7 @@ wystarczy taki, który poda pliki `.js` z typem `text/javascript`.
 | Klawisze | Działanie |
 |---|---|
 | Strzałki lub `W` `S` `A` `D` | ruch czołgu; przy dwóch wciśniętych kierunkach wygrywa ostatnio wciśnięty |
-| `Spacja` | strzał; trzymanie strzela dalej, gdy tylko zwolni się limit pocisków w locie |
+| `Spacja` | strzał; trzymanie strzela dalej, gdy minie przerwa między strzałami (`SHOOT_COOLDOWN_MS`) i zwolni się limit pocisków w locie |
 | `Enter` | start gry na ekranie tytułowym oraz pauza i wznowienie w trakcie rozgrywki |
 | `↑` `↓` (albo `W` `S`) na ekranie tytułowym | wybór planszy startowej z zakresu 1–35 |
 | `M` | wyciszenie i włączenie dźwięku; działa na każdym ekranie |

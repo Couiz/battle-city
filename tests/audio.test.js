@@ -732,7 +732,9 @@ test('gra zgłasza wyłącznie nazwy z SOUND_NAMES', () => {
     }
   };
   for (let i = 0; i < 5000; i += 1) {
-    state.controls.shoot = i % 7 === 0;
+    // Spust trzymany na stałe: tempo strzałów wyznacza teraz SHOOT_COOLDOWN_MS,
+    // a impulsowanie co kilka kroków trafiało głównie w przerwę między strzałami.
+    state.controls.shoot = true;
     state.controls.dir = i % 3;
     // Po przegranej lub zaliczeniu planszy zaczynamy kolejną, żeby symulacja
     // dotknęła też dźwięków spoza pierwszych sekund gry.

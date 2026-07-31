@@ -23,6 +23,7 @@ export function createTank({ side, kind, x, y, dir = DIR.UP }) {
     armorHits: kind === 'armor' ? ARMOR_HITS : 1,
     flashing: false,     // wróg upuszczający bonus
     spawnBlinkMs: 0,     // migotanie przy pojawieniu się
+    shootCooldownMs: 0,  // przerwa do następnego strzału
   };
 }
 
@@ -42,6 +43,7 @@ export function updateTimers(tank, dtMs) {
   if (tank.shieldMs > 0) tank.shieldMs = Math.max(0, tank.shieldMs - dtMs);
   if (tank.frozenMs > 0) tank.frozenMs = Math.max(0, tank.frozenMs - dtMs);
   if (tank.spawnBlinkMs > 0) tank.spawnBlinkMs = Math.max(0, tank.spawnBlinkMs - dtMs);
+  if (tank.shootCooldownMs > 0) tank.shootCooldownMs = Math.max(0, tank.shootCooldownMs - dtMs);
 }
 
 export function tankSpeed(tank) {

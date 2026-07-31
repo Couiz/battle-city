@@ -79,6 +79,12 @@ export const ICE_SLIDE_MS = 250;
 export const SNAP_STEP = CELL;
 export const TREAD_MS = 60;          // czas jednej fazy animacji gąsienic
 
+// Przerwa między dwoma strzałami tego samego czołgu. Bez niej jedynym
+// ogranicznikiem jest limit pocisków w locie, a ten nie hamuje nic, gdy pocisk
+// ginie w tej samej klatce, w której powstał (strzał w ścianę tuż przed lufą) —
+// trzymana spacja dawała wtedy 60 strzałów na sekundę.
+export const SHOOT_COOLDOWN_MS = 250;
+
 export const MAX_TIER = 3;
 export const SHIELD_MS = 10000;       // hełm
 export const SPAWN_SHIELD_MS = 3000;  // nietykalność po respawnie

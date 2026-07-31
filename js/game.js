@@ -1,6 +1,6 @@
 import {
   PLAYER_LIVES, PLAYER_SPAWN, SPAWN_SHIELD_MS, DIR, CELL, TANK_PX,
-  STAGE_COUNT, KILL_POINTS,
+  STAGE_COUNT, KILL_POINTS, SHOOT_COOLDOWN_MS,
 } from './constants.js';
 import { parseLevel, eagleCells } from './level.js';
 import { destroyTank } from './kill.js';
@@ -20,12 +20,17 @@ function maxBullets(tank) {
 }
 
 export function canShoot(state, tank) {
+  // Dwie niezależne bramki. Limit pocisków w locie odpowiada za strzał w otwarte
+  // pole, cooldown za strzał z bliska: pocisk, który ginie w tej samej klatce,
+  // w której powstał, zwalnia slot natychmiast i sam limit nie hamuje niczego.
+  if ((tank.shootCooldownMs ?? 0) > 0) return false;
   const live = state.bullets.filter((b) => !b.dead && b.owner === tank).length;
   return live < maxBullets(tank);
 }
 
 export function shoot(state, tank) {
   if (!canShoot(state, tank)) return null;
+  tank.shootCooldownMs = SHOOT_COOLDOWN_MS;
   const bullet = spawnBulletFor(tank);
   state.bullets.push(bullet);
   state.sounds.push('shoot');

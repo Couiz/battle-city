@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DIR, CELL, MAX_TIER, SHIELD_MS, SPAWN_SHIELD_MS, PLAYER_LIVES, PLAYER_SPAWN, ARMOR_HITS,
-  KILL_POINTS,
+  DIR, CELL, GRID, TILE, TICK_MS, MAX_TIER, SHIELD_MS, SPAWN_SHIELD_MS, PLAYER_LIVES,
+  PLAYER_SPAWN, ARMOR_HITS, KILL_POINTS, SHOOT_COOLDOWN_MS,
 } from '../js/constants.js';
+import { setTile } from '../js/level.js';
 import {
   createTank, upgradeTank, giveShield, isShielded, updateTimers,
 } from '../js/entities/tank.js';
@@ -40,11 +41,48 @@ test('tarcza działa przez zadany czas i wygasa', () => {
 test('gracz ma jeden pocisk do stopnia 1 i dwa od stopnia 2', () => {
   const state = createGameState({ stageIndex: 0 });
   assert.ok(shoot(state, state.player));
+  // Cooldown to osobna bramka — przewijamy go, żeby test mierzył sam limit
+  // pocisków w locie, a nie przerwę między strzałami.
+  updateTimers(state.player, SHOOT_COOLDOWN_MS);
   assert.equal(canShoot(state, state.player), false);
   state.player.tier = 2;
   assert.equal(canShoot(state, state.player), true);
   assert.ok(shoot(state, state.player));
+  updateTimers(state.player, SHOOT_COOLDOWN_MS);
   assert.equal(canShoot(state, state.player), false);
+});
+
+test('po strzale czołg ma przerwę, nawet gdy pocisk już zniknął', () => {
+  const state = createGameState({ stageIndex: 0 });
+  assert.ok(shoot(state, state.player));
+  // Slot pocisku zwalnia się natychmiast — jedyną blokadą zostaje cooldown.
+  state.bullets.length = 0;
+  assert.equal(canShoot(state, state.player), false);
+  updateTimers(state.player, SHOOT_COOLDOWN_MS - 1);
+  assert.equal(canShoot(state, state.player), false);
+  updateTimers(state.player, 2);
+  assert.equal(canShoot(state, state.player), true);
+});
+
+// Regresja: bez cooldownu trzymana spacja przy ścianie tuż przed lufą dawała
+// 60 strzałów na sekundę — pocisk ginął w tej samej klatce, w której powstał,
+// więc limit „jeden pocisk w locie" nie hamował niczego.
+test('trzymana spacja przy ścianie tuż przed lufą nie zamienia się w karabin', () => {
+  const state = createGameState({ stageIndex: 0 });
+  state.spawner.cooldownMs = Number.MAX_SAFE_INTEGER;   // izolujemy strzał gracza
+  state.player.shieldMs = 0;
+  // Stal tuż przed lufą: pocisk ginie natychmiast i nie da się jej zniszczyć.
+  for (let cx = 0; cx < GRID; cx += 1) setTile(state.level, cx, 23, TILE.STEEL);
+  state.player.dir = DIR.UP;
+  state.controls.shoot = true;
+
+  let shots = 0;
+  for (let i = 0; i < 60; i += 1) {
+    tick(state, TICK_MS);
+    shots += state.sounds.filter((name) => name === 'shoot').length;
+  }
+  const limit = Math.ceil(1000 / SHOOT_COOLDOWN_MS);
+  assert.ok(shots <= limit, `strzałów w sekundę: ${shots}, dopuszczalne najwyżej ${limit}`);
 });
 
 test('trafienie gracza z tarczą nie zabija', () => {
