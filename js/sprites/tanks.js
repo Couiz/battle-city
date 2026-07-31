@@ -18,6 +18,34 @@
 // Kolejność kierunków w tablicach: [góra, prawo, dół, lewo] — zgodna z DIR.
 // Prawo/dół/lewo NIE są obrotami klatki „góra": w oryginale każdy kierunek ma
 // własny rysunek (gąsienice zawsze po bokach lufy, korpus przesunięty w komórce).
+//
+// WADA RIPA (poprawiona ręcznie, patrz znaczniki „korekta wg zrzutów" niżej):
+// w komórkach czołgu gracza tier 0 dla PRAWO/LEWO/DÓŁ (sheet.png 32..127, y=0..15)
+// rip spłaszczył PIERWSZY wiersz gąsienicy — piksele światła (#e7e794, indeks `e`)
+// zapisał jako cień (#6b6b00, indeks `2`), gubiąc naprzemienne podświetlenie ogniw.
+// Prawdziwe wyjście gry pokazuje `e2e2…`; potwierdzone pikselowo na zrzutach
+// (klasyfikacja do trójki barw gracza, piksele terenu pominięte):
+//   prawo a — hg101-nes01.png @64,124  → `.e2e2e2e2e2e....`
+//   prawo b — title.png @64,132        → `.ee2e2e2e2e1....`
+//   lewo  b — hg101-nes02.png @178,57, hg101-nes04.png @47,201 (część zakryta bazą),
+//             hg101-nes09.png @30,121 (część zakryta eksplozją) → `....ee2e2e2e2e1.`
+//   dół   b — hg101-nes05.png @24,75, hg101-nes11.png @96,29   → `.e22.......e22..`
+// Poza tym jednym wierszem WSZYSTKIE 12 wystąpień czołgu gracza na zrzutach zgadza
+// się z ripem co do piksela; kierunek GÓRA jest bezbłędny (nes03/06/07/08/10).
+// Brakujących kombinacji (prawo/lewo a-vs-b nie pokrywają lewo a i dół a) nie ma na
+// zrzutach — wyprowadzone z potwierdzonych przypadków:
+//   lewo a: w tierze 0 wiersze gąsienic prawo i lewo to te same ciągi (wiersze 2, 11,
+//     12, 13 są identyczne, a dla klatki b także wiersz 1 — potwierdzone zrzutami
+//     z obu stron). Do tego `e2e2e2e2e2e` jest palindromem, więc reguła „ten sam
+//     ciąg" i reguła „lustro" (obowiązująca w tierach 1-3) dają TEN SAM wynik.
+//   dół a: w tierze 0 kolumny gąsienic klatki DÓŁ są identyczne z kolumnami GÓRA tej
+//     samej klatki — sprawdzone: po korekcie wiersza 1 zgodność jest 11/11 wierszy
+//     dla obu gąsienic i obu klatek (dla klatki b tę regułę potwierdza zrzut).
+//     Stąd dół a wiersz 1 = wiersz 4 klatki góra a bez lufy: `.e11.......e11..`.
+// Tiery 1-3 gracza NIE są dotknięte: ich wiersz 1 w prawo/lewo/dół ma już poprawne
+// `e2e2…` (sprawdzone w sheet.png dla wszystkich 24 komórek gracza), więc korekty
+// nie stosujemy. Wrogów (wiersze 4-7 arkusza) wada też nie dotyczy — a że warianty
+// flash/pancerza powstają przez podmianę barw z bitmap wroga, nic tam nie zmieniamy.
 
 const PLAYER_0_A = [
   [ // góra
@@ -40,7 +68,7 @@ const PLAYER_0_A = [
   ],
   [ // prawo
     '................',
-    '.22222222222....',
+    '.e2e2e2e2e2e....', // korekta wg zrzutów (rip: '.22222222222....')
     '.12121212121....',
     '.1eeeeeeeee1....',
     '...1eeeee.......',
@@ -58,7 +86,7 @@ const PLAYER_0_A = [
   ],
   [ // dół
     '................',
-    '.211.......211..',
+    '.e11.......e11..', // korekta wg zrzutów (rip: '.211.......211..')
     '.22e.eeeee.222..',
     '.e1e1e11112211..',
     '.22ee1ee111222..',
@@ -76,7 +104,7 @@ const PLAYER_0_A = [
   ],
   [ // lewo
     '................',
-    '....22222222222.',
+    '....e2e2e2e2e2e.', // korekta wg zrzutów (rip: '....22222222222.')
     '....12121212121.',
     '....1eeeeeeeee2.',
     '.......eeeee2...',
@@ -115,7 +143,7 @@ const PLAYER_0_B = [
   ],
   [ // prawo
     '................',
-    '.22222222221....',
+    '.ee2e2e2e2e1....', // korekta wg zrzutów (rip: '.22222222221....')
     '.21212121212....',
     '.2eeeeeeeee2....',
     '...1eeeee.......',
@@ -133,7 +161,7 @@ const PLAYER_0_B = [
   ],
   [ // dół
     '................',
-    '.222.......222..',
+    '.e22.......e22..', // korekta wg zrzutów (rip: '.222.......222..')
     '.e1e.eeeee.211..',
     '.22e1e11112222..',
     '.e1ee1ee111211..',
@@ -151,7 +179,7 @@ const PLAYER_0_B = [
   ],
   [ // lewo
     '................',
-    '....22222222221.',
+    '....ee2e2e2e2e1.', // korekta wg zrzutów (rip: '....22222222221.')
     '....21212121212.',
     '....2eeeeeeeee2.',
     '.......eeeee2...',
