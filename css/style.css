@@ -1,7 +1,9 @@
 html, body {
   margin: 0;
   height: 100%;
-  background: #6b6b6b;   /* szara ramka wokół pola gry, jak w oryginale */
+  /* Ramka wokół pola gry jest już częścią canvasu (256×224). Tło strony trzyma
+     ten sam odcień, żeby przy skalowaniu nie było widać szwu na krawędzi. */
+  background: #636363;
   display: flex;
   align-items: center;
   justify-content: center;

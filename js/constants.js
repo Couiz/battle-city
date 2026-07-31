@@ -1,13 +1,18 @@
-import { ink } from './sprites/palette.js';
-
 // Wymiary logiczne. Siatka 26×26 komórek po 8 px — komórka to ćwiartka
 // dużego kafla 16×16, w takich jednostkach niszczona jest cegła.
 export const CELL = 8;
 export const GRID = 26;
 export const FIELD_PX = CELL * GRID;   // 208
-export const HUD_W = 64;
-export const CANVAS_W = FIELD_PX + HUD_W;
-export const CANVAS_H = FIELD_PX;
+
+// Ekran to pełna widoczna klatka NES: 256×224. Pole gry nie zaczyna się w rogu —
+// leży w szarej ramce przesunięte o (16, 8), a po prawej zostaje pasek HUD.
+// Zdjęte piksel po pikselu z $REF/hg101-nes03.png (256×224, skala 1): czarny
+// prostokąt pola zajmuje x=16..223, y=8..215.
+export const CANVAS_W = 256;
+export const CANVAS_H = 224;
+export const FIELD_X = 16;
+export const FIELD_Y = 8;
+
 export const TANK_PX = 16;
 export const BULLET_PX = 4;
 
@@ -15,11 +20,6 @@ export const BULLET_PX = 4;
 // między literami jest już częścią bitmapy, więc szerokość napisu przy domyślnym
 // `spacing = 0` to `string.length * GLYPH_PX`.
 export const GLYPH_PX = 8;
-
-// Tło bocznego panelu. Ta sama szarość co ramka wokół pola gry. Panel maluje się
-// dwa razy w klatce: raz w `clear`, raz na końcu w HUD — to drugie malowanie
-// przycina wybuchy 32×32, które przy prawej krawędzi pola wychodzą poza FIELD_PX.
-export const HUD_BG_COLOR = ink('darkGray');
 
 // Pętla gry
 export const TICK_MS = 1000 / 60;

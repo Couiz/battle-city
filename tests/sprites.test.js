@@ -8,7 +8,7 @@ import { INK, ink } from '../js/sprites/palette.js';
 const REQUIRED = [
   'tile-brick', 'tile-steel', 'tile-water-0', 'tile-water-1', 'tile-forest', 'tile-ice',
   'eagle', 'eagle-dead', 'shield-0', 'shield-1',
-  'hud-enemy', 'hud-player', 'hud-flag',
+  'hud-enemy', 'hud-player', 'hud-roman-1', 'hud-flag',
   ...['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank'].map((p) => `powerup-${p}`),
   'boom-0', 'boom-1', 'boom-2', 'bigboom-0', 'bigboom-1',
   ...[0, 1, 2, 3].map((k) => `star-${k}`),
@@ -77,7 +77,7 @@ test('rozmiary sprite\'ów zgodne z rolą', () => {
   check('bigboom-0', EXPECTED_SIZE.big);
   check('bigboom-1', EXPECTED_SIZE.big);
   for (const name of REQUIRED_TANK_SIZED) check(name, EXPECTED_SIZE.tank);
-  for (const name of ['hud-enemy', 'hud-player']) check(name, EXPECTED_SIZE.icon);
+  for (const name of ['hud-enemy', 'hud-player', 'hud-roman-1']) check(name, EXPECTED_SIZE.icon);
   check('hud-flag', EXPECTED_SIZE.tank);
   for (const name of REQUIRED.filter((n) => n.startsWith('glyph-'))) check(name, EXPECTED_SIZE.glyph);
 });
@@ -99,6 +99,16 @@ test('rotateBitmap obraca zgodnie z ruchem wskazówek zegara i wraca po czterech
   assert.deepEqual(rotateBitmap(bitmap, 2), ['43', '21']);
   assert.deepEqual(rotateBitmap(bitmap, 4), bitmap);
   assert.deepEqual(rotateBitmap(BITMAPS['tile-steel'], 4), BITMAPS['tile-steel']);
+});
+
+// Etykieta „I P" w pasku HUD nie jest literą I z czcionki: oryginał ma tam własny
+// kafel rzymskiej jedynki (belki 4 px zamiast 6, inne położenie trzonu). Gdyby ktoś
+// „uprościł" HUD do sheet.text('IP', …), różnica zniknie z ekranu — ten test pilnuje,
+// że oba kafle świadomie żyją obok siebie.
+test('kafel rzymskiej jedynki z HUD różni się od litery I z czcionki', () => {
+  assert.notDeepEqual(BITMAPS['hud-roman-1'], BITMAPS['glyph-black-I']);
+  assert.equal(BITMAPS['hud-roman-1'][0], '..0000..', 'górna belka szeroka na 4 px');
+  assert.equal(BITMAPS['glyph-black-I'][0], '..000000', 'glif czcionki ma belkę 6 px');
 });
 
 test('obrót zachowuje wymiary sprite\'ów kwadratowych', () => {

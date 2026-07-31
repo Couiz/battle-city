@@ -119,11 +119,23 @@ export function createApp({ storage, rng = Math.random }) {
 }
 
 export function createScreenRenderer(ctx, sheet) {
-  // Glify to sąsiadujące kafle 8×8, więc szerokość napisu to wprost liczba znaków
-  // razy GLYPH_PX — bez odejmowania odstępu na końcu.
+  // Glify to sąsiadujące kafle 8×8, więc szerokość napisu to liczba znaków razy
+  // krok kursora — bez odejmowania odstępu na końcu. `spacing` z opcji też się
+  // liczy, inaczej rozstrzelony napis uciekłby w lewo.
+  function textWidth(text, options) {
+    return text.length * (GLYPH_PX + (options?.spacing ?? 0));
+  }
+
+  // Ekrany zajmujące całą klatkę (tytuł, kurtyna, podsumowanie) rysują się
+  // w układzie absolutnym 256×224…
   function centeredText(text, y, options) {
-    const width = text.length * GLYPH_PX;
-    sheet.text(ctx, text, Math.round((FIELD_PX - width) / 2), y, options);
+    sheet.text(ctx, text, Math.round((CANVAS_W - textWidth(text, options)) / 2), y, options);
+  }
+
+  // …a nakładki rozgrywki (PAUSE, GAME OVER) w układzie pola gry, bo main.js
+  // rysuje je po translacji do (FIELD_X, FIELD_Y).
+  function centeredFieldText(text, y, options) {
+    sheet.text(ctx, text, Math.round((FIELD_PX - textWidth(text, options)) / 2), y, options);
   }
 
   return {
@@ -142,18 +154,18 @@ export function createScreenRenderer(ctx, sheet) {
     // i zostają zamknięte do końca — numer planszy pokazujemy po domknięciu.
     // (Rozjeżdżania się nie ma; ekran po prostu ustępuje miejsca rozgrywce.)
     drawCurtain(view, curtainMs) {
-      const half = FIELD_PX / 2;
+      const half = CANVAS_H / 2;
       const progress = Math.min(1, view.screenMs / (curtainMs / 2));
       const cover = view.screenMs < curtainMs / 2 ? progress : 1;
       ctx.fillStyle = ink('darkGray');
-      ctx.fillRect(0, 0, FIELD_PX, half * cover);
-      ctx.fillRect(0, FIELD_PX - half * cover, FIELD_PX, half * cover);
+      ctx.fillRect(0, 0, CANVAS_W, half * cover);
+      ctx.fillRect(0, CANVAS_H - half * cover, CANVAS_W, half * cover);
       if (cover >= 1) centeredText(`STAGE ${view.stageNumber}`, half - 4);
     },
 
     drawPause(view) {
       if (Math.floor(view.screenMs / PAUSE_BLINK_MS) % 2 === 0) return;
-      centeredText('PAUSE', FIELD_PX / 2 - 4);
+      centeredFieldText('PAUSE', FIELD_PX / 2 - 4);
     },
 
     drawCleared(view) {
@@ -164,8 +176,10 @@ export function createScreenRenderer(ctx, sheet) {
       centeredText(`STAGE ${view.stageNumber}`, 48);
       let y = 72;
       for (const row of view.tally) {
-        sheet.text(ctx, `${row.points}`.padStart(5, ' '), 40, y);
-        sheet.text(ctx, `PTS ${row.count} X ${KILL_POINTS[row.kind]}`, 92, y);
+        // Kolumny przesunięte razem z całym ekranem, który urósł z 208 do 256 px
+        // (docelowy układ podsumowania wg oryginału robi Task 10).
+        sheet.text(ctx, `${row.points}`.padStart(5, ' '), 64, y);
+        sheet.text(ctx, `PTS ${row.count} X ${KILL_POINTS[row.kind]}`, 116, y);
         y += 20;
       }
       centeredText(`TOTAL ${view.totalPoints}`, y + 8);
@@ -176,7 +190,7 @@ export function createScreenRenderer(ctx, sheet) {
       const from = FIELD_PX;
       const to = FIELD_PX / 2 - 4;
       const progress = Math.min(1, view.screenMs / (gameOverMs / 2));
-      centeredText('GAME OVER', Math.round(from + (to - from) * progress));
+      centeredFieldText('GAME OVER', Math.round(from + (to - from) * progress));
     },
   };
 }

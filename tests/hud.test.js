@@ -1,11 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ENEMIES_PER_STAGE, HUD_W, CANVAS_H, CANVAS_W, FIELD_PX, HUD_BG_COLOR,
+  ENEMIES_PER_STAGE, CANVAS_H, CANVAS_W, FIELD_X, FIELD_PX,
 } from '../js/constants.js';
 import { enemyIconLayout, createHud } from '../js/hud.js';
 import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
 import { createGameState } from '../js/game.js';
+
+// Pasek boczny oryginału: od prawej krawędzi pola gry do prawej krawędzi ekranu.
+const SIDEBAR_LEFT = FIELD_X + FIELD_PX;   // 224
+
+// Pozycje zdjęte z $REF/hg101-nes03.png (256×224, skala 1), potwierdzone
+// na nes02/04/05/06. Testy wiążą je wprost — to jest właśnie ta wierność,
+// której pilnujemy, więc każde przesunięcie panelu ma tu zapalić czerwone.
+const REF = {
+  iconsFirst: { x: 232, y: 16 },
+  iconsSecondColumn: 240,
+  iconsRowStep: 8,
+  label: { x: 232, y: 128 },        // kafel „I" + glif „P" w (240,128)
+  playerIcon: { x: 232, y: 136 },
+  livesDigit: { x: 240, y: 136 },   // jedna cyfra dosunięta do prawej krawędzi
+  flag: { x: 232, y: 176 },
+  stageRow: 192,                    // numer planszy pod flagą
+  numbersRight: 248,                // prawa krawędź dwukafelkowego pola liczb
+};
 
 test('brak wrogów to brak ikon', () => {
   assert.deepEqual(enemyIconLayout(0), []);
@@ -17,17 +35,22 @@ test('liczba ikon odpowiada liczbie pozostałych wrogów', () => {
   }
 });
 
-test('ikony układają się w dwie kolumny, wiersz po wierszu', () => {
-  const layout = enemyIconLayout(4);
-  assert.equal(layout[0].x, layout[2].x, 'pierwsza i trzecia ikona w tej samej kolumnie');
-  assert.equal(layout[0].y, layout[1].y, 'pierwsza i druga ikona w tym samym wierszu');
-  assert.ok(layout[2].y > layout[0].y, 'trzecia ikona niżej');
-  assert.ok(layout[1].x > layout[0].x, 'druga ikona w prawej kolumnie');
+test('ikony wrogów stoją tam, gdzie w oryginale: dwie kolumny 8×8 od (232,16)', () => {
+  const layout = enemyIconLayout(5);
+  assert.deepEqual(layout[0], REF.iconsFirst);
+  assert.deepEqual(layout[1], { x: REF.iconsSecondColumn, y: REF.iconsFirst.y });
+  assert.deepEqual(layout[2], { x: REF.iconsFirst.x, y: REF.iconsFirst.y + REF.iconsRowStep });
+  assert.deepEqual(layout[3], {
+    x: REF.iconsSecondColumn, y: REF.iconsFirst.y + REF.iconsRowStep,
+  });
+  assert.deepEqual(layout[4], { x: REF.iconsFirst.x, y: REF.iconsFirst.y + 2 * REF.iconsRowStep });
 });
 
-test('wszystkie ikony mieszczą się w szerokości panelu', () => {
-  for (const { x } of enemyIconLayout(ENEMIES_PER_STAGE)) {
-    assert.ok(x >= 0 && x + 12 <= HUD_W, `ikona wychodzi z panelu: x=${x}`);
+test('wszystkie ikony mieszczą się w pasku bocznym', () => {
+  for (const { x, y } of enemyIconLayout(ENEMIES_PER_STAGE)) {
+    assert.ok(x >= SIDEBAR_LEFT, `ikona wchodzi na pole gry: x=${x}`);
+    assert.ok(x + 8 <= CANVAS_W, `ikona wychodzi poza ekran: x=${x}`);
+    assert.ok(y >= 0 && y + 8 <= CANVAS_H, `ikona wychodzi w pionie: y=${y}`);
   }
 });
 
@@ -78,13 +101,13 @@ function playingState({ left = ENEMIES_PER_STAGE, lives = 3, stageIndex = 0 } = 
   return state;
 }
 
-// Sprite’y kierunkowe (czołgi) mieszkają w DIRECTIONAL — HUD rysuje je bez obrotu,
+// Sprite'y kierunkowe (czołgi) mieszkają w DIRECTIONAL — HUD rysuje je bez obrotu,
 // więc bierzemy klatkę „góra".
 function spriteBitmap(name) {
   return BITMAPS[name] ?? DIRECTIONAL[name]?.[0];
 }
 
-// Szerokość sprite’a i napisu liczone z prawdziwych bitmap arkusza.
+// Szerokość sprite'a i napisu liczone z prawdziwych bitmap arkusza.
 function spriteWidth(name) {
   return spriteBitmap(name)[0].length;
 }
@@ -110,6 +133,18 @@ function renderHud(state) {
   return { sheet, ctx };
 }
 
+function drawnAt(sheet, name) {
+  const calls = sheet.drawCalls.filter((c) => c.name === name);
+  assert.equal(calls.length, 1, `oczekiwano jednego sprite'a ${name}`);
+  return { x: calls[0].dx, y: calls[0].dy };
+}
+
+function textAt(sheet, string) {
+  const calls = sheet.textCalls.filter((c) => c.string === string);
+  assert.equal(calls.length, 1, `oczekiwano jednego napisu "${string}"`);
+  return { x: calls[0].dx, y: calls[0].dy, color: calls[0].color };
+}
+
 test('draw rysuje po jednej ikonie wroga na każdego pozostałego wroga', () => {
   const { sheet } = renderHud(playingState({ left: ENEMIES_PER_STAGE }));
 
@@ -117,7 +152,8 @@ test('draw rysuje po jednej ikonie wroga na każdego pozostałego wroga', () => 
   assert.equal(icons.length, ENEMIES_PER_STAGE);
   assert.deepEqual(
     icons.map((c) => ({ x: c.dx, y: c.dy })),
-    enemyIconLayout(ENEMIES_PER_STAGE).map((p) => ({ x: FIELD_PX + p.x, y: p.y })),
+    enemyIconLayout(ENEMIES_PER_STAGE),
+    'draw rysuje ikony gdzie indziej niż enemyIconLayout',
   );
 });
 
@@ -139,33 +175,53 @@ test('draw przycina ikony do 20 nawet przy dłuższej kolejce wrogów', () => {
   assert.equal(sheet.drawCalls.filter((c) => c.name === 'hud-enemy').length, ENEMIES_PER_STAGE);
 });
 
-// Napis tuż po podanej etykiecie — tak odczytujemy wartość licznika bez
-// wiązania testu ze współrzędnymi panelu.
-function valueAfter(textCalls, label) {
-  const index = textCalls.findIndex((c) => c.string === label);
-  assert.ok(index >= 0, `brak etykiety ${label}`);
-  assert.ok(index + 1 < textCalls.length, `brak wartości po etykiecie ${label}`);
-  return textCalls[index + 1].string;
-}
+test('etykieta gracza to kafel rzymskiej jedynki plus glif P, w pozycji z oryginału', () => {
+  const { sheet } = renderHud(playingState());
 
-test('draw wypisuje liczbę żyć, nigdy ujemną', () => {
+  assert.deepEqual(drawnAt(sheet, 'hud-roman-1'), REF.label);
+  const p = textAt(sheet, 'P');
+  assert.deepEqual({ x: p.x, y: p.y }, { x: REF.label.x + GLYPH_W, y: REF.label.y });
+  assert.equal(p.color, 'black', 'napisy na szarym pasku są czarne');
+});
+
+test('draw rysuje ikonę gracza i liczbę żyć w pozycjach z oryginału', () => {
+  // Plansza 24, żeby numer planszy („24") nie mógł się pomylić z liczbą żyć.
   for (const [lives, expected] of [[3, '3'], [1, '1'], [0, '0'], [-1, '0']]) {
-    const { sheet } = renderHud(playingState({ lives, stageIndex: 6 }));
-    assert.equal(valueAfter(sheet.textCalls, '1P'), expected, `dla ${lives} żyć`);
+    const { sheet } = renderHud(playingState({ lives, stageIndex: 23 }));
+
+    assert.deepEqual(drawnAt(sheet, 'hud-player'), REF.playerIcon);
+    const digit = textAt(sheet, expected);
+    assert.deepEqual({ x: digit.x, y: digit.y }, REF.livesDigit, `dla ${lives} żyć`);
+    assert.equal(digit.color, 'black');
   }
 });
 
-test('draw wypisuje ikonę gracza i etykietę licznika żyć', () => {
-  const { sheet } = renderHud(playingState({ lives: 3 }));
+test('dwucyfrowa liczba żyć nie wypycha się poza pasek, tylko rośnie w lewo', () => {
+  const { sheet } = renderHud(playingState({ lives: 12 }));
 
-  assert.equal(sheet.drawCalls.filter((c) => c.name === 'player-0-a').length, 1);
-  assert.ok(sheet.textCalls.some((c) => c.string === '1P'), 'brak etykiety gracza');
+  const digits = textAt(sheet, '12');
+  assert.deepEqual({ x: digits.x, y: digits.y }, { x: REF.numbersRight - 2 * GLYPH_W, y: REF.livesDigit.y });
 });
 
-test('draw wypisuje numer bieżącej planszy', () => {
-  for (const [stageIndex, expected] of [[0, '1'], [9, '10'], [34, '35']]) {
+test('flaga i numer planszy stoją tam, gdzie w oryginale — numer pod flagą', () => {
+  const { sheet } = renderHud(playingState({ stageIndex: 0 }));
+
+  assert.deepEqual(drawnAt(sheet, 'hud-flag'), REF.flag);
+  assert.equal(
+    REF.stageRow, REF.flag.y + spriteHeight('hud-flag'),
+    'numer planszy zaczyna się dokładnie pod flagą',
+  );
+});
+
+test('numer planszy jest dosunięty do prawej: jedna cyfra w 240, dwie w 232', () => {
+  for (const [stageIndex, expected, x] of [[0, '1', 240], [8, '9', 240], [9, '10', 232], [34, '35', 232]]) {
     const { sheet } = renderHud(playingState({ stageIndex, lives: 3 }));
-    assert.equal(valueAfter(sheet.textCalls, 'STAGE'), expected, `dla stageIndex ${stageIndex}`);
+    const number = textAt(sheet, expected);
+    assert.deepEqual(
+      { x: number.x, y: number.y }, { x, y: REF.stageRow },
+      `dla stageIndex ${stageIndex}`,
+    );
+    assert.equal(number.color, 'black');
   }
 });
 
@@ -191,55 +247,44 @@ test('draw używa wyłącznie znanych sprite’ów i glifów z czcionki arkusza'
   }
 });
 
-test('draw nie wychodzi poza panel HUD', () => {
+test('draw nie wychodzi poza pasek boczny i nie maluje po polu gry', () => {
   const state = playingState({ left: ENEMIES_PER_STAGE, lives: 3, stageIndex: 34 });
   const { sheet, ctx } = renderHud(state);
 
   for (const { name, dx, dy } of sheet.drawCalls) {
-    assert.ok(dx >= FIELD_PX, `sprite ${name} zaczyna się na polu gry: x=${dx}`);
-    assert.ok(dx + spriteWidth(name) <= CANVAS_W, `sprite ${name} wychodzi poza canvas: x=${dx}`);
+    assert.ok(dx >= SIDEBAR_LEFT, `sprite ${name} wchodzi na pole gry: x=${dx}`);
+    assert.ok(dx + spriteWidth(name) <= CANVAS_W, `sprite ${name} wychodzi poza ekran: x=${dx}`);
     assert.ok(dy >= 0 && dy + spriteHeight(name) <= CANVAS_H, `sprite ${name} wychodzi w pionie: y=${dy}`);
   }
   for (const { string, dx, dy, spacing } of sheet.textCalls) {
-    assert.ok(dx >= FIELD_PX, `napis ${string} zaczyna się na polu gry: x=${dx}`);
-    assert.ok(dx + textWidth(string, spacing) <= CANVAS_W, `napis ${string} wychodzi poza canvas: x=${dx}`);
+    assert.ok(dx >= SIDEBAR_LEFT, `napis ${string} wchodzi na pole gry: x=${dx}`);
+    assert.ok(dx + textWidth(string, spacing) <= CANVAS_W, `napis ${string} wychodzi poza ekran: x=${dx}`);
     assert.ok(dy >= 0 && dy + GLYPH_H <= CANVAS_H, `napis ${string} wychodzi w pionie: y=${dy}`);
-  }
-  for (const { x, w } of ctx.fillRectCalls) {
-    assert.ok(x >= FIELD_PX && x + w <= CANVAS_W, `wypełnienie wychodzi poza panel: x=${x} w=${w}`);
   }
 });
 
-// Pozycja licznika żyć musi wynikać z geometrii bloku ikon, a nie być wpisana
-// na sztywno: przy pełnym komplecie ENEMIES_PER_STAGE ikon dolna krawędź bloku
-// ma zostać nad etykietą gracza. Podniesienie ENEMIES_PER_STAGE przy zaszytej
-// współrzędnej wywali ten test, zamiast po cichu nasunąć bloki na siebie.
-test('blok ikon kończy się nad licznikiem żyć przy pełnym komplecie wrogów', () => {
+// Ramkę maluje `renderer.clear()` na całym ekranie, a wybuchy przy krawędzi
+// planszy przycina klip z main.js — panel nie ma już czego zamalowywać.
+test('panel nie maluje własnego tła', () => {
+  const { ctx } = renderHud(playingState());
+
+  assert.deepEqual(ctx.fillRectCalls, []);
+});
+
+// Blok ikon przy pełnym komplecie wrogów musi się skończyć nad etykietą gracza.
+// Podniesienie ENEMIES_PER_STAGE wywali ten test, zamiast po cichu nasunąć bloki.
+test('blok ikon kończy się nad etykietą gracza przy pełnym komplecie wrogów', () => {
   const { sheet } = renderHud(playingState({ left: ENEMIES_PER_STAGE }));
 
   const drawnIcons = sheet.drawCalls.filter((c) => c.name === 'hud-enemy');
   assert.equal(drawnIcons.length, ENEMIES_PER_STAGE);
   const iconsBottom = Math.max(...drawnIcons.map((c) => c.dy)) + spriteHeight('hud-enemy');
-  const layoutBottom = Math.max(...enemyIconLayout(ENEMIES_PER_STAGE).map((p) => p.y))
-    + spriteHeight('hud-enemy');
-  assert.equal(iconsBottom, layoutBottom, 'draw rysuje ikony gdzie indziej niż enemyIconLayout');
-
-  const livesLabel = sheet.textCalls.find((c) => c.string === '1P');
-  assert.ok(livesLabel, 'brak etykiety gracza');
   assert.ok(
-    livesLabel.dy >= iconsBottom,
-    `etykieta żyć (y=${livesLabel.dy}) nachodzi na blok ikon kończący się na y=${iconsBottom}`,
+    REF.label.y >= iconsBottom,
+    `etykieta gracza (y=${REF.label.y}) nachodzi na blok ikon kończący się na y=${iconsBottom}`,
   );
-
-  // Cały panel poniżej też musi się zmieścić — numer planszy jest najniżej.
-  const lowestText = Math.max(...sheet.textCalls.map((c) => c.dy)) + GLYPH_H;
-  assert.ok(lowestText <= CANVAS_H, `dolny blok panelu wychodzi poza canvas: y2=${lowestText}`);
-});
-
-test('draw maluje tło panelu na całej jego szerokości', () => {
-  const { ctx } = renderHud(playingState());
-
-  assert.deepEqual(ctx.fillRectCalls, [{
-    x: FIELD_PX, y: 0, w: HUD_W, h: CANVAS_H, fillStyle: HUD_BG_COLOR,
-  }]);
+  assert.ok(
+    REF.flag.y >= REF.livesDigit.y + GLYPH_H,
+    'flaga nachodzi na licznik żyć',
+  );
 });

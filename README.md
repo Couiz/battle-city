@@ -102,7 +102,8 @@ okiem w przeglądarce: wygląd obrazu, brzmienie dźwięku i płynność pętli 
   Dzięki temu również je testujemy w Node, na atrapach nagrywających wywołania.
 - Jedynym modułem sięgającym do DOM w momencie importu jest `js/main.js` (bootstrap: canvas,
   pętla klatek, podpięcie klawiatury). Testy analizują go jako tekst źródłowy, zamiast importować.
-- Obraz ma stałe 272×208 px (pole gry 208×208 plus panel HUD 64 px) i jest skalowany całkowitą
+- Obraz ma stałe 256×224 px — pełną widoczną klatkę NES: szara ramka, w niej pole gry 208×208
+  w punkcie (16, 8) i pasek HUD po prawej. Jest skalowany całkowitą
   wielokrotnością, żeby piksele zostały ostre. Logika chodzi stałym krokiem 60 Hz z limitem
   nadrabiania zaległych kroków, więc powrót do karty zostawionej w tle nie powoduje przeskoku
   czołgów.

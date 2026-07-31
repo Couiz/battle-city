@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS, HUD_BG_COLOR,
+  CANVAS_W, CANVAS_H, FIELD_PX, FIELD_X, FIELD_Y, CELL, GRID, TILE, SHIELD_BLINK_MS,
   KILL_POINTS, POWERUP_POINTS, SCORE_POPUP_MS,
 } from '../js/constants.js';
 import { parseLevel, tileAt } from '../js/level.js';
 import { createRenderer } from '../js/renderer.js';
 import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
+import { ink } from '../js/sprites/palette.js';
 
 // Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
 function mapText(overrides = {}) {
@@ -502,34 +503,31 @@ test('drawPowerups zaokrągla ułamkowe współrzędne bonusu', () => {
   assert.deepEqual(sheet.drawCalls, [{ name: 'powerup-grenade', dx: 10, dy: 21, quarterTurns: 0 }]);
 });
 
-test('clear() maluje pełny canvas czarnym i HUD pasek szarym', () => {
-  const level = parseLevel(mapText(), 1);
+test('clear() maluje szarą ramkę na całym ekranie i czarne pole gry w środku', () => {
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
 
   renderer.clear();
 
-  // Powinny być dokładnie 2 fillRect: jeden dla całego canvas, jeden dla HUD
+  // Dokładnie 2 fillRect: ramka na pełnym ekranie i czarne pole gry na niej.
   assert.equal(ctx.fillRectCalls.length, 2);
 
-  // Pierwszy: czarny canvas
   assert.deepEqual(ctx.fillRectCalls[0], {
     x: 0,
     y: 0,
     w: CANVAS_W,
     h: CANVAS_H,
-    fillStyle: '#000',
-  });
+    fillStyle: ink('darkGray'),
+  }, 'ramka w szarości z palety, nie w literale');
 
-  // Drugi: szary HUD
   assert.deepEqual(ctx.fillRectCalls[1], {
-    x: FIELD_PX,
-    y: 0,
-    w: CANVAS_W - FIELD_PX,
-    h: CANVAS_H,
-    fillStyle: HUD_BG_COLOR,
-  });
+    x: FIELD_X,
+    y: FIELD_Y,
+    w: FIELD_PX,
+    h: FIELD_PX,
+    fillStyle: '#000',
+  }, 'czarne pole gry dokładnie tam, gdzie w oryginale');
 });
 
 // --- czołgi: nazwy sprite'ów kierunkowych ---

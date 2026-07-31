@@ -378,6 +378,20 @@ const HUD_PLAYER = [
   '.c.ccc.c',
   '.c..c..c',
 ];
+// Etykieta gracza na pasku HUD: rzymska jedynka. To WŁASNY kafel oryginału, nie
+// litera „I" z czcionki — ta ma belki szerokie na 6 px i inaczej ustawiony trzon
+// (porównaj GLYPHS.I w font.js). Odczytane z $REF/hg101-nes03.png z kafla (232,128);
+// identyczne w nes02/04/05/06. Litera „P" obok to już zwykły glif czcionki.
+const HUD_ROMAN_1 = [
+  '..0000..',
+  '...00...',
+  '...00...',
+  '...00...',
+  '...00...',
+  '...00...',
+  '..0000..',
+  '........',
+];
 const HUD_FLAG = [
   '00..............',
   '00cc............',
@@ -422,5 +436,6 @@ export const EFFECT_BITMAPS = {
   'points-500': POINTS_500,
   'hud-enemy': HUD_ENEMY,
   'hud-player': HUD_PLAYER,
+  'hud-roman-1': HUD_ROMAN_1,
   'hud-flag': HUD_FLAG,
 };

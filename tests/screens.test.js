@@ -280,7 +280,14 @@ function textWidth(string) {
   return string.length * TEXT_ADVANCE;
 }
 
+// Ekrany pełnoekranowe centrują się na całej klatce 256×224…
 function isCentered({ string, dx }) {
+  return Math.abs((dx + textWidth(string) / 2) - CANVAS_W / 2) <= 1;
+}
+
+// …a nakładki rozgrywki (PAUSE, GAME OVER) na polu gry, bo main.js rysuje je
+// po translacji do (FIELD_X, FIELD_Y).
+function isCenteredInField({ string, dx }) {
   return Math.abs((dx + textWidth(string) / 2) - FIELD_PX / 2) <= 1;
 }
 
@@ -326,7 +333,9 @@ test('ekran tytułowy czyści cały canvas i pokazuje rekord, planszę i sterowa
 });
 
 test('kurtyna zasuwa się w pierwszej połowie, a numer planszy pokazuje po zamknięciu', () => {
-  const half = FIELD_PX / 2;
+  // Kurtyna oryginału zakrywa cały ekran razem z ramką i paskiem HUD, więc
+  // main.js rysuje ją poza translacją pola — stąd wymiary całej klatki.
+  const half = CANVAS_H / 2;
   const samples = [0, CURTAIN_MS / 4, CURTAIN_MS / 2, CURTAIN_MS - 1];
   const heights = [];
   for (const screenMs of samples) {
@@ -336,10 +345,10 @@ test('kurtyna zasuwa się w pierwszej połowie, a numer planszy pokazuje po zamk
     assert.equal(ctx.fillRectCalls.length, 2, 'zawsze dwie zasłony');
     const [top, bottom] = ctx.fillRectCalls;
     assert.equal(top.fillStyle, ink('darkGray'), 'kurtyna w szarości z palety, nie w literale');
-    assert.deepEqual({ x: top.x, y: top.y, w: top.w }, { x: 0, y: 0, w: FIELD_PX });
+    assert.deepEqual({ x: top.x, y: top.y, w: top.w }, { x: 0, y: 0, w: CANVAS_W });
     assert.equal(top.h, bottom.h, 'obie zasłony tej samej wysokości');
-    assert.equal(bottom.y, FIELD_PX - bottom.h, 'dolna zasłona wjeżdża od dołu');
-    assert.ok(top.h <= half, 'zasłona nie przekracza połowy pola');
+    assert.equal(bottom.y, CANVAS_H - bottom.h, 'dolna zasłona wjeżdża od dołu');
+    assert.ok(top.h <= half, 'zasłona nie przekracza połowy ekranu');
     heights.push(top.h);
 
     const closed = screenMs >= CURTAIN_MS / 2;
@@ -373,7 +382,7 @@ test('napis PAUSE miga z okresem dwóch PAUSE_BLINK_MS', () => {
     if (sheet.textCalls.length) {
       assert.deepEqual(sheet.textCalls.map((c) => c.string), ['PAUSE']);
       assert.deepEqual(unknownChars('PAUSE'), []);
-      assert.ok(isCentered(sheet.textCalls[0]), 'PAUSE wyśrodkowany');
+      assert.ok(isCenteredInField(sheet.textCalls[0]), 'PAUSE wyśrodkowany w polu gry');
       visible.push(true);
     } else {
       visible.push(false);
@@ -458,7 +467,7 @@ test('napis GAME OVER wjeżdża z dołu i zatrzymuje się w połowie ekranu', ()
     assert.deepEqual(ctx.fillRectCalls, [], 'plansza zostaje widoczna pod napisem');
     assert.deepEqual(sheet.textCalls.map((c) => c.string), ['GAME OVER']);
     assert.deepEqual(unknownChars('GAME OVER'), []);
-    assert.ok(isCentered(sheet.textCalls[0]), 'GAME OVER wyśrodkowany w poziomie');
+    assert.ok(isCenteredInField(sheet.textCalls[0]), 'GAME OVER wyśrodkowany w polu gry');
     ys.push(sheet.textCalls[0].dy);
   }
   assert.deepEqual(ys, [FIELD_PX, 154, FIELD_PX / 2 - 4, FIELD_PX / 2 - 4]);

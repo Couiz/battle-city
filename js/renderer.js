@@ -1,7 +1,8 @@
 import {
-  CANVAS_W, CANVAS_H, FIELD_PX, CELL, GRID, TILE, SHIELD_BLINK_MS, HUD_BG_COLOR,
+  CANVAS_W, CANVAS_H, FIELD_PX, FIELD_X, FIELD_Y, CELL, GRID, TILE, SHIELD_BLINK_MS,
 } from './constants.js';
 import { tileAt, eagleCells } from './level.js';
+import { ink } from './sprites/palette.js';
 
 const TILE_SPRITE = {
   [TILE.BRICK]: () => 'tile-brick',
@@ -12,11 +13,14 @@ const TILE_SPRITE = {
 
 export function createRenderer(ctx, sheet) {
   return {
+    // Cały ekran to szara ramka oryginału, a czarne jest tylko pole gry w
+    // (FIELD_X, FIELD_Y). Rysujemy absolutnie — `clear` woła się przed
+    // translacją do układu pola.
     clear() {
-      ctx.fillStyle = '#000';
+      ctx.fillStyle = ink('darkGray');
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-      ctx.fillStyle = HUD_BG_COLOR;
-      ctx.fillRect(FIELD_PX, 0, CANVAS_W - FIELD_PX, CANVAS_H);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(FIELD_X, FIELD_Y, FIELD_PX, FIELD_PX);
     },
 
     // Las rysujemy osobno, po encjach, żeby maskował czołgi.
