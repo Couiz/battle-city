@@ -20,6 +20,7 @@
 - Testy JS: `npm test` (node --test). Testy Rust: `cargo test --manifest-path crates/tank-core/Cargo.toml`.
 - Pliki źródłowe JS wymienione w zadaniach portu są **specyfikacją zachowania** — przy każdej wątpliwości rozstrzyga kod JS, nie intuicja.
 - `pkg/` (wynik wasm-pack) jest artefaktem budowania — trafia do `.gitignore`, nie do repo.
+- Bazą planu jest main **po scaleniu** gałęzi `worktree-battle-city-fidelity` (commit `651645e`): logika zawiera efekt `score` (wyskakująca liczba punktów, stała `SCORE_POPUP_MS`), mapy w `js/levels-data.js` są wersją wierną oryginałowi, a warstwa prezentacji ma geometrię 256×224 i moduły `js/sprites/`. Testy wierności (`tests/fidelity.test.js` + manifest) nie dotykają logiki i muszą przechodzić po każdym zadaniu integracyjnym.
 
 ---
 
@@ -338,6 +339,8 @@ pub const PLAYER_SPAWN: (f64, f64) = (8.0 * CELL, 24.0 * CELL);
 pub const ENEMY_SPAWNS: [(f64, f64); 3] = [(0.0, 0.0), (12.0 * CELL, 0.0), (24.0 * CELL, 0.0)];
 
 pub const POWERUP_POINTS: u32 = 500;
+// Jak długo nad wrakiem (albo bonusem) wisi biała liczba punktów.
+pub const SCORE_POPUP_MS: f64 = 600.0;
 
 pub const BULLET_SPEED: f64 = 0.18;
 pub const BULLET_SPEED_FAST: f64 = 0.27;
@@ -1469,7 +1472,7 @@ git commit -m "feat(core): spawner i AI wrogów"
 - Produces:
   - `game::Phase { Playing, Cleared, Gameover }` z `as_str() -> &'static str` (`"playing"` / `"cleared"` / `"gameover"`)
   - `game::Controls { dir: Option<Dir>, shoot: bool }`
-  - `game::Effect { kind: EffectKind, x: f64, y: f64, ms_left: f64 }`, `game::EffectKind { Boom, BigBoom }`
+  - `game::Effect { kind: EffectKind, value: u32, x: f64, y: f64, ms_left: f64 }`, `game::EffectKind { Boom, BigBoom, Score }` — `value` to liczba punktów dla `Score`, `0` dla wybuchów (JS w efektach boom nie ma pola `value`)
   - `game::Kills { basic: u32, fast: u32, power: u32, armor: u32 }`
   - `game::GameState { rng: Mulberry32, stage_index: u32, level: Level, spawner: Spawner, score: u32, lives: i32, tanks: Vec<Tank>, bullets: Vec<Bullet>, powerups: Vec<Powerup>, effects: Vec<Effect>, sounds: Vec<&'static str>, eagle_alive: bool, freeze_ms: f64, shovel_ms: f64, shovel_restore: Option<Vec<(i32, i32, u8)>>, pending_powerup: bool, elapsed_ms: f64, kills: Kills, phase: Phase, phase_ms: f64, controls: Controls, respawn_ms: f64, next_tank_id: u32 }`
   - `game::create_game_state(stage_index: u32, seed: u32) -> GameState` — gracz zawsze pod indeksem 0, `id = 1`
@@ -1483,7 +1486,7 @@ git commit -m "feat(core): spawner i AI wrogów"
   - `powerup::PowerupKind { Star, Grenade, Helmet, Clock, Shovel, TankUp }` z `as_str()` (`"star"`, `"grenade"`, `"helmet"`, `"clock"`, `"shovel"`, `"tank"`) — kolejność losowania jak `POWERUP_KINDS` w JS
   - `powerup::Powerup { kind: PowerupKind, rect: Rect, taken: bool }`
   - `powerup::random_powerup_spot(&Level, rng) -> Option<(f64, f64)>` (500 prób, dozwolone EMPTY/FOREST/ICE, blok 2×2)
-  - `powerup::{drop_powerup, apply_powerup, update_shovel}` — działają na `&mut GameState`
+  - `powerup::{drop_powerup, apply_powerup, update_shovel}` — działają na `&mut GameState`; `apply_powerup(state, kind, x: f64, y: f64)` — współrzędne podniesionego bonusu, z których wyskakuje liczba punktów (sygnatura po zmianach z gałęzi fidelity)
 
 **Punkty zapalne portu `tick` (kolejność musi być identyczna z `js/game.js` — to jest serce replayów):**
 1. `sounds.clear()`; `phase_ms += dt`; jeśli `phase != Playing` → return; `elapsed_ms += dt`; `player.move_dir = controls.dir`.
@@ -1496,14 +1499,14 @@ git commit -m "feat(core): spawner i AI wrogów"
 8. Pętla pocisków po indeksach; zdarzenia aplikowane **natychmiast po** każdym pocisku (`apply_bullet_event` z rectem pocisku); potem `bullets.retain(!dead)`.
 9. `pending_powerup && drop_powerup` → dźwięk `powerup-appear`.
 10. Zanik `freeze_ms`; `update_shovel` (przywrócenie muru z migawki przy zejściu do zera).
-11. Zbieranie power-upów (pomijane gdy `taken` albo martwy gracz); `powerups.retain(!taken)`.
+11. Zbieranie power-upów (pomijane gdy `taken` albo martwy gracz); `apply_powerup` dostaje `powerup.rect.x/y`; `powerups.retain(!taken)`.
 12. Zanik efektów i `effects.retain(ms_left > 0)`.
 13. `tanks.retain(side == Player || !dead)`.
 14. Najpierw `is_game_over` (priorytet przegranej), potem `is_stage_cleared`.
 
-`apply_bullet_event` — port `applyBulletEvent`: Eagle → `eagle_alive = false`, efekt BigBoom (x−8, y−8, 400 ms), dźwięk `base-destroyed`; Brick/Steel/BulletClash → efekt Boom (x−6, y−6, 150 ms) + dźwięk `hit-brick`/`hit-steel` (clash bez dźwięku); Tank → jeśli `hit_tank` zwróci false → Boom + `hit-steel`. `hit_tank`: false gdy dead/`spawn_blink_ms > 0`/tarcza; `armor_hits -= 1`; śmierć dopiero przy zejściu do zera → `destroy_tank`. `destroy_tank` (port `kill.js`): efekt Boom na rogu czołgu (150 ms), dźwięk `explode-player`/`explode-enemy`; gracz → `lives -= 1`, `respawn_ms = RESPAWN_DELAY_MS`; wróg → `kills`, punkty `kill_points`, `flashing` → `pending_powerup = true`.
+`apply_bullet_event` — port `applyBulletEvent`: Eagle → `eagle_alive = false`, efekt BigBoom (x−8, y−8, 400 ms), dźwięk `base-destroyed`; Brick/Steel/BulletClash → efekt Boom (x−6, y−6, 150 ms) + dźwięk `hit-brick`/`hit-steel` (clash bez dźwięku); Tank → jeśli `hit_tank` zwróci false → Boom + `hit-steel`. `hit_tank`: false gdy dead/`spawn_blink_ms > 0`/tarcza; `armor_hits -= 1`; śmierć dopiero przy zejściu do zera → `destroy_tank`. `destroy_tank` (port `kill.js` w wersji po fidelity): efekt Boom na rogu czołgu (150 ms), dźwięk `explode-player`/`explode-enemy`; gracz → `lives -= 1`, `respawn_ms = RESPAWN_DELAY_MS`; wróg → `kills`, punkty `kill_points`, dodatkowo efekt `Score { value: kill_points(kind) }` na rogu wraku z `ms_left = SCORE_POPUP_MS`, `flashing` → `pending_powerup = true`. Kolejność pushowania efektów jak w JS: najpierw Boom, po punktach Score.
 
-`apply_powerup` — port z `powerup.js`: `score += 500`; Star → upgrade; Grenade → `destroy_tank` dla każdego żywego wroga bez `spawn_blink_ms` (pancerz nie chroni); Helmet → `give_shield(SHIELD_MS)`; Clock → `freeze_ms = CLOCK_FREEZE_MS` + `frozen_ms` żywym wrogom; Shovel → migawka `wall_cells` **tylko gdy** `shovel_ms <= 0`, potem stal na wszystkich `wall_cells`, `shovel_ms = SHOVEL_MS`; TankUp → `lives += 1`. Dźwięk `extra-life` dla TankUp, inaczej `powerup-take`.
+`apply_powerup` — port z `powerup.js` (wersja po fidelity): `score += 500` i **od razu** efekt `Score { value: POWERUP_POINTS }` na (x, y) bonusu z `ms_left = SCORE_POPUP_MS` — przed rozgałęzieniem po rodzaju; Star → upgrade; Grenade → `destroy_tank` dla każdego żywego wroga bez `spawn_blink_ms` (pancerz nie chroni); Helmet → `give_shield(SHIELD_MS)`; Clock → `freeze_ms = CLOCK_FREEZE_MS` + `frozen_ms` żywym wrogom; Shovel → migawka `wall_cells` **tylko gdy** `shovel_ms <= 0`, potem stal na wszystkich `wall_cells`, `shovel_ms = SHOVEL_MS`; TankUp → `lives += 1`. Dźwięk `extra-life` dla TankUp, inaczej `powerup-take`.
 
 `start_stage` — port: nowa mapa/spawner, czyszczenie list, `kills` wyzerowane, `tanks = [player]`, `sounds = ["stage-start"]`, `place_player_at_spawn` (tier zostaje!). `kill_points`: dopisz do `constants.rs` `pub fn kill_points(kind: Kind) -> u32` (basic 100, fast 200, power 300, armor 400, player 0) — albo umieść w `game.rs`, żeby `constants.rs` nie zależał od `tank.rs`; wybierz `game.rs`.
 
@@ -1562,7 +1565,7 @@ git commit -m "feat(core): stan gry, power-upy i pełny tick"
 4. `tanks`: u32 liczba, potem dla każdego (w kolejności listy): side u8 (player=0, enemy=1), kind u8 (player=0, basic=1, fast=2, power=3, armor=4), x f64, y f64, dir u8, move_dir u8 (255 = brak), moving u8, tread_phase u8, tread_ms f64, slide u8 (0/1) + przy 1: dir u8 + ms_left f64, dead u8, tier u8, shield_ms f64, frozen_ms f64, armor_hits i32, flashing u8, spawn_blink_ms f64, ai_turn_ms f64
 5. `bullets`: u32 liczba, potem x f64, y f64, dir u8, power u8, side u8
 6. `powerups`: u32 liczba, potem kind u8 (star=0, grenade=1, helmet=2, clock=3, shovel=4, tank=5), x f64, y f64
-7. `effects`: u32 liczba, potem kind u8 (boom=0, bigboom=1), x f64, y f64, ms_left f64
+7. `effects`: u32 liczba, potem kind u8 (boom=0, bigboom=1, score=2), value u32 (w JS `effect.value ?? 0` — wybuchy nie mają tego pola), x f64, y f64, ms_left f64
 8. `sounds`: u32 liczba, potem stringi
 9. `spawner`: `spawned_count` u32, `cooldown_ms` f64, pozostała kolejka: u32 liczba + kind u8 każdego
 
@@ -1721,7 +1724,7 @@ git commit -m "test(core): złote replaye JS-Rust z identycznymi hashami"
   - `core.tick(dtMs: number)`
   - `core.start_stage(stageIndex: number)`
   - `core.snapshot() -> object` — kształt zgodny z dzisiejszym `state` JS (pola i nazwy niżej)
-  - Snapshot: `{ stageIndex, stageNumber, score, lives, eagleAlive, elapsedMs, phase: "playing"|"cleared"|"gameover", remainingEnemies, pendingPowerup, kills: {basic,fast,power,armor}, level: { stage, cells: Uint8Array }, tanks: [{ side: "player"|"enemy", kind: "player"|"basic"|"fast"|"power"|"armor", rect: {x,y,w,h}, dir: 0-3, moving, treadPhase, tier, shieldMs, frozenMs, spawnBlinkMs, flashing, dead }], bullets: [{ rect: {x,y,w,h}, dir }], powerups: [{ kind: "star"|…|"tank", rect }], effects: [{ kind: "boom"|"bigboom", x, y, msLeft }], sounds: string[] }`
+  - Snapshot: `{ stageIndex, stageNumber, score, lives, eagleAlive, elapsedMs, phase: "playing"|"cleared"|"gameover", remainingEnemies, pendingPowerup, kills: {basic,fast,power,armor}, level: { stage, cells: Uint8Array }, tanks: [{ side: "player"|"enemy", kind: "player"|"basic"|"fast"|"power"|"armor", rect: {x,y,w,h}, dir: 0-3, moving, treadPhase, tier, shieldMs, frozenMs, spawnBlinkMs, flashing, dead }], bullets: [{ rect: {x,y,w,h}, dir }], powerups: [{ kind: "star"|…|"tank", rect }], effects: [{ kind: "boom"|"bigboom"|"score", value, x, y, msLeft }], sounds: string[] }` — `value` jest potrzebne rendererowi do rysowania wyskakującej liczby punktów
 
 - [ ] **Step 1: Dopisz zależności featura `wasm`**
 
@@ -1936,7 +1939,7 @@ app.state = createGameState({
 });
 ```
 
-`js/hud.js` — usuń importy z `enemy-ai.js` i `game.js`; w `draw`: `const left = state.remainingEnemies;` oraz `String(state.stageNumber)`.
+`js/hud.js` — usuń importy z `enemy-ai.js` i `game.js` (linie 4–5); w `draw`: `enemyIconLayout(state.remainingEnemies)` zamiast wywołania `remainingEnemies(state.spawner, state.tanks)` (linia 46) oraz `String(state.stageNumber)` zamiast `String(stageNumber(state))` (linia 57).
 
 `js/main.js` — na górze:
 
@@ -1969,7 +1972,7 @@ export function loadCore() {
 - Usuń osiem plików testów logiki wymienionych w **Files**.
 
 Run: `npm run build:wasm && npm test`
-Expected: PASS (audio, constants, hud, input, level, renderer, screens, sprites, storage).
+Expected: PASS (audio, constants, fidelity, hud, input, level, renderer, screens, sprites, storage). `tests/fidelity.test.js` z manifestem nie dotyka logiki (mrozi paletę, sprite'y i mapy z `js/levels-data.js`, który zostaje) — musi przejść bez modyfikacji.
 
 - [ ] **Step 4: Weryfikacja ręczna w przeglądarce**
 
