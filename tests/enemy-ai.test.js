@@ -178,15 +178,49 @@ test('wróg pojawia się w jednym z trzech punktów startowych z migotaniem', ()
 
 test('zablokowany punkt startowy odracza pojawienie się', () => {
   const level = parseLevel(mapText(), 1);
-  const spawner = createSpawner(MIX, 1, () => 0);   // zawsze pierwszy punkt
+  // Cykl startuje od środkowego punktu, więc to jego blokujemy.
+  const spawner = createSpawner(MIX, 1, seededRng([0.5]));
   const blocker = createTank({
     side: 'enemy', kind: 'basic',
-    x: ENEMY_SPAWNS[0].x, y: ENEMY_SPAWNS[0].y, dir: DIR.DOWN,
+    x: ENEMY_SPAWNS[1].x, y: ENEMY_SPAWNS[1].y, dir: DIR.DOWN,
   });
   assert.equal(trySpawn(spawner, level, [blocker], 10000), null);
   assert.equal(spawner.spawnedCount, 0);
   blocker.dead = true;
   assert.ok(trySpawn(spawner, level, [blocker], 10000));
+});
+
+test('punkty spawnu idą cyklicznie: środek, prawy, lewy — jak w oryginale', () => {
+  // $E37C: indeks jest inkrementowany PRZED użyciem i startuje z 0,
+  // więc pierwszy wróg wyjeżdża ze środka, nie z lewej.
+  const level = parseLevel(mapText(), 1);
+  const spawner = createSpawner(MIX, 1, seededRng([0.5]));
+  const tanks = [];
+  const expected = [ENEMY_SPAWNS[1], ENEMY_SPAWNS[2], ENEMY_SPAWNS[0], ENEMY_SPAWNS[1]];
+  for (const point of expected) {
+    const tank = trySpawn(spawner, level, tanks, spawnIntervalMs(1));
+    assert.equal(tank.rect.x, point.x);
+    assert.equal(tank.rect.y, point.y);
+    // Zabieramy czołg z planszy, żeby nie blokował kolejnego punktu
+    // i nie dobijał do limitu na ekranie.
+    tank.dead = true;
+    tanks.push(tank);
+  }
+});
+
+test('zablokowany punkt spawnu nie przesuwa cyklu', () => {
+  const level = parseLevel(mapText(), 1);
+  const spawner = createSpawner(MIX, 1, seededRng([0.5]));
+  // Czołg okupuje środkowy punkt — pierwszy w cyklu.
+  const blocker = createTank({
+    side: 'enemy', kind: 'basic', x: ENEMY_SPAWNS[1].x, y: ENEMY_SPAWNS[1].y, dir: DIR.DOWN,
+  });
+  const tanks = [blocker];
+  assert.equal(trySpawn(spawner, level, tanks, spawnIntervalMs(1)), null);
+  // Po zwolnieniu punktu spawn wychodzi wciąż ze środka.
+  blocker.dead = true;
+  const tank = trySpawn(spawner, level, tanks, spawnIntervalMs(1));
+  assert.equal(tank.rect.x, ENEMY_SPAWNS[1].x);
 });
 
 test('hasLineOfFire wykrywa cel w linii strzału', () => {

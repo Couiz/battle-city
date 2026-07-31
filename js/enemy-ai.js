@@ -35,6 +35,9 @@ export function createSpawner(mix, stageNumber, rng = Math.random) {
     cooldownMs: 0,
     // Tempo wjazdu kolejnych wrogów zależy od etapu, jak w oryginale.
     intervalMs: spawnIntervalMs(stageNumber),
+    // Cykl punktów spawnu jak w oryginale ($E37C): inkrement przed użyciem,
+    // start od 0 — pierwszy wróg wyjeżdża więc ze środka planszy.
+    spawnPointIndex: 0,
   };
 }
 
@@ -51,10 +54,13 @@ export function trySpawn(spawner, level, tanks, dtMs) {
   const alive = tanks.filter((t) => t.side === 'enemy' && !t.dead).length;
   if (alive >= MAX_ENEMIES_ON_FIELD) return null;
 
-  const point = ENEMY_SPAWNS[Math.floor(spawner.rng() * ENEMY_SPAWNS.length) % ENEMY_SPAWNS.length];
+  const nextIndex = (spawner.spawnPointIndex + 1) % ENEMY_SPAWNS.length;
+  const point = ENEMY_SPAWNS[nextIndex];
   const rect = { x: point.x, y: point.y, w: TANK_PX, h: TANK_PX };
-  // Zajęty punkt startowy — próbujemy ponownie w następnym kroku.
+  // Zajęty punkt startowy — próbujemy ponownie w następnym kroku,
+  // nie przesuwając cyklu (oryginał przesuwa indeks dopiero przy udanym spawnie).
   if (tankBlocked(rect, level) || firstTankOverlap(rect, tanks, null)) return null;
+  spawner.spawnPointIndex = nextIndex;
 
   const kind = spawner.queue[spawner.spawnedCount];
   spawner.spawnedCount += 1;
