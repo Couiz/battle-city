@@ -46,8 +46,11 @@ hyperpowers_test/
 Serce projektu: czysta funkcja `tick(stan, wejścia) → stan`.
 
 - Deterministyczna: seedowany RNG (istniejący JS już wstrzykuje RNG w `createGameState`,
-  wzorzec przenosi się wprost). Pozycje i prędkości na liczbach całkowitych/stałoprzecinkowych,
-  nie na f64 — determinizm bez pułapek zmiennoprzecinkowych.
+  wzorzec przenosi się wprost). Pozycje i prędkości na f64 z wiernym odwzorowaniem semantyki
+  liczbowej JS (w tym `Math.round`). Logika używa wyłącznie operacji dokładnie zdefiniowanych
+  przez IEEE 754 (`+ − × ÷ floor ceil round min max`), które dają bitowo identyczne wyniki
+  w natywnym Rust i w WASM — determinizm serwer↔klient bez konwersji na arytmetykę
+  stałoprzecinkową, a złote replaye JS↔Rust mogą wymagać identycznych hashy.
 - Krokowa: stały tick 60 Hz (zgodny z obecnym `TICK_MS`), zero zależności od czasu
   systemowego, sieci i renderowania.
 - Zakres: ruch czołgów, kolizje, pociski, AI wrogów, power-upy, stan planszy i terenu,
