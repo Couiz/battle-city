@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CELL, GRID, DIR, TANK_PX, ENEMIES_PER_STAGE, MAX_ENEMIES_ON_FIELD,
-  ENEMY_SPAWNS, FLASHING_INDEXES, SPAWN_BLINK_MS, spawnIntervalMs,
+  ENEMY_SPAWNS, FLASHING_INDEXES, SPAWN_BLINK_MS, spawnIntervalMs, AI_SHOOT_CHANCE,
 } from '../js/constants.js';
 import { parseLevel } from '../js/level.js';
 import { createTank, moveTank, updateTimers } from '../js/entities/tank.js';
 import {
   buildQueue, createSpawner, trySpawn, remainingEnemies,
-  updateEnemyAI, hasLineOfFire, chooseDirection,
+  updateEnemyAI, chooseDirection,
 } from '../js/enemy-ai.js';
 
 function mapText(overrides = {}) {
@@ -223,16 +223,6 @@ test('zablokowany punkt spawnu nie przesuwa cyklu', () => {
   assert.equal(tank.rect.x, ENEMY_SPAWNS[1].x);
 });
 
-test('hasLineOfFire wykrywa cel w linii strzału', () => {
-  const tank = createTank({ side: 'enemy', kind: 'basic', x: 0, y: 0, dir: DIR.DOWN });
-  assert.equal(hasLineOfFire(tank, { x: 0, y: 100, w: TANK_PX, h: TANK_PX }), true);
-  assert.equal(hasLineOfFire(tank, { x: 100, y: 100, w: TANK_PX, h: TANK_PX }), false);
-  // Cel za plecami nie jest w linii strzału.
-  assert.equal(hasLineOfFire(tank, { x: 0, y: -100, w: TANK_PX, h: TANK_PX }), false);
-  tank.dir = DIR.RIGHT;
-  assert.equal(hasLineOfFire(tank, { x: 100, y: 0, w: TANK_PX, h: TANK_PX }), true);
-});
-
 test('chooseDirection nie wybiera kierunku prowadzącego w ścianę', () => {
   // Czołg w korytarzu otwartym tylko w dół.
   const level = parseLevel(mapText(Object.fromEntries([
@@ -255,14 +245,29 @@ test('AI zmienia kierunek po napotkaniu przeszkody', () => {
   assert.notEqual(tank.moveDir, DIR.UP);
 });
 
-test('AI strzela, gdy cel jest w linii ognia', () => {
+// Oryginał ($E174) losuje strzał raz na klatkę (`random & $1F == 0`) i nie zna
+// reguły „widzę cel, więc strzelam”. Gwarantowany strzał przy linii ognia dawał
+// wrogowi przy ścianie strzał w każdym ticku — pocisk ginął od razu, zwalniając
+// jedyną bramkę, czyli limit pocisków w locie.
+test('linia ognia nie gwarantuje strzału — decyduje wyłącznie losowanie', () => {
   const level = parseLevel(mapText(), 1);
   const tank = createTank({ side: 'enemy', kind: 'basic', x: 12 * CELL, y: 4 * CELL, dir: DIR.DOWN });
   tank.moving = true;
+  // Cel dokładnie przed lufą.
   const target = { x: 12 * CELL, y: 20 * CELL, w: TANK_PX, h: TANK_PX };
-  // rng = 1 wyklucza losowy strzał, więc trafienie wynika z linii ognia.
-  const result = updateEnemyAI(tank, level, target, () => 1, 16);
-  assert.equal(result.shoot, true);
+  // Losowanie na progu: 1/32 nie jest mniejsze od 1/32, więc strzału nie ma.
+  assert.equal(updateEnemyAI(tank, level, target, () => AI_SHOOT_CHANCE, 16).shoot, false);
+  // Ta sama pozycja, losowanie poniżej progu — strzał wychodzi.
+  assert.equal(updateEnemyAI(tank, level, target, () => 0, 16).shoot, true);
+});
+
+test('AI strzela z losowania także bez celu przed lufą', () => {
+  const level = parseLevel(mapText(), 1);
+  const tank = createTank({ side: 'enemy', kind: 'basic', x: 12 * CELL, y: 4 * CELL, dir: DIR.DOWN });
+  tank.moving = true;
+  // Cel za plecami — poza linią ognia.
+  const target = { x: 12 * CELL, y: 0, w: TANK_PX, h: TANK_PX };
+  assert.equal(updateEnemyAI(tank, level, target, () => 0, 16).shoot, true);
 });
 
 test('AI nie działa dla zamrożonego wroga', () => {

@@ -73,19 +73,6 @@ export function trySpawn(spawner, level, tanks, dtMs) {
   return tank;
 }
 
-// Cel jest w linii ognia, gdy leży przed czołgiem i pokrywa się z jego osią.
-export function hasLineOfFire(tank, targetRect) {
-  const vec = DIR_VEC[tank.dir];
-  const overlapsAxis = vec.x === 0
-    ? targetRect.x < tank.rect.x + tank.rect.w && tank.rect.x < targetRect.x + targetRect.w
-    : targetRect.y < tank.rect.y + tank.rect.h && tank.rect.y < targetRect.y + targetRect.h;
-  if (!overlapsAxis) return false;
-  if (vec.x > 0) return targetRect.x > tank.rect.x;
-  if (vec.x < 0) return targetRect.x < tank.rect.x;
-  if (vec.y > 0) return targetRect.y > tank.rect.y;
-  return targetRect.y < tank.rect.y;
-}
-
 function canGo(tank, level, tanks, dir) {
   const vec = DIR_VEC[dir];
   const probe = {
@@ -133,6 +120,9 @@ export function updateEnemyAI(tank, level, targetRect, rng = Math.random, dtMs =
     tank.aiTurnMs = AI_TURN_MIN_MS + rng() * (AI_TURN_MAX_MS - AI_TURN_MIN_MS);
   }
 
-  const shoot = hasLineOfFire(tank, targetRect) || rng() < AI_SHOOT_CHANCE;
-  return { shoot };
+  // Jak w oryginale ($E174): jedno losowanie na klatkę, `random & $1F == 0`,
+  // czyli 1/32. Linia ognia nie daje żadnej premii — bez tego wróg przyparty do
+  // ściany strzelałby w każdym ticku, bo pocisk ginący od razu zwalnia jedyną
+  // bramkę, czyli limit pocisków w locie.
+  return { shoot: rng() < AI_SHOOT_CHANCE };
 }
