@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CELL, GRID, DIR, TANK_PX, ENEMIES_PER_STAGE, MAX_ENEMIES_ON_FIELD,
-  ENEMY_SPAWNS, FLASHING_INDEXES, SPAWN_BLINK_MS,
+  ENEMY_SPAWNS, FLASHING_INDEXES, SPAWN_BLINK_MS, spawnIntervalMs,
 } from '../js/constants.js';
 import { parseLevel } from '../js/level.js';
 import { createTank, moveTank, updateTimers } from '../js/entities/tank.js';
@@ -51,7 +51,7 @@ test('kolejka ma dokładnie 20 wrogów w proporcjach z mieszanki', () => {
 
 test('spawner wypuszcza maksymalnie czterech wrogów naraz', () => {
   const level = parseLevel(mapText(), 1);
-  const spawner = createSpawner(MIX, seededRng([0.1, 0.5, 0.9]));
+  const spawner = createSpawner(MIX, 1, seededRng([0.1, 0.5, 0.9]));
   const tanks = [];
   for (let i = 0; i < 400; i += 1) {
     const tank = trySpawn(spawner, level, tanks, 100);
@@ -71,7 +71,7 @@ test('spawner wypuszcza maksymalnie czterech wrogów naraz', () => {
 test('czterech wrogów prowadzonych przez AI mieści się na planszy naraz', () => {
   const level = parseLevel(mapText(), 1);
   const rng = mulberry32(20260730);
-  const spawner = createSpawner(MIX, rng);
+  const spawner = createSpawner(MIX, 1, rng);
   const target = { x: 12 * CELL, y: 24 * CELL, w: TANK_PX, h: TANK_PX };
   const tanks = [];
   let maxAlive = 0;
@@ -104,12 +104,12 @@ test('mieszanka nie sumująca się do 20 jest błędem danych planszy', () => {
   const expected = new RegExp(`sumuje się do 13, oczekiwano ${ENEMIES_PER_STAGE}`);
   assert.throws(() => buildQueue({ basic: 10, fast: 3 }, seededRng([0.5])), expected);
   // Ten sam błąd musi wyjść przy tworzeniu spawnera, a nie dopiero przy spawnie.
-  assert.throws(() => createSpawner({ basic: 10, fast: 3 }, seededRng([0.5])), expected);
+  assert.throws(() => createSpawner({ basic: 10, fast: 3 }, 1, seededRng([0.5])), expected);
 });
 
 test('po zniszczeniu wroga spawner wypuszcza następnego', () => {
   const level = parseLevel(mapText(), 1);
-  const spawner = createSpawner(MIX, seededRng([0.1, 0.5, 0.9]));
+  const spawner = createSpawner(MIX, 1, seededRng([0.1, 0.5, 0.9]));
   const tanks = [];
   for (let i = 0; i < 400; i += 1) {
     const tank = trySpawn(spawner, level, tanks, 100);
@@ -123,7 +123,7 @@ test('po zniszczeniu wroga spawner wypuszcza następnego', () => {
 
 test('spawner kończy pracę po 20 wrogach', () => {
   const level = parseLevel(mapText(), 1);
-  const spawner = createSpawner(MIX, seededRng([0.5]));
+  const spawner = createSpawner(MIX, 1, seededRng([0.5]));
   const tanks = [];
   for (let i = 0; i < 5000; i += 1) {
     const tank = trySpawn(spawner, level, tanks, 100);
@@ -135,7 +135,7 @@ test('spawner kończy pracę po 20 wrogach', () => {
 
 test('remainingEnemies liczy niewypuszczonych i żywych', () => {
   const level = parseLevel(mapText(), 1);
-  const spawner = createSpawner(MIX, seededRng([0.5]));
+  const spawner = createSpawner(MIX, 1, seededRng([0.5]));
   const tanks = [];
   assert.equal(remainingEnemies(spawner, tanks), ENEMIES_PER_STAGE);
   const tank = trySpawn(spawner, level, tanks, 10000);
@@ -147,7 +147,7 @@ test('remainingEnemies liczy niewypuszczonych i żywych', () => {
 
 test('czwarty, jedenasty i osiemnasty wróg jest błyskający', () => {
   const level = parseLevel(mapText(), 1);
-  const spawner = createSpawner(MIX, seededRng([0.5]));
+  const spawner = createSpawner(MIX, 1, seededRng([0.5]));
   const tanks = [];
   const flashing = [];
   for (let i = 0; i < 5000; i += 1) {
@@ -161,9 +161,14 @@ test('czwarty, jedenasty i osiemnasty wróg jest błyskający', () => {
   assert.deepEqual(flashing, FLASHING_INDEXES);
 });
 
+test('spawner używa interwału z formuły etapu, nie stałej', () => {
+  const spawner = createSpawner(MIX, 35, seededRng([0.5]));
+  assert.equal(spawner.intervalMs, spawnIntervalMs(35));
+});
+
 test('wróg pojawia się w jednym z trzech punktów startowych z migotaniem', () => {
   const level = parseLevel(mapText(), 1);
-  const spawner = createSpawner(MIX, seededRng([0.5]));
+  const spawner = createSpawner(MIX, 1, seededRng([0.5]));
   const tank = trySpawn(spawner, level, [], 10000);
   const positions = ENEMY_SPAWNS.map((p) => `${p.x},${p.y}`);
   assert.ok(positions.includes(`${tank.rect.x},${tank.rect.y}`));
@@ -173,7 +178,7 @@ test('wróg pojawia się w jednym z trzech punktów startowych z migotaniem', ()
 
 test('zablokowany punkt startowy odracza pojawienie się', () => {
   const level = parseLevel(mapText(), 1);
-  const spawner = createSpawner(MIX, () => 0);   // zawsze pierwszy punkt
+  const spawner = createSpawner(MIX, 1, () => 0);   // zawsze pierwszy punkt
   const blocker = createTank({
     side: 'enemy', kind: 'basic',
     x: ENEMY_SPAWNS[0].x, y: ENEMY_SPAWNS[0].y, dir: DIR.DOWN,

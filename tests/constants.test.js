@@ -6,6 +6,7 @@ import {
   TILE, DIR, DIR_VEC, PLAYER_SPAWN, ENEMY_SPAWNS, KILL_POINTS,
   pxPerFrame, frames, SPEED, BULLET_SPEED, BULLET_SPEED_FAST,
   SHIELD_MS, SPAWN_SHIELD_MS, CLOCK_FREEZE_MS, SHOVEL_MS, AI_SHOOT_CHANCE,
+  spawnIntervalMs,
 } from '../js/constants.js';
 
 test('wymiary pola gry wynikają z rozmiaru komórki i siatki', () => {
@@ -91,4 +92,13 @@ test('timery bonusów i tarcz odpowiadają oryginałowi NES', () => {
   assert.equal(SPAWN_SHIELD_MS, frames(192));
   // Wrogowie: szansa strzału random & $1F == 0 → 1/32 na klatkę ($E174).
   assert.equal(AI_SHOOT_CHANCE, 1 / 32);
+});
+
+test('interwał spawnu wrogów maleje z numerem etapu jak w oryginale', () => {
+  // $C39C-$C3A7: interwał = 190 − 4×etap klatek; etapy 36+ liczą się jak 35.
+  assert.equal(spawnIntervalMs(1), frames(186));   // 3100 ms
+  assert.equal(spawnIntervalMs(20), frames(110));
+  assert.equal(spawnIntervalMs(35), frames(50));   // ≈833 ms
+  assert.equal(spawnIntervalMs(36), spawnIntervalMs(35));
+  assert.equal(spawnIntervalMs(100), spawnIntervalMs(35));
 });

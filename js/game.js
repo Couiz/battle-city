@@ -96,7 +96,7 @@ export function createGameState({ stageIndex = 0, rng = Math.random } = {}) {
     rng,
     stageIndex,
     level: parseLevel(STAGE_MAPS[mapIndex], stageLabel(stageIndex)),
-    spawner: createSpawner(STAGE_ENEMY_MIX[mapIndex], rng),
+    spawner: createSpawner(STAGE_ENEMY_MIX[mapIndex], stageLabel(stageIndex), rng),
     score: 0,
     lives: PLAYER_LIVES,
     player,
@@ -190,7 +190,7 @@ export function startStage(state, stageIndex) {
   const mapIndex = stageIndex % STAGE_MAPS.length;
   state.stageIndex = stageIndex;
   state.level = parseLevel(STAGE_MAPS[mapIndex], (stageIndex % STAGE_COUNT) + 1);
-  state.spawner = createSpawner(STAGE_ENEMY_MIX[mapIndex], state.rng);
+  state.spawner = createSpawner(STAGE_ENEMY_MIX[mapIndex], stageLabel(stageIndex), state.rng);
   state.bullets = [];
   state.powerups = [];
   state.effects = [];

@@ -1,6 +1,6 @@
 import {
   DIR, DIR_VEC, TANK_PX, CELL, ENEMIES_PER_STAGE, MAX_ENEMIES_ON_FIELD,
-  ENEMY_SPAWNS, FLASHING_INDEXES, SPAWN_BLINK_MS, SPAWN_INTERVAL_MS,
+  ENEMY_SPAWNS, FLASHING_INDEXES, SPAWN_BLINK_MS, spawnIntervalMs,
   AI_TURN_MIN_MS, AI_TURN_MAX_MS, AI_SHOOT_CHANCE, AI_TARGET_BIAS,
 } from './constants.js';
 import { createTank } from './entities/tank.js';
@@ -27,12 +27,14 @@ export function buildQueue(mix, rng = Math.random) {
   return queue;
 }
 
-export function createSpawner(mix, rng = Math.random) {
+export function createSpawner(mix, stageNumber, rng = Math.random) {
   return {
     rng,
     queue: buildQueue(mix, rng),
     spawnedCount: 0,
     cooldownMs: 0,
+    // Tempo wjazdu kolejnych wrogów zależy od etapu, jak w oryginale.
+    intervalMs: spawnIntervalMs(stageNumber),
   };
 }
 
@@ -56,7 +58,7 @@ export function trySpawn(spawner, level, tanks, dtMs) {
 
   const kind = spawner.queue[spawner.spawnedCount];
   spawner.spawnedCount += 1;
-  spawner.cooldownMs = SPAWN_INTERVAL_MS;
+  spawner.cooldownMs = spawner.intervalMs;
 
   const tank = createTank({ side: 'enemy', kind, x: point.x, y: point.y, dir: DIR.DOWN });
   tank.spawnBlinkMs = SPAWN_BLINK_MS;

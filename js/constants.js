@@ -107,7 +107,11 @@ export const SHOVEL_MS = frames(1280);       // łopata: 20 × 64 klatki ($E9FB)
 // Numery kolejnych wrogów na planszy, którzy upuszczają bonus (licząc od 1).
 export const FLASHING_INDEXES = [4, 11, 18];
 export const SPAWN_BLINK_MS = 1000;
-export const SPAWN_INTERVAL_MS = 3000;
+// Interwał spawnu wrogów wg oryginału ($C39C-$C3A7): 190 − 4×etap klatek,
+// od etapu 36 wzwyż jak dla etapu 35. W trybie 1P bez korekty −20 klatek za 2P.
+export function spawnIntervalMs(stageNumber) {
+  return frames(190 - 4 * Math.min(stageNumber, 35));
+}
 export const AI_TURN_MIN_MS = 500;    // minimalny czas jazdy w jednym kierunku
 export const AI_TURN_MAX_MS = 2500;
 export const AI_SHOOT_CHANCE = 1 / 32;  // $E174: random & $1F == 0, raz na klatkę
