@@ -54,6 +54,21 @@ zapisuje się w `localStorage` przeglądarki (klucz `tank1990.hiscore`) i widać
 tytułowym; brak dostępu do `localStorage` (tryb prywatny) nie psuje gry, rekord żyje wtedy
 tylko do końca sesji.
 
+## Ekrany
+
+Ekran tytułowy odtwarza układ oryginału: górną linię `I- 00  HI- <rekord>`, ceglane logo
+`BATTLE CITY` (bitmapa 188×68 px w `js/sprites/title.js`, zdjęta piksel po pikselu z referencji)
+i menu z kursorem w kształcie czołgu gracza. W miejscu oryginalnych pozycji
+`1 PLAYER / 2 PLAYERS / CONSTRUCTION` — trybu dwuosobowego ani edytora plansz tu nie ma — stoją
+tą samą czcionką i w tym samym rytmie start gry, wybór planszy startowej i przypomnienie
+o wyciszeniu. Trzech dolnych linii oryginału (logo i nota prawna Namco) świadomie nie
+odtwarzamy: to cudzy znak towarowy.
+
+Kurtyna między planszami zasuwa się dwiema szarymi zasłonami skokami po 8 px i pokazuje
+`STAGE N` czarną czcionką. Podsumowanie planszy trzyma kolumny oryginału: `HI-SCORE`
+z wartością, numer planszy, `I-PLAYER` z wynikiem, cztery wiersze zestrzeleń z ikonami czołgów
+i sumę pod kreską. `PAUSE` i `GAME OVER` są czerwone, jak w oryginale.
+
 ## Plansze
 
 Mapy wszystkich 35 plansz to dane tekstowe w `js/levels-data.js` — jeden znak odpowiada jednej

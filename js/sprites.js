@@ -5,6 +5,7 @@ import { TANK_DIRECTIONAL } from './sprites/tanks.js';
 import { TERRAIN_BITMAPS } from './sprites/terrain.js';
 import { EFFECT_BITMAPS, BULLET_DIRECTIONAL } from './sprites/effects.js';
 import { POWERUP_BITMAPS } from './sprites/powerups.js';
+import { TITLE_BITMAPS } from './sprites/title.js';
 
 export { PALETTE };
 
@@ -45,7 +46,15 @@ export const BITMAPS = {
   ...EFFECT_BITMAPS,
   ...POWERUP_BITMAPS,
   ...FONT_BITMAPS,
+  ...TITLE_BITMAPS,
 };
+
+// Bitmapy, których nie obracamy. Cała reszta arkusza to kwadraty 8/16/32 px, więc
+// cztery obroty kosztują tyle co nic — ale logo tytułowe ma 188×68 i jego obroty
+// dołożyłyby 512 px szerokości arkusza i podniosły jego wysokość z 68 do 188 px,
+// czyli trzykrotnie więcej pikseli do narysowania przy starcie. Logo stoi na
+// ekranie tytułowym w jednej pozycji i nigdy nie jest obracane.
+export const UNROTATED = new Set(Object.keys(TITLE_BITMAPS));
 
 // Sprite'y, dla których cztery kierunki to osobne rysunki z arkusza, a nie obroty
 // jednej klatki: nazwa → [góra, prawo, dół, lewo] (indeks = DIR / quarterTurns).
@@ -59,7 +68,8 @@ export function buildSpriteSheet(createCanvas) {
   let height = 0;
   const layout = [];
   for (const [name, bitmap] of Object.entries(BITMAPS)) {
-    for (let turns = 0; turns < 4; turns += 1) {
+    const turnCount = UNROTATED.has(name) ? 1 : 4;
+    for (let turns = 0; turns < turnCount; turns += 1) {
       const rotated = rotateBitmap(bitmap, turns);
       const { w, h } = bitmapSize(rotated);
       layout.push({ key: `${name}#${turns}`, bitmap: rotated, x, w, h });

@@ -1,14 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PALETTE, BITMAPS, DIRECTIONAL, rotateBitmap, bitmapSize, buildSpriteSheet, drawBitmap,
+  PALETTE, BITMAPS, DIRECTIONAL, UNROTATED,
+  rotateBitmap, bitmapSize, buildSpriteSheet, drawBitmap,
 } from '../js/sprites.js';
 import { INK, ink } from '../js/sprites/palette.js';
 
 const REQUIRED = [
   'tile-brick', 'tile-steel', 'tile-water-0', 'tile-water-1', 'tile-forest', 'tile-ice',
   'eagle', 'eagle-dead', 'shield-0', 'shield-1',
-  'hud-enemy', 'hud-player', 'hud-roman-1', 'hud-flag',
+  'hud-enemy', 'hud-player', 'hud-flag',
+  'title-logo',
   ...['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank'].map((p) => `powerup-${p}`),
   'boom-0', 'boom-1', 'boom-2', 'bigboom-0', 'bigboom-1',
   ...[0, 1, 2, 3].map((k) => `star-${k}`),
@@ -17,6 +19,9 @@ const REQUIRED = [
   // barwnych (czarny na pasku HUD, czerwony PAUSE/GAME OVER, pomarańczowe punkty).
   ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `glyph-white-${c}`),
   'glyph-white--', 'glyph-black-0', 'glyph-red-A', 'glyph-orange-A',
+  // Rzymska jedynka: czarna w pasku HUD, biała w górnej linii ekranu tytułowego,
+  // czerwona w „I-PLAYER" na podsumowaniu planszy.
+  'roman-1-black', 'roman-1-white', 'roman-1-red',
 ];
 
 // Czołgi mają w oryginale osobny rysunek na każdy kierunek, więc żyją w DIRECTIONAL.
@@ -77,9 +82,22 @@ test('rozmiary sprite\'ów zgodne z rolą', () => {
   check('bigboom-0', EXPECTED_SIZE.big);
   check('bigboom-1', EXPECTED_SIZE.big);
   for (const name of REQUIRED_TANK_SIZED) check(name, EXPECTED_SIZE.tank);
-  for (const name of ['hud-enemy', 'hud-player', 'hud-roman-1']) check(name, EXPECTED_SIZE.icon);
+  for (const name of ['hud-enemy', 'hud-player', 'roman-1-black']) check(name, EXPECTED_SIZE.icon);
   check('hud-flag', EXPECTED_SIZE.tank);
-  for (const name of REQUIRED.filter((n) => n.startsWith('glyph-'))) check(name, EXPECTED_SIZE.glyph);
+  for (const name of REQUIRED.filter((n) => /^(glyph|roman-1)-/.test(n))) {
+    check(name, EXPECTED_SIZE.glyph);
+  }
+});
+
+// Wymiary logo wzięte wprost z referencji: prostokąt otaczający napis „BATTLE CITY"
+// na $REF/hg101-nes01.png (256×224, ten sam kadr co nasz canvas) to x=28..215,
+// y=40..107. Gdyby ktoś przyciął albo dopchał bitmapę, ekran tytułowy przestałby
+// odpowiadać oryginałowi co do piksela — a tego na oko nie widać.
+test('logo tytułowe ma wymiary zmierzone na referencji i mieści się w kadrze', () => {
+  assert.deepEqual(bitmapSize(BITMAPS['title-logo']), { w: 188, h: 68 });
+  const colors = new Set(BITMAPS['title-logo'].flatMap((row) => [...row]));
+  assert.deepEqual([...colors].sort(), ['.', '3', '6'],
+    'logo ma tylko czerwień liter i biel zaprawy — „faktura cegły" to te dwie barwy');
 });
 
 test('paleta ma unikalne kolory w zapisie szesnastkowym', () => {
@@ -106,9 +124,12 @@ test('rotateBitmap obraca zgodnie z ruchem wskazówek zegara i wraca po czterech
 // „uprościł" HUD do sheet.text('IP', …), różnica zniknie z ekranu — ten test pilnuje,
 // że oba kafle świadomie żyją obok siebie.
 test('kafel rzymskiej jedynki z HUD różni się od litery I z czcionki', () => {
-  assert.notDeepEqual(BITMAPS['hud-roman-1'], BITMAPS['glyph-black-I']);
-  assert.equal(BITMAPS['hud-roman-1'][0], '..0000..', 'górna belka szeroka na 4 px');
+  assert.notDeepEqual(BITMAPS['roman-1-black'], BITMAPS['glyph-black-I']);
+  assert.equal(BITMAPS['roman-1-black'][0], '..0000..', 'górna belka szeroka na 4 px');
   assert.equal(BITMAPS['glyph-black-I'][0], '..000000', 'glif czcionki ma belkę 6 px');
+  // Warianty barwne to ten sam rysunek w innym indeksie palety — jak w czcionce.
+  assert.equal(BITMAPS['roman-1-white'][0], '..3333..');
+  assert.equal(BITMAPS['roman-1-red'][0], '..6666..');
 });
 
 test('obrót zachowuje wymiary sprite\'ów kwadratowych', () => {
@@ -150,10 +171,14 @@ test('buildSpriteSheet rezerwuje frame dla każdego sprite\'a w czterech obrotac
     return { width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) };
   }
   const sheet = buildSpriteSheet(createStubCanvas);
-  const expectedFrameCount = Object.keys(BITMAPS).length * 4 + Object.keys(DIRECTIONAL).length * 4;
+  // Bitmapy z UNROTATED (dziś: logo tytułowe) dostają jedną klatkę zamiast czterech.
+  const expectedFrameCount = Object.keys(BITMAPS).length * 4
+    + Object.keys(DIRECTIONAL).length * 4
+    - UNROTATED.size * 3;
   assert.equal(sheet.frames.size, expectedFrameCount, `frames count should be ${expectedFrameCount}`);
   for (const name of [...REQUIRED, ...REQUIRED_DIRECTIONAL]) {
-    for (let turn = 0; turn < 4; turn += 1) {
+    const turns = UNROTATED.has(name) ? 1 : 4;
+    for (let turn = 0; turn < turns; turn += 1) {
       const key = `${name}#${turn}`;
       const frame = sheet.frames.get(key);
       assert.ok(frame, `frame ${key} should exist`);
@@ -179,6 +204,25 @@ test('każdy frame leży wewnątrz przydzielonego canvas', () => {
       frame.y + frame.h <= sheet.canvas.height,
       `frame ${key}: y=${frame.y} + h=${frame.h} > canvas.height=${sheet.canvas.height}`
     );
+  }
+});
+
+// Logo tytułowe ma 188×68 px. Gdyby trafiło do zwykłej pętli obrotów, arkusz
+// urósłby o 512 px szerokości i z 68 do 188 px wysokości — trzy razy więcej
+// pikseli malowanych przy starcie za klatki, których nikt nigdy nie narysuje.
+test('bitmapy z UNROTATED dostają jedną klatkę i nie rozdymają arkusza', () => {
+  const stub = (w, h) => ({ width: w, height: h, getContext: () => ({ fillStyle: undefined, fillRect: () => {}, drawImage: () => {} }) });
+  const sheet = buildSpriteSheet(stub);
+  assert.ok(UNROTATED.size > 0, 'rejestr nieobracanych bitmap nie może być pusty');
+  for (const name of UNROTATED) {
+    assert.ok(sheet.frames.get(`${name}#0`), `${name} musi mieć klatkę bazową`);
+    for (let turn = 1; turn < 4; turn += 1) {
+      assert.equal(sheet.frames.get(`${name}#${turn}`), undefined, `${name}#${turn} nie istnieje`);
+    }
+    // Wysokość arkusza to najwyższa klatka — logo obrócone byłoby wyższe niż szerokie.
+    const { w, h } = bitmapSize(BITMAPS[name]);
+    assert.ok(sheet.canvas.height >= h, 'arkusz mieści nieobróconą bitmapę');
+    assert.ok(sheet.canvas.height < w, 'i nie urósł do jej obróconej wysokości');
   }
 });
 

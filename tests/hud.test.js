@@ -178,7 +178,7 @@ test('draw przycina ikony do 20 nawet przy dłuższej kolejce wrogów', () => {
 test('etykieta gracza to kafel rzymskiej jedynki plus glif P, w pozycji z oryginału', () => {
   const { sheet } = renderHud(playingState());
 
-  assert.deepEqual(drawnAt(sheet, 'hud-roman-1'), REF.label);
+  assert.deepEqual(drawnAt(sheet, 'roman-1-black'), REF.label);
   const p = textAt(sheet, 'P');
   assert.deepEqual({ x: p.x, y: p.y }, { x: REF.label.x + GLYPH_W, y: REF.label.y });
   assert.equal(p.color, 'black', 'napisy na szarym pasku są czarne');

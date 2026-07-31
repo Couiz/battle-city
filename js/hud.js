@@ -47,7 +47,7 @@ export function createHud(ctx, sheet) {
         sheet.draw(ctx, 'hud-enemy', icon.x, icon.y);
       }
 
-      sheet.draw(ctx, 'hud-roman-1', SIDEBAR_X, LABEL_Y);
+      sheet.draw(ctx, 'roman-1-black', SIDEBAR_X, LABEL_Y);
       sheet.text(ctx, 'P', SIDEBAR_X + GLYPH_PX, LABEL_Y, { color: 'black' });
       sheet.draw(ctx, 'hud-player', SIDEBAR_X, LIVES_Y);
       const lives = String(Math.max(0, state.lives));

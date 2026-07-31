@@ -75,6 +75,24 @@ const GLYPHS = {
   '-': ['........', '........', '........', '.######.', '.######.', '........', '........', '........'],
 };
 
+// Rzymska jedynka: WŁASNY kafel oryginału, nie litera „I" z czcionki — ta ma belki
+// szerokie na 6 px i inaczej ustawiony trzon (porównaj GLYPHS.I wyżej). Oznacza gracza
+// nr 1 w trzech miejscach, w trzech różnych barwach: „I P" na szarym pasku HUD
+// (czarna, $REF/hg101-nes03.png, kafel (232,128) — identyczna w nes02/04/05/06),
+// „I- 00" na ekranie tytułowym (biała, $REF/hg101-nes01.png, kafel (16,16)) oraz
+// „I-PLAYER" na podsumowaniu planszy (czerwona, $REF/score-tally-frame.png).
+// Nie jest znakiem, który da się wpisać w `sheet.text` — rysuje się przez `sheet.draw`.
+const ROMAN_1 = [
+  '..####..',
+  '...##...',
+  '...##...',
+  '...##...',
+  '...##...',
+  '...##...',
+  '..####..',
+  '........',
+];
+
 // Warianty barwne: w oryginale ten sam kafel czcionki dostaje inną paletę.
 // biel — STAGE i cyfry na czarnym tle; czerń — napisy na szarym pasku HUD;
 // czerwień — PAUSE i GAME OVER; pomarańcz — punktacja i HI-SCORE.
@@ -82,8 +100,12 @@ const COLORS = {
   white: INK.white, black: INK.black, red: INK.red, orange: INK.orange,
 };
 
+const paint = (rows, inkChar) => rows.map((row) => row.replaceAll('#', inkChar));
+
 export const FONT_BITMAPS = Object.fromEntries(
-  Object.entries(COLORS).flatMap(([color, inkChar]) => Object.entries(GLYPHS)
-    .map(([char, rows]) => [`glyph-${color}-${char}`,
-      rows.map((row) => row.replaceAll('#', inkChar))])),
+  Object.entries(COLORS).flatMap(([color, inkChar]) => [
+    ...Object.entries(GLYPHS)
+      .map(([char, rows]) => [`glyph-${color}-${char}`, paint(rows, inkChar)]),
+    [`roman-1-${color}`, paint(ROMAN_1, inkChar)],
+  ]),
 );
