@@ -6,3 +6,4 @@ package-lock.json
 target/
 pkg/
 reference/
+.worktrees/
