@@ -1,13 +1,18 @@
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   STAGE_COUNT, CURTAIN_MS, CLEARED_HOLD_MS, GAMEOVER_MS, PLAYER_LIVES,
-  PAUSE_BLINK_MS, FIELD_PX, CANVAS_W, CANVAS_H, GLYPH_PX, DIR,
+  PAUSE_BLINK_MS, FIELD_PX, CANVAS_W, CANVAS_H, GLYPH_PX, DIR, TICK_MS,
 } from '../js/constants.js';
 import { createApp, createScreenRenderer } from '../js/screens.js';
 import { BITMAPS, DIRECTIONAL, bitmapSize } from '../js/sprites.js';
 import { ink } from '../js/sprites/palette.js';
+import { loadCore } from './helpers/wasm.mjs';
+
+before(async () => {
+  await loadCore();
+});
 
 // Atrapa wejścia: kolejkuje akcje do skonsumowania w kolejnym kroku.
 function fakeInput() {
@@ -29,9 +34,34 @@ function memoryStorage() {
 }
 
 const app = () => createApp({ storage: memoryStorage(), rng: () => 0.5 });
+const clearableApp = (storage = memoryStorage()) => createApp({
+  storage,
+  rng: () => 0xFFFFFFFF / 2 ** 32,
+});
 
 function advance(instance, input, ms, stepMs = 16) {
   for (let elapsed = 0; elapsed < ms; elapsed += stepMs) instance.step(stepMs, input);
+}
+
+function startPlaying(instance, input) {
+  input.queue('start');
+  instance.step(16, input);
+  for (let i = 0; instance.screen === 'curtain' && i < 200; i += 1) {
+    instance.step(16, input);
+  }
+  assert.equal(instance.screen, 'playing');
+}
+
+function driveUntilScreen(instance, input, expected, maxTicks = 12_000) {
+  for (let tickIndex = 0; tickIndex < maxTicks; tickIndex += 1) {
+    if (instance.state) {
+      instance.state.controls.dir = null;
+      instance.state.controls.shoot = true;
+    }
+    instance.step(TICK_MS, input);
+    if (instance.screen === expected) return;
+  }
+  assert.fail(`screen did not reach ${expected} within ${maxTicks} ticks`);
 }
 
 test('gra startuje na ekranie tytułowym z planszą 1', () => {
@@ -105,14 +135,10 @@ test('pauza wstrzymuje logikę gry', () => {
 });
 
 test('zaliczona plansza pokazuje podsumowanie, potem kolejną planszę', () => {
-  const instance = app();
+  const instance = clearableApp();
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
-  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
-  instance.step(16, input);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'cleared');
   assert.equal(instance.screen, 'cleared');
   const tally = instance.view().tally;
   assert.equal(tally.length, 4);
@@ -126,11 +152,8 @@ test('zaliczona plansza pokazuje podsumowanie, potem kolejną planszę', () => {
 test('zniszczenie bazy prowadzi do game over i powrotu na ekran tytułowy', () => {
   const instance = app();
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.eagleAlive = false;
-  instance.step(16, input);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'gameover');
   assert.equal(instance.screen, 'gameover');
   advance(instance, input, GAMEOVER_MS + 32);
   assert.equal(instance.screen, 'title');
@@ -140,15 +163,13 @@ test('rekord zapisuje się po zakończeniu gry', () => {
   const storage = memoryStorage();
   const instance = createApp({ storage, rng: () => 0.5 });
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.score = 7777;
-  instance.state.eagleAlive = false;
-  instance.step(16, input);
-  assert.equal(storage.get(), 7777);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'gameover');
+  const finalScore = instance.state.score;
+  assert.ok(finalScore > 0, 'deterministic run must score before game over');
+  assert.equal(storage.get(), finalScore);
   advance(instance, input, GAMEOVER_MS + 32);
-  assert.equal(instance.view().hiScore, 7777);
+  assert.equal(instance.view().hiScore, finalScore);
 });
 
 test('niższy wynik nie nadpisuje rekordu', () => {
@@ -156,25 +177,17 @@ test('niższy wynik nie nadpisuje rekordu', () => {
   storage.set(9000);
   const instance = createApp({ storage, rng: () => 0.5 });
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.score = 100;
-  instance.state.eagleAlive = false;
-  instance.step(16, input);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'gameover');
+  assert.ok(instance.state.score < 9000, 'test setup: finished score stays below the record');
   assert.equal(storage.get(), 9000);
 });
 
 test('nowa gra po game over startuje z zerowym wynikiem i pełnymi życiami', () => {
   const instance = app();
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.score = 5000;
-  instance.state.lives = 0;
-  instance.state.eagleAlive = false;
-  instance.step(16, input);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'gameover');
   advance(instance, input, GAMEOVER_MS + 32);
   input.queue('start');
   instance.step(16, input);
@@ -184,20 +197,17 @@ test('nowa gra po game over startuje z zerowym wynikiem i pełnymi życiami', ()
 });
 
 test('po planszy 35 gra wraca na planszę 1, zachowując wynik', () => {
-  const instance = app();
+  const instance = createApp({ storage: memoryStorage(), rng: () => 2 / 2 ** 32 });
   const input = fakeInput();
   for (let i = 0; i < STAGE_COUNT - 1; i += 1) { input.queue('down'); instance.step(16, input); }
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
+  startPlaying(instance, input);
   assert.equal(instance.view().stageNumber, STAGE_COUNT);
-  instance.state.score = 1234;
-  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
-  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
-  instance.step(16, input);
+  driveUntilScreen(instance, input, 'cleared');
+  const score = instance.state.score;
+  assert.ok(score > 0, 'deterministic stage 35 run must score');
   advance(instance, input, CLEARED_HOLD_MS + CURTAIN_MS + 64);
   assert.equal(instance.view().stageNumber, 1);
-  assert.equal(instance.state.score, 1234);
+  assert.equal(instance.state.score, score);
 });
 
 test('stałe ekranów mają wartości z planu i są liczone w milisekundach', () => {
@@ -545,14 +555,15 @@ test('napis GAME OVER wjeżdża z dołu i zatrzymuje się w połowie ekranu', ()
 
 test('żaden napis w pełnej rozgrywce nie wychodzi poza znane znaki', () => {
   const storage = memoryStorage();
-  const instance = createApp({ storage, rng: () => 0.5 });
+  storage.set(999999);
+  const instance = clearableApp(storage);
   const input = fakeInput();
   const { sheet, screens } = recorder();
   const seen = new Set();
 
   function frame(steps) {
     for (let i = 0; i < steps; i += 1) {
-      instance.step(16, input);
+      instance.step(TICK_MS, input);
       const view = instance.view();
       const before = sheet.textCalls.length;
       drawScreen(screens, view);
@@ -563,19 +574,27 @@ test('żaden napis w pełnej rozgrywce nie wychodzi poza znane znaki', () => {
   frame(5);
   input.queue('down');
   frame(3);
+  input.queue('up');
+  frame(3);
   input.queue('start');
-  frame(Math.ceil(CURTAIN_MS / 16) + 4);       // kurtyna -> rozgrywka
+  frame(1);
+  instance.state.controls.shoot = true;
+  frame(Math.ceil(CURTAIN_MS / 16) + 3);       // kurtyna -> rozgrywka
   input.queue('start');
   frame(Math.ceil(PAUSE_BLINK_MS * 3 / 16));   // pauza z miganiem
   input.queue('start');
   frame(2);
-  instance.state.kills = { basic: 7, fast: 0, power: 2, armor: 11 };
-  instance.state.score = 123456;
-  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
-  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  for (let i = 0; instance.screen === 'playing' && i < 12_000; i += 1) {
+    instance.state.controls.shoot = true;
+    frame(1);
+  }
+  assert.equal(instance.screen, 'cleared');
   frame(Math.ceil((CLEARED_HOLD_MS + CURTAIN_MS) / 16) + 8);
-  instance.state.score = 999999;
-  instance.state.eagleAlive = false;
+  for (let i = 0; instance.screen === 'playing' && i < 12_000; i += 1) {
+    instance.state.controls.shoot = true;
+    frame(1);
+  }
+  assert.equal(instance.screen, 'gameover');
   frame(Math.ceil(GAMEOVER_MS / 16) + 8);      // game over -> ekran tytułowy
   frame(3);
 
@@ -622,14 +641,10 @@ test('pauza zgłasza dźwięk raz, a nie w każdej klatce', () => {
 });
 
 test('dźwięk startu planszy przeżywa całą kurtynę', () => {
-  const instance = app();
+  const instance = clearableApp();
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
-  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
-  instance.step(16, input);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'cleared');
   advance(instance, input, CLEARED_HOLD_MS + 32);
 
   assert.equal(instance.screen, 'curtain');
@@ -641,14 +656,11 @@ test('dźwięk startu planszy przeżywa całą kurtynę', () => {
 test('efekty stoją nieruchomo na ekranie game over', () => {
   const instance = app();
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.effects.push({ kind: 'bigboom', x: 40, y: 40, msLeft: 400 });
-  instance.state.eagleAlive = false;
-  instance.step(16, input);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'gameover');
 
   assert.equal(instance.screen, 'gameover');
+  assert.ok(instance.state.effects.length > 0, 'game-over tick leaves its explosion visible');
   const frozen = instance.state.effects.map((e) => e.msLeft);
   advance(instance, input, GAMEOVER_MS - 200);
   assert.deepEqual(instance.state.effects.map((e) => e.msLeft), frozen,
@@ -659,19 +671,16 @@ test('rekord z poprzedniej gry widać na ekranie tytułowym następnej', () => {
   const storage = memoryStorage();
   const instance = createApp({ storage, rng: () => 0.5 });
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.score = 4200;
-  instance.state.eagleAlive = false;
-  instance.step(16, input);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'gameover');
+  const finalScore = instance.state.score;
   advance(instance, input, GAMEOVER_MS + 32);
 
   assert.equal(instance.screen, 'title');
   assert.equal(instance.state, null, 'stan gry zwolniony po powrocie do tytułu');
   const { sheet, screens } = recorder();
   screens.drawTitle(instance.view());
-  assert.ok(sheet.textCalls.some((c) => c.string === '-    00 HI- 4200'));
+  assert.ok(sheet.textCalls.some((c) => c.string === `-    00 HI- ${finalScore}`));
 });
 
 test('js/screens.js nie sięga do DOM ani do modułów przeglądarki', () => {
@@ -682,7 +691,7 @@ test('js/screens.js nie sięga do DOM ani do modułów przeglądarki', () => {
   const imports = [...source.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
   assert.deepEqual(
     imports,
-    ['./constants.js', './game.js', './sprites/palette.js'],
+    ['./constants.js', './core.js', './sprites/palette.js'],
     'lista importów musi zostać wąska',
   );
 });
@@ -714,14 +723,10 @@ test('Enter wciśnięty na kurtynie nie startuje planszy od razu na pauzie', () 
 });
 
 test('Enter z ekranu podsumowania nie pauzuje kolejnej planszy', () => {
-  const instance = app();
+  const instance = clearableApp();
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
-  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
-  instance.step(16, input);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'cleared');
   assert.equal(instance.screen, 'cleared');
 
   input.queue('start');
@@ -748,7 +753,7 @@ for (const stale of ['up', 'down']) {
 
     // Gracz jeździ czołgiem — ArrowUp/ArrowDown kolejkują też akcje menu.
     input.queue(stale);
-    instance.state.eagleAlive = false;
+    driveUntilScreen(instance, input, 'gameover');
     advance(instance, input, GAMEOVER_MS + 64);
 
     assert.equal(instance.screen, 'title');
@@ -791,10 +796,8 @@ test('strzałka na ekranie tytułowym nadal przesuwa wybór planszy', () => {
 test('nowa gra po powrocie na tytuł nadal rusza z Entera', () => {
   const instance = app();
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-  instance.state.eagleAlive = false;
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'gameover');
   advance(instance, input, GAMEOVER_MS + 64);
   assert.equal(instance.screen, 'title');
 
@@ -863,26 +866,35 @@ test('pauza dopisuje dźwięk do istniejącej tablicy, a nie podmienia jej', () 
 
 // Zbiór ekranów, w które maszyna naprawdę wchodzi — nie lista przepisana ręcznie.
 function screensVisitedInFullRun() {
-  const instance = app();
+  const instance = clearableApp();
   const input = fakeInput();
   const visited = new Set([instance.screen]);
   const frames = (count) => {
     for (let i = 0; i < count; i += 1) {
-      instance.step(16, input);
+      instance.step(TICK_MS, input);
       visited.add(instance.screen);
     }
   };
 
   input.queue('start');
-  frames(Math.ceil(CURTAIN_MS / 16) + 4);
+  frames(1);
+  instance.state.controls.shoot = true;
+  frames(Math.ceil(CURTAIN_MS / 16) + 3);
   input.queue('start');
   frames(4);
   input.queue('start');
   frames(4);
-  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
-  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
+  for (let i = 0; instance.screen === 'playing' && i < 12_000; i += 1) {
+    instance.state.controls.shoot = true;
+    frames(1);
+  }
+  assert.equal(instance.screen, 'cleared');
   frames(Math.ceil((CLEARED_HOLD_MS + CURTAIN_MS) / 16) + 8);
-  instance.state.eagleAlive = false;
+  for (let i = 0; instance.screen === 'playing' && i < 12_000; i += 1) {
+    instance.state.controls.shoot = true;
+    frames(1);
+  }
+  assert.equal(instance.screen, 'gameover');
   frames(Math.ceil(GAMEOVER_MS / 16) + 8);
   return visited;
 }
@@ -944,39 +956,40 @@ test('pętla rysowania osłania się przed brakiem stanu gry', () => {
 test('podsumowanie planszy pokazuje rekord pobity w tej właśnie grze', () => {
   const storage = memoryStorage();
   storage.set(1000);
-  const instance = createApp({ storage, rng: () => 0.5 });
+  const instance = clearableApp(storage);
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
+  startPlaying(instance, input);
   assert.equal(instance.view().hiScore, 1000, 'na starcie rekord z magazynu');
 
-  instance.state.score = 5000;
-  instance.state.spawner.spawnedCount = instance.state.spawner.queue.length;
-  for (const tank of instance.state.tanks) if (tank.side === 'enemy') tank.dead = true;
-  instance.step(16, input);
+  driveUntilScreen(instance, input, 'cleared');
+  const finalScore = instance.state.score;
 
   assert.equal(instance.screen, 'cleared');
-  assert.equal(instance.view().hiScore, 5000,
+  assert.ok(finalScore > 1000, 'deterministic clear must beat the stored record');
+  assert.equal(instance.view().hiScore, finalScore,
     'rekord na podsumowaniu nie może być niższy od wyniku, który gracz właśnie ma');
 
   const { sheet, screens } = recorder();
   screens.drawCleared(instance.view());
-  assert.deepEqual(sheet.textCalls.slice(0, 2).map((c) => c.string), ['HI-SCORE', '5000']);
+  assert.deepEqual(
+    sheet.textCalls.slice(0, 2).map((c) => c.string),
+    ['HI-SCORE', String(finalScore)],
+  );
 });
 
 test('rekord rośnie w trakcie planszy, nie dopiero po jej zaliczeniu', () => {
   const storage = memoryStorage();
   storage.set(300);
-  const instance = createApp({ storage, rng: () => 0.5 });
+  const instance = clearableApp(storage);
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
+  startPlaying(instance, input);
 
-  instance.state.score = 900;
-  instance.step(16, input);
-  assert.equal(instance.view().hiScore, 900);
+  for (let i = 0; instance.screen === 'playing' && instance.state.score <= 300 && i < 12_000; i += 1) {
+    instance.state.controls.shoot = true;
+    instance.step(TICK_MS, input);
+  }
+  assert.ok(instance.state.score > 300, 'deterministic run must score during play');
+  assert.equal(instance.view().hiScore, instance.state.score);
   assert.equal(instance.screen, 'playing', 'bez zmiany ekranu');
 });
 
@@ -985,15 +998,11 @@ test('wynik niższy od rekordu nie obniża pokazywanego rekordu', () => {
   storage.set(9000);
   const instance = createApp({ storage, rng: () => 0.5 });
   const input = fakeInput();
-  input.queue('start');
-  instance.step(16, input);
-  advance(instance, input, CURTAIN_MS + 32);
-
-  instance.state.score = 120;
-  advance(instance, input, 100);
+  startPlaying(instance, input);
+  driveUntilScreen(instance, input, 'gameover');
+  assert.ok(instance.state.score < 9000, 'test setup: finished score stays below the record');
   assert.equal(instance.view().hiScore, 9000);
 
-  instance.state.eagleAlive = false;
   advance(instance, input, GAMEOVER_MS + 64);
   assert.equal(instance.view().hiScore, 9000);
   assert.equal(storage.get(), 9000, 'magazyn nietknięty');

@@ -4,21 +4,24 @@ import {
   CANVAS_W, CANVAS_H, FIELD_PX, FIELD_X, FIELD_Y, CELL, GRID, TILE, SHIELD_BLINK_MS,
   KILL_POINTS, POWERUP_POINTS, SCORE_POPUP_MS,
 } from '../js/constants.js';
-import { parseLevel, tileAt } from '../js/level.js';
 import { createRenderer } from '../js/renderer.js';
 import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
 import { ink } from '../js/sprites/palette.js';
 
-// Buduje poprawną mapę 26×26 z opcjonalnymi nadpisaniami pojedynczych komórek.
-function mapText(overrides = {}) {
-  const rows = Array.from({ length: GRID }, () => Array(GRID).fill(' '));
-  rows[24][12] = 'E'; rows[24][13] = 'E';
-  rows[25][12] = 'E'; rows[25][13] = 'E';
+// Snapshot-shaped level with optional single-cell overrides.
+function levelWith(overrides = {}) {
+  const cells = new Uint8Array(GRID * GRID);
+  const tiles = {
+    ' ': TILE.EMPTY, '#': TILE.BRICK, '@': TILE.STEEL, '~': TILE.WATER,
+    '%': TILE.FOREST, '-': TILE.ICE, E: TILE.EAGLE,
+  };
+  cells[24 * GRID + 12] = TILE.EAGLE; cells[24 * GRID + 13] = TILE.EAGLE;
+  cells[25 * GRID + 12] = TILE.EAGLE; cells[25 * GRID + 13] = TILE.EAGLE;
   for (const [key, char] of Object.entries(overrides)) {
     const [x, y] = key.split(',').map(Number);
-    rows[y][x] = char;
+    cells[y * GRID + x] = tiles[char];
   }
-  return rows.map((r) => r.join('')).join('\n');
+  return { cells };
 }
 
 // Stub sheet that records draw calls
@@ -45,7 +48,7 @@ class RecordingContext {
 }
 
 test('drawTerrain rysuje kafle cegły z właściwą nazwą sprite i współrzędnymi', () => {
-  const level = parseLevel(mapText({ '2,3': '#' }), 1);
+  const level = levelWith({ '2,3': '#' });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -64,7 +67,7 @@ test('drawTerrain rysuje kafle cegły z właściwą nazwą sprite i współrzęd
 });
 
 test('drawTerrain rysuje kafle stali z właściwą nazwą sprite i współrzędnymi', () => {
-  const level = parseLevel(mapText({ '5,7': '@' }), 1);
+  const level = levelWith({ '5,7': '@' });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -82,7 +85,7 @@ test('drawTerrain rysuje kafle stali z właściwą nazwą sprite i współrzędn
 });
 
 test('drawTerrain rysuje kafle lodu z właściwą nazwą sprite i współrzędnymi', () => {
-  const level = parseLevel(mapText({ '10,12': '-' }), 1);
+  const level = levelWith({ '10,12': '-' });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -100,7 +103,7 @@ test('drawTerrain rysuje kafle lodu z właściwą nazwą sprite i współrzędny
 });
 
 test('drawTerrain nie rysuje dla TILE.EMPTY', () => {
-  const level = parseLevel(mapText({ '0,0': ' ' }), 1);
+  const level = levelWith({ '0,0': ' ' });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -113,7 +116,7 @@ test('drawTerrain nie rysuje dla TILE.EMPTY', () => {
 });
 
 test('drawTerrain nie rysuje dla TILE.FOREST', () => {
-  const level = parseLevel(mapText({ '1,1': '%' }), 1);
+  const level = levelWith({ '1,1': '%' });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -127,10 +130,10 @@ test('drawTerrain nie rysuje dla TILE.FOREST', () => {
 
 test('drawTerrain nie rysuje dla TILE.EAGLE', () => {
   // Eagle jest zwykle na pozycji (12,24)-(13,25), ale dla tego testu umieścimy go na (3,4)
-  const level = parseLevel(mapText({
+  const level = levelWith({
     '3,4': 'E', '4,4': 'E', '3,5': 'E', '4,5': 'E',
     '12,24': ' ', '13,24': ' ', '12,25': ' ', '13,25': ' ',
-  }), 1);
+  });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -146,7 +149,7 @@ test('drawTerrain nie rysuje dla TILE.EAGLE', () => {
 });
 
 test('drawTerrain selectuje tile-water-0 dla waterFrame 0', () => {
-  const level = parseLevel(mapText({ '6,8': '~' }), 1);
+  const level = levelWith({ '6,8': '~' });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -164,7 +167,7 @@ test('drawTerrain selectuje tile-water-0 dla waterFrame 0', () => {
 });
 
 test('drawTerrain selectuje tile-water-1 dla waterFrame 1', () => {
-  const level = parseLevel(mapText({ '6,8': '~' }), 1);
+  const level = levelWith({ '6,8': '~' });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -182,10 +185,10 @@ test('drawTerrain selectuje tile-water-1 dla waterFrame 1', () => {
 });
 
 test('drawForestOverlay rysuje tylko dla TILE.FOREST', () => {
-  const level = parseLevel(mapText({
+  const level = levelWith({
     '2,2': '%',  // forest
     '3,3': '#',  // brick - nie powinno być w overlay
-  }), 1);
+  });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -203,12 +206,12 @@ test('drawForestOverlay rysuje tylko dla TILE.FOREST', () => {
 });
 
 test('drawForestOverlay nie rysuje dla żadnego innego kafla', () => {
-  const level = parseLevel(mapText({
+  const level = levelWith({
     '0,0': '#',  // brick
     '1,1': '@',  // steel
     '2,2': '-',  // ice
     '3,3': '~',  // water
-  }), 1);
+  });
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -220,7 +223,7 @@ test('drawForestOverlay nie rysuje dla żadnego innego kafla', () => {
 
 test('drawEagle rysuje dokładnie jeden sprite "eagle" na obrysie bloku orła', () => {
   // Eagle domyślnie na (12-13, 24-25)
-  const level = parseLevel(mapText(), 1);
+  const level = levelWith();
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);
@@ -238,7 +241,7 @@ test('drawEagle rysuje dokładnie jeden sprite "eagle" na obrysie bloku orła', 
 });
 
 test('drawEagle rysuje dokładnie jeden sprite "eagle-dead" gdy alive=false', () => {
-  const level = parseLevel(mapText(), 1);
+  const level = levelWith();
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
   const renderer = createRenderer(ctx, sheet);

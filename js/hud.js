@@ -1,8 +1,6 @@
 import {
   FIELD_X, FIELD_Y, FIELD_PX, GLYPH_PX, ENEMIES_PER_STAGE,
 } from './constants.js';
-import { remainingEnemies } from './enemy-ai.js';
-import { stageNumber } from './game.js';
 
 // Pasek boczny rysuje się w układzie absolutnym ekranu (main.js woła `hud.draw`
 // już po `ctx.restore()`), więc wszystkie liczby poniżej to współrzędne canvasu.
@@ -43,7 +41,7 @@ export function createHud(ctx, sheet) {
     draw(state) {
       // Tła nie malujemy: `renderer.clear()` pokrywa szarością cały ekran,
       // a pole gry przycina się klipem w main.js.
-      for (const icon of enemyIconLayout(remainingEnemies(state.spawner, state.tanks))) {
+      for (const icon of enemyIconLayout(state.remainingEnemies)) {
         sheet.draw(ctx, 'hud-enemy', icon.x, icon.y);
       }
 
@@ -54,7 +52,7 @@ export function createHud(ctx, sheet) {
       sheet.text(ctx, lives, numberX(lives), LIVES_Y, { color: 'black' });
 
       sheet.draw(ctx, 'hud-flag', SIDEBAR_X, FLAG_Y);
-      const stage = String(stageNumber(state));
+      const stage = String(state.stageNumber);
       sheet.text(ctx, stage, numberX(stage), STAGE_Y, { color: 'black' });
     },
   };

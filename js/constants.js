@@ -95,8 +95,8 @@ export const ARMOR_HITS = 4;
 export const SHIELD_BLINK_MS = 80;
 export const CLOCK_FREEZE_MS = frames(640);  // zegar: 10 × 64 klatki ($E9F5)
 export const SHOVEL_MS = frames(1280);       // łopata: 20 × 64 klatki ($E9FB)
-// Osłony bazy nie ma tu jako stałej listy komórek — wylicza ją `parseLevel`
-// z nietkniętej mapy do `level.wallCells`, bo każda plansza rysuje ją po swojemu.
+// Osłona bazy nie jest stałą listą komórek, bo każda plansza rysuje ją po swojemu.
+// Rdzeń wylicza ją z nietkniętej mapy przy rozpoczęciu etapu.
 
 // Numery kolejnych wrogów na planszy, którzy upuszczają bonus (licząc od 1).
 export const FLASHING_INDEXES = [4, 11, 18];
@@ -110,7 +110,7 @@ export const AI_TURN_MIN_MS = 500;    // minimalny czas jazdy w jednym kierunku
 export const AI_TURN_MAX_MS = 2500;
 export const AI_SHOOT_CHANCE = 1 / 32;  // $E174: random & $1F == 0, raz na klatkę
 // Jak często AI wybiera kierunek ku aktualnemu celowi: ku graczowi, dopóki żyje,
-// a ku bazie dopiero po jego śmierci (cel wyznacza `tick` w game.js).
+// a ku bazie dopiero po jego śmierci.
 export const AI_TARGET_BIAS = 0.6;
 
 // Ekrany i przejścia między nimi.
