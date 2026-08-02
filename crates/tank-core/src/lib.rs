@@ -4,10 +4,12 @@ pub mod bullet;
 pub mod collision;
 pub mod constants;
 pub mod enemy_ai;
+pub mod game;
 pub mod geom;
 pub mod level;
 pub mod levels_data;
 pub mod math;
+pub mod powerup;
 pub mod rng;
 pub mod tank;
 
