@@ -82,6 +82,16 @@ impl Hub {
         self.dropped
     }
 
+    fn fresh_token(&mut self) -> SessionToken {
+        loop {
+            let token = new_token();
+            let used_by_session = self.sessions.values().any(|session| session.token == token);
+            if !used_by_session && self.registry.reconnect(token).is_none() {
+                return token;
+            }
+        }
+    }
+
     fn send(&mut self, id: u64, egress: Egress) {
         let should_close = {
             let Some(session) = self.sessions.get_mut(&id) else {
@@ -247,7 +257,18 @@ impl Hub {
             }
             (msg, Some((code, slot))) => {
                 if let Some(room) = self.rooms.get_mut(&code) {
+                    let solo_slot = if matches!(msg, ClientMessage::ContinueSolo) {
+                        room.gone_slot_for(slot)
+                    } else {
+                        None
+                    };
                     let out = room.on_client(slot, msg, now_ms);
+                    if let Some(absent) = solo_slot {
+                        // Unieważnij bearer token, ale zachowaj slot jako zajęty:
+                        // trwająca rozgrywka solo nie przyjmuje nowego gracza.
+                        self.registry.leave(code, absent);
+                        let _ = self.registry.join(code, now_ms);
+                    }
                     self.dispatch(code, out);
                 }
             }
@@ -261,22 +282,59 @@ impl Hub {
     }
 
     fn on_hello(&mut self, id: u64, token: Option<SessionToken>, now_ms: u64) {
-        // Reconnect z tokenem obsługuje Task 11 — tu tylko nowa sesja.
-        let fresh = new_token();
+        let reconnect = token.and_then(|candidate| {
+            let (code, slot) = self.registry.reconnect(candidate)?;
+            let active = self
+                .seats
+                .get(&code)
+                .and_then(|seats| seats[usize::from(slot)]);
+
+            if let Some(old_id) = active.filter(|old_id| *old_id != id) {
+                if let Some(old) = self.sessions.get_mut(&old_id) {
+                    old.place = None;
+                }
+                self.close_session(old_id);
+                if let Some(room) = self.rooms.get_mut(&code) {
+                    let out = room.mark_disconnected(slot, now_ms);
+                    self.dispatch(code, out);
+                }
+                if let Some(seats) = self.seats.get_mut(&code) {
+                    seats[usize::from(slot)] = None;
+                }
+            }
+
+            self.rooms
+                .get(&code)
+                .is_some_and(|room| room.can_reconnect(slot, now_ms))
+                .then_some((candidate, code, slot))
+        });
+
+        let (token_out, slot_out, place) = reconnect.map_or_else(
+            || (self.fresh_token(), 0, None),
+            |(token, code, slot)| (token, slot, Some((code, slot))),
+        );
         if let Some(session) = self.sessions.get_mut(&id) {
             session.hello = true;
-            session.token = fresh;
+            session.token = token_out;
+            session.place = place;
         }
-        let _ = token;
-        let _ = now_ms;
         self.send_msg(
             id,
             &ServerMessage::Welcome {
                 version: PROTOCOL_VERSION,
-                token: fresh,
-                slot: 0,
+                token: token_out,
+                slot: slot_out,
             },
         );
+        if let Some((code, slot)) = place {
+            if let Some(seats) = self.seats.get_mut(&code) {
+                seats[usize::from(slot)] = Some(id);
+            }
+            if let Some(room) = self.rooms.get_mut(&code) {
+                let out = room.mark_reconnected(slot, now_ms);
+                self.dispatch(code, out);
+            }
+        }
     }
 
     fn create_room(&mut self, id: u64, stage_index: u8, now_ms: u64) {
@@ -298,7 +356,13 @@ impl Hub {
         self.registry.bind_token(code, 0, token);
         self.rooms.insert(
             code,
-            Room::new(code, stage_index, self.seed ^ code_seed(code), now_ms),
+            Room::new(
+                code,
+                stage_index,
+                self.seed ^ code_seed(code),
+                now_ms,
+                self.opts.reconnect_grace_ms,
+            ),
         );
         self.seats.insert(code, [Some(id), None]);
         if let Some(session) = self.sessions.get_mut(&id) {
@@ -381,7 +445,10 @@ impl Hub {
         match decode_input(bytes) {
             Ok(datagram) => {
                 if let Some(room) = self.rooms.get_mut(&code) {
-                    room.on_input(slot, datagram);
+                    if room.is_attached(slot) {
+                        room.on_input(slot, datagram);
+                        room.mark_input(slot, now_ms);
+                    }
                 }
             }
             Err(error) => tracing::trace!(id, error = %error, "zniekształcony datagram wejścia"),
@@ -392,14 +459,12 @@ impl Hub {
         let Some(session) = self.sessions.remove(&id) else {
             return;
         };
-        // Rozłączenie z okresem karencji dokłada Task 11 — tu zwykłe wyjście.
         if let Some((code, slot)) = session.place {
-            self.registry.leave(code, slot);
             if let Some(seats) = self.seats.get_mut(&code) {
                 seats[slot as usize] = None;
             }
             if let Some(room) = self.rooms.get_mut(&code) {
-                let out = room.detach(slot, now_ms);
+                let out = room.mark_disconnected(slot, now_ms);
                 self.dispatch(code, out);
             }
         }
@@ -408,11 +473,55 @@ impl Hub {
     pub fn step(&mut self, now_ms: u64) {
         let codes: Vec<RoomCode> = self.rooms.keys().copied().collect();
         for code in codes {
-            if let Some(room) = self.rooms.get_mut(&code) {
+            let (out, silent) = if let Some(room) = self.rooms.get_mut(&code) {
                 let out = room.step(now_ms);
-                if !out.is_empty() {
-                    self.dispatch(code, out);
+                let silent = self
+                    .seats
+                    .get(&code)
+                    .map(|seats| {
+                        seats
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(slot, id)| id.filter(|_| !room.is_attached(slot as u8)))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                (out, silent)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            if !out.is_empty() {
+                self.dispatch(code, out);
+            }
+            for id in silent {
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.place = None;
                 }
+                if let Some(seats) = self.seats.get_mut(&code) {
+                    for seat in seats.iter_mut() {
+                        if *seat == Some(id) {
+                            *seat = None;
+                        }
+                    }
+                }
+                self.close_session(id);
+            }
+        }
+        let orphaned: Vec<RoomCode> = self
+            .seats
+            .iter()
+            .filter(|(_, seats)| seats.iter().all(Option::is_none))
+            .filter(|(code, _)| {
+                self.rooms
+                    .get(code)
+                    .is_some_and(|room| room.everyone_gone(now_ms, self.opts.reconnect_grace_ms))
+            })
+            .map(|(code, _)| *code)
+            .collect();
+        for code in orphaned {
+            self.close_room(code, ErrorCode::RoomClosed);
+            for slot in 0..MAX_SLOTS as u8 {
+                self.registry.leave(code, slot);
             }
         }
         for code in self.registry.sweep(now_ms, self.opts.room_ttl_ms) {
@@ -493,6 +602,22 @@ mod tests {
         Klient { rx }
     }
 
+    fn podlacz_z_tokenem(hub: &mut Hub, id: u64, token: SessionToken, now_ms: u64) -> Klient {
+        let (tx, rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
+        hub.handle(HubCommand::Connect { id, egress: tx }, now_ms);
+        hub.handle(
+            HubCommand::Reliable {
+                id,
+                bytes: encode_client(&ClientMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    token: Some(token),
+                }),
+            },
+            now_ms,
+        );
+        Klient { rx }
+    }
+
     // `Egress::Reliable` zawiera pełną ramkę strumienia; fixture zdejmuje
     // prefiks długości, zanim przekaże ładunek do dekodera wiadomości.
     fn dekoduj_pewna(bytes: &[u8]) -> Option<ServerMessage> {
@@ -532,6 +657,47 @@ mod tests {
                 _ => None,
             })
             .expect("brak wiadomości Room")
+    }
+
+    fn welcome_z(msgs: &[ServerMessage]) -> (SessionToken, u8) {
+        msgs.iter()
+            .find_map(|m| match m {
+                ServerMessage::Welcome { token, slot, .. } => Some((*token, *slot)),
+                _ => None,
+            })
+            .expect("brak wiadomości Welcome")
+    }
+
+    fn rozpocznij_pokoj(hub: &mut Hub) -> (Klient, Klient, RoomCode, SessionToken) {
+        let mut a = podlacz(hub, 1, 0);
+        let _ = odbierz(&mut a);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code_bytes = kod_z(&odbierz(&mut a));
+        let code = RoomCode::parse(&code_bytes).unwrap();
+        let mut b = podlacz(hub, 2, 0);
+        let (token_b, _) = welcome_z(&odbierz(&mut b));
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            0,
+        );
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::Start),
+            },
+            0,
+        );
+        let _ = (odbierz(&mut a), odbierz(&mut b));
+        (a, b, code, token_b)
     }
 
     #[test]
@@ -926,5 +1092,180 @@ mod tests {
         assert!(odbierz(&mut a).iter().any(
             |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomClosed.as_u8())
         ));
+    }
+
+    #[test]
+    fn disconnect_zachowuje_token_a_reconnect_wraca_na_dokladny_slot() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (mut a, _b, code, token_b) = rozpocznij_pokoj(&mut hub);
+        hub.handle(HubCommand::Disconnect { id: 2 }, 10);
+        assert_eq!(hub.registry.reconnect(token_b), Some((code, 1)));
+        let disconnected = odbierz(&mut a);
+        assert!(disconnected.iter().any(|m| matches!(
+            m,
+            ServerMessage::Peer {
+                slot: 1,
+                event: PeerEvent::Disconnected
+            }
+        )));
+
+        let mut returned = podlacz_z_tokenem(&mut hub, 22, token_b, 59_999);
+        let msgs = odbierz(&mut returned);
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::Welcome { token, slot: 1, .. } if *token == token_b
+        )));
+        assert!(msgs.iter().any(|m| matches!(m, ServerMessage::Full(_))));
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::Peer {
+                slot: 1,
+                event: PeerEvent::Reconnected
+            }
+        )));
+        assert!(matches!(
+            hub.rooms.get(&code).unwrap().phase(),
+            crate::room::RoomPhase::Paused
+        ));
+    }
+
+    #[test]
+    fn ten_sam_token_terminalnie_zastepuje_aktywna_sesje() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (_a, mut old, code, token_b) = rozpocznij_pokoj(&mut hub);
+        let mut replacement = podlacz_z_tokenem(&mut hub, 22, token_b, 100);
+        let mut old_closed = false;
+        while let Ok(egress) = old.rx.try_recv() {
+            old_closed |= matches!(egress, Egress::Close);
+        }
+        assert!(old_closed);
+        let msgs = odbierz(&mut replacement);
+        assert_eq!(welcome_z(&msgs), (token_b, 1));
+        assert_eq!(hub.seats.get(&code).unwrap()[1], Some(22));
+        assert!(hub
+            .sessions
+            .get(&2)
+            .is_some_and(|s| s.closing && s.place.is_none()));
+
+        hub.handle(HubCommand::Disconnect { id: 2 }, 101);
+        assert_eq!(hub.seats.get(&code).unwrap()[1], Some(22));
+        assert!(hub.rooms.get(&code).unwrap().is_attached(1));
+    }
+
+    #[test]
+    fn gone_na_granicy_blokuje_pozny_reconnect() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (mut a, _b, code, token_b) = rozpocznij_pokoj(&mut hub);
+        hub.handle(HubCommand::Disconnect { id: 2 }, 0);
+        let _ = odbierz(&mut a);
+        hub.step(60_000);
+        assert!(odbierz(&mut a).iter().any(|m| matches!(
+            m,
+            ServerMessage::Peer {
+                slot: 1,
+                event: PeerEvent::Gone
+            }
+        )));
+
+        let mut late = podlacz_z_tokenem(&mut hub, 22, token_b, 60_000);
+        let (_, slot) = welcome_z(&odbierz(&mut late));
+        assert_eq!(slot, 0, "późny token nie może odzyskać slotu 1");
+        assert_eq!(hub.seats.get(&code).unwrap()[1], None);
+    }
+
+    #[test]
+    fn tylko_poprawny_zaakceptowany_datagram_odswieza_liveness() {
+        let opts = ServerOptions::from_map(|_| None).unwrap();
+        let valid =
+            tank_core::proto::input::encode_input(&tank_core::proto::input::InputDatagram {
+                tick: 0,
+                frames: [tank_core::proto::input::InputFrame::default();
+                    tank_core::proto::input::REDUNDANCY],
+            });
+
+        let mut hub = Hub::new(opts.clone(), 1);
+        let (mut a, _b, _code, _) = rozpocznij_pokoj(&mut hub);
+        hub.handle(
+            HubCommand::Datagram {
+                id: 1,
+                bytes: valid.clone(),
+            },
+            3_001,
+        );
+        hub.handle(
+            HubCommand::Datagram {
+                id: 2,
+                bytes: vec![DG_INPUT],
+            },
+            3_001,
+        );
+        hub.step(3_001);
+        assert!(odbierz(&mut a).iter().any(|m| matches!(
+            m,
+            ServerMessage::Peer {
+                slot: 1,
+                event: PeerEvent::Disconnected
+            }
+        )));
+
+        let mut hub = Hub::new(opts, 2);
+        let (_a, _b, code, _) = rozpocznij_pokoj(&mut hub);
+        hub.handle(
+            HubCommand::Datagram {
+                id: 1,
+                bytes: valid.clone(),
+            },
+            3_001,
+        );
+        hub.handle(
+            HubCommand::Datagram {
+                id: 2,
+                bytes: valid,
+            },
+            3_001,
+        );
+        hub.step(3_001);
+        assert!(matches!(
+            hub.rooms.get(&code).unwrap().phase(),
+            crate::room::RoomPhase::Playing
+        ));
+    }
+
+    #[test]
+    fn osierocony_pokoj_jest_sprzatany_dokladnie_po_grace() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (_a, _b, _code, _) = rozpocznij_pokoj(&mut hub);
+        hub.handle(HubCommand::Disconnect { id: 1 }, 10);
+        hub.handle(HubCommand::Disconnect { id: 2 }, 20);
+        hub.step(60_019);
+        assert_eq!(hub.rooms_len(), 1);
+        hub.step(60_020);
+        assert_eq!(hub.rooms_len(), 0);
+        assert_eq!(hub.registry.len(), 0);
+    }
+
+    #[test]
+    fn continue_solo_uniewaznia_token_nieobecnego_i_wznawia_pokoj() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (_a, _b, code, token_b) = rozpocznij_pokoj(&mut hub);
+        hub.handle(HubCommand::Disconnect { id: 2 }, 0);
+        hub.step(60_000);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::ContinueSolo),
+            },
+            60_000,
+        );
+
+        assert!(matches!(
+            hub.rooms.get(&code).unwrap().phase(),
+            crate::room::RoomPhase::Playing
+        ));
+        assert!(hub.registry.reconnect(token_b).is_none());
+        assert_eq!(hub.seats.get(&code).unwrap(), &[Some(1), None]);
+        let state = hub.rooms.get(&code).unwrap().state().unwrap();
+        assert!(tank_core::game::player_tank(state, 0).is_some());
+        assert!(tank_core::game::player_tank(state, 1).is_none());
     }
 }

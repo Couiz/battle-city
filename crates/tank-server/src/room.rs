@@ -14,6 +14,7 @@ use tank_core::tank::Kind;
 pub const SNAPSHOT_EVERY: u32 = 2;
 pub const INPUT_RING: usize = 64;
 pub const INPUT_LEAD: u32 = 8;
+pub const SILENCE_TIMEOUT_MS: u64 = 3000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -136,6 +137,12 @@ pub struct Room {
     tick: u32,
     state: Option<GameState>,
     attached: [bool; MAX_SLOTS],
+    ever_attached: [bool; MAX_SLOTS],
+    last_input_ms: [u64; MAX_SLOTS],
+    disconnected_at: [Option<u64>; MAX_SLOTS],
+    gone_sent: [bool; MAX_SLOTS],
+    abandoned: [bool; MAX_SLOTS],
+    grace_ms: u64,
     inputs: [InputBuffer; MAX_SLOTS],
     created_at_ms: u64,
     cleared_sent: bool,
@@ -148,7 +155,7 @@ pub struct Room {
 }
 
 impl Room {
-    pub fn new(code: RoomCode, stage_index: u8, seed: u32, now_ms: u64) -> Room {
+    pub fn new(code: RoomCode, stage_index: u8, seed: u32, now_ms: u64, grace_ms: u64) -> Room {
         Room {
             code,
             stage_index,
@@ -157,6 +164,12 @@ impl Room {
             tick: 0,
             state: None,
             attached: [false; MAX_SLOTS],
+            ever_attached: [false; MAX_SLOTS],
+            last_input_ms: [now_ms; MAX_SLOTS],
+            disconnected_at: [None; MAX_SLOTS],
+            gone_sent: [false; MAX_SLOTS],
+            abandoned: [false; MAX_SLOTS],
+            grace_ms,
             inputs: [InputBuffer::new(), InputBuffer::new()],
             created_at_ms: now_ms,
             cleared_sent: false,
@@ -188,8 +201,14 @@ impl Room {
         self.created_at_ms
     }
 
-    pub fn attach(&mut self, slot: u8, _now_ms: u64) -> Vec<Outbound> {
-        self.attached[slot as usize] = true;
+    pub fn attach(&mut self, slot: u8, now_ms: u64) -> Vec<Outbound> {
+        let index = usize::from(slot);
+        self.attached[index] = true;
+        self.ever_attached[index] = true;
+        self.last_input_ms[index] = now_ms;
+        self.disconnected_at[index] = None;
+        self.gone_sent[index] = false;
+        self.abandoned[index] = false;
         let mut out = vec![Outbound::reliable(
             Target::All,
             &ServerMessage::Room {
@@ -220,7 +239,11 @@ impl Room {
     }
 
     pub fn detach(&mut self, slot: u8, _now_ms: u64) -> Vec<Outbound> {
-        self.attached[slot as usize] = false;
+        let index = usize::from(slot);
+        self.attached[index] = false;
+        self.disconnected_at[index] = None;
+        self.gone_sent[index] = false;
+        self.abandoned[index] = true;
         let mut out = vec![Outbound::reliable(
             Target::Except(slot),
             &ServerMessage::Peer {
@@ -274,6 +297,15 @@ impl Room {
                 }
                 self.start_stage_fresh(now_ms)
             }
+            ClientMessage::TogglePause
+                if !self
+                    .attached
+                    .get(usize::from(slot))
+                    .copied()
+                    .unwrap_or(false) =>
+            {
+                blad(ErrorCode::BadRequest)
+            }
             ClientMessage::TogglePause => match self.phase {
                 RoomPhase::Playing => {
                     self.phase = RoomPhase::Paused;
@@ -286,6 +318,14 @@ impl Room {
                     )]
                 }
                 RoomPhase::Paused => {
+                    if self
+                        .disconnected_at
+                        .iter()
+                        .enumerate()
+                        .any(|(index, since)| since.is_some() && !self.abandoned[index])
+                    {
+                        return blad(ErrorCode::BadRequest);
+                    }
                     self.phase = RoomPhase::Playing;
                     vec![Outbound::reliable(
                         Target::All,
@@ -302,13 +342,183 @@ impl Room {
             | ClientMessage::CreateRoom { .. }
             | ClientMessage::JoinRoom { .. }
             | ClientMessage::Leave => blad(ErrorCode::BadRequest),
-            // ContinueSolo dokłada Task 11.
-            ClientMessage::ContinueSolo => blad(ErrorCode::BadRequest),
+            ClientMessage::ContinueSolo => {
+                if self.phase != RoomPhase::Paused
+                    || self.state.is_none()
+                    || !self
+                        .attached
+                        .get(usize::from(slot))
+                        .copied()
+                        .unwrap_or(false)
+                {
+                    return blad(ErrorCode::BadRequest);
+                }
+                let absent = (0..MAX_SLOTS as u8).find(|candidate| {
+                    self.gone_sent[usize::from(*candidate)]
+                        && !self.abandoned[usize::from(*candidate)]
+                        && *candidate != slot
+                });
+                let Some(absent) = absent else {
+                    return blad(ErrorCode::BadRequest);
+                };
+                let mut out = self.abandon(absent);
+                if self.phase == RoomPhase::Paused {
+                    self.phase = RoomPhase::Playing;
+                    out.push(Outbound::reliable(
+                        Target::All,
+                        &ServerMessage::Pause {
+                            paused: false,
+                            by_slot: slot,
+                        },
+                    ));
+                }
+                out
+            }
         }
     }
 
     pub fn on_input(&mut self, slot: u8, dg: InputDatagram) {
         self.inputs[slot as usize].accept(&dg, self.tick);
+    }
+
+    pub fn mark_input(&mut self, slot: u8, now_ms: u64) {
+        if let Some(last_input) = self.last_input_ms.get_mut(usize::from(slot)) {
+            *last_input = now_ms;
+        }
+    }
+
+    pub fn mark_disconnected(&mut self, slot: u8, now_ms: u64) -> Vec<Outbound> {
+        let index = usize::from(slot);
+        if index >= MAX_SLOTS
+            || !self.ever_attached[index]
+            || self.disconnected_at[index].is_some()
+            || self.abandoned[index]
+        {
+            return Vec::new();
+        }
+        self.disconnected_at[index] = Some(now_ms);
+        self.attached[index] = false;
+        let mut out = vec![Outbound::reliable(
+            Target::Except(slot),
+            &ServerMessage::Peer {
+                slot,
+                event: PeerEvent::Disconnected,
+            },
+        )];
+        if self.phase == RoomPhase::Playing {
+            self.phase = RoomPhase::Paused;
+            out.push(Outbound::reliable(
+                Target::All,
+                &ServerMessage::Pause {
+                    paused: true,
+                    by_slot: slot,
+                },
+            ));
+        }
+        if self.state.is_some() {
+            if let Some(stats) = self.emit_stats_if_changed() {
+                out.push(stats);
+            }
+        }
+        out
+    }
+
+    pub fn can_reconnect(&self, slot: u8, now_ms: u64) -> bool {
+        let index = usize::from(slot);
+        index < MAX_SLOTS
+            && !self.gone_sent[index]
+            && !self.abandoned[index]
+            && self.disconnected_at[index]
+                .is_some_and(|since| now_ms.saturating_sub(since) < self.grace_ms)
+    }
+
+    pub fn mark_reconnected(&mut self, slot: u8, now_ms: u64) -> Vec<Outbound> {
+        if !self.can_reconnect(slot, now_ms) {
+            return Vec::new();
+        }
+        let index = usize::from(slot);
+        self.disconnected_at[index] = None;
+        self.gone_sent[index] = false;
+        self.attached[index] = true;
+        self.last_input_ms[index] = now_ms;
+        self.inputs[index] = InputBuffer::new();
+        let mut out = vec![Outbound::reliable(
+            Target::All,
+            &ServerMessage::Peer {
+                slot,
+                event: PeerEvent::Reconnected,
+            },
+        )];
+        if self.state.is_some() {
+            out.push(Outbound {
+                target: Target::Slot(slot),
+                delivery: Delivery::Reliable,
+                bytes: encode_server(&self.full_state_for(slot)),
+            });
+            if let Some(stats) = self.emit_stats_if_changed() {
+                out.push(stats);
+            }
+        }
+        out
+    }
+
+    pub fn abandon(&mut self, slot: u8) -> Vec<Outbound> {
+        let index = usize::from(slot);
+        if index >= MAX_SLOTS || !self.gone_sent[index] || self.abandoned[index] {
+            return Vec::new();
+        }
+        let Some(state) = self.state.as_mut() else {
+            return Vec::new();
+        };
+        state.players[index].lives = 0;
+        state.players[index].respawn_ms = 0.0;
+        if let Some(tank_index) = game::player_tank_index(state, index) {
+            state.tanks.remove(tank_index);
+        }
+        self.attached[index] = false;
+        self.abandoned[index] = true;
+        let stats = self.stats_now();
+        for (slot, stat) in stats.iter().copied().enumerate() {
+            self.sent_stats[slot] = Some(stat);
+        }
+        vec![Outbound::reliable(
+            Target::All,
+            &ServerMessage::Stats(stats),
+        )]
+    }
+
+    pub fn everyone_gone(&self, now_ms: u64, grace_ms: u64) -> bool {
+        (0..MAX_SLOTS).all(|slot| {
+            !self.ever_attached[slot]
+                || self.abandoned[slot]
+                || self.disconnected_at[slot]
+                    .is_some_and(|since| now_ms.saturating_sub(since) >= grace_ms)
+        })
+    }
+
+    pub fn is_attached(&self, slot: u8) -> bool {
+        self.attached
+            .get(usize::from(slot))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn gone_slot_for(&self, requester: u8) -> Option<u8> {
+        if self.phase != RoomPhase::Paused
+            || self.state.is_none()
+            || !self
+                .attached
+                .get(usize::from(requester))
+                .copied()
+                .unwrap_or(false)
+        {
+            return None;
+        }
+        (0..MAX_SLOTS as u8).find(|slot| {
+            *slot != requester
+                && self.gone_sent[usize::from(*slot)]
+                && !self.abandoned[usize::from(*slot)]
+        })
     }
 
     fn start_stage_fresh(&mut self, _now_ms: u64) -> Vec<Outbound> {
@@ -344,17 +554,46 @@ impl Room {
         out
     }
 
-    pub fn step(&mut self, _now_ms: u64) -> Vec<Outbound> {
+    pub fn step(&mut self, now_ms: u64) -> Vec<Outbound> {
+        let mut out = Vec::new();
+        if self.phase == RoomPhase::Playing {
+            for slot in 0..MAX_SLOTS as u8 {
+                let index = usize::from(slot);
+                if self.attached[index]
+                    && self.disconnected_at[index].is_none()
+                    && now_ms.saturating_sub(self.last_input_ms[index]) > SILENCE_TIMEOUT_MS
+                {
+                    out.extend(self.mark_disconnected(slot, now_ms));
+                }
+            }
+        }
+        for slot in 0..MAX_SLOTS as u8 {
+            let index = usize::from(slot);
+            if !self.gone_sent[index]
+                && self.disconnected_at[index]
+                    .is_some_and(|since| now_ms.saturating_sub(since) >= self.grace_ms)
+            {
+                self.gone_sent[index] = true;
+                out.push(Outbound::reliable(
+                    Target::Except(slot),
+                    &ServerMessage::Peer {
+                        slot,
+                        event: PeerEvent::Gone,
+                    },
+                ));
+            }
+        }
         if self.phase != RoomPhase::Playing {
-            return Vec::new();
+            return out;
         }
         if self.state.is_none() {
-            return Vec::new();
+            return out;
         }
 
         // Plansza zaliczona — odczekaj CLEARED_HOLD_MS i startuj następną.
         if self.cleared_hold_reached() {
-            return self.start_next_stage();
+            out.extend(self.start_next_stage());
+            return out;
         }
 
         // Wejścia na ten tick, po slotach — kolejność decyduje o determinizmie.
@@ -369,7 +608,7 @@ impl Room {
         game::tick(self.state.as_mut().expect("stan istnieje"), TICK_MS);
         self.tick = self.tick.wrapping_add(1);
 
-        let mut out = self.emit_diffs();
+        out.extend(self.emit_diffs());
 
         // `game::tick` mógł właśnie doprowadzić licznik fazy do granicy.
         // Przejście wykonujemy w tym samym kroku pokoju, bez dodatkowego ticku.
@@ -649,7 +888,7 @@ mod tests {
 
     fn pokoj_w_grze() -> Room {
         let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
-        let mut r = Room::new(code, 0, 12345, 0);
+        let mut r = Room::new(code, 0, 12345, 0, 60_000);
         r.attach(0, 0);
         r.attach(1, 0);
         r.on_client(0, ClientMessage::Start, 0);
@@ -818,7 +1057,7 @@ mod tests {
     #[test]
     fn start_wymaga_dwoch_graczy_i_zalozyciela() {
         let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
-        let mut r = Room::new(code, 0, 1, 0);
+        let mut r = Room::new(code, 0, 1, 0, 60_000);
         r.attach(0, 0);
         let out = r.on_client(0, ClientMessage::Start, 0);
         assert!(
@@ -842,7 +1081,7 @@ mod tests {
     #[test]
     fn start_wysyla_stage_start_i_pelny_stan_obu_graczom() {
         let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
-        let mut r = Room::new(code, 4, 1, 0);
+        let mut r = Room::new(code, 4, 1, 0, 60_000);
         r.attach(0, 0);
         r.attach(1, 0);
         let out = r.on_client(0, ClientMessage::Start, 0);
@@ -1113,5 +1352,161 @@ mod tests {
         );
         assert_eq!(cleared_messages, 1, "StageCleared wysłane więcej niż raz");
         assert_eq!(r.state().unwrap().stage_index, 1);
+    }
+
+    #[test]
+    fn cisza_ma_otwarta_granice_trzech_sekund() {
+        let mut r = pokoj_w_grze();
+        r.mark_input(0, 0);
+        r.mark_input(1, 0);
+
+        assert!(!r
+            .step(SILENCE_TIMEOUT_MS)
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_PAUSE));
+        r.mark_input(0, SILENCE_TIMEOUT_MS + 1);
+        let out = r.step(SILENCE_TIMEOUT_MS + 1);
+
+        assert!(matches!(r.phase(), RoomPhase::Paused));
+        assert!(out.iter().any(|o| matches!(
+            decode_server(&o.bytes),
+            Ok(ServerMessage::Peer {
+                slot: 1,
+                event: PeerEvent::Disconnected
+            })
+        )));
+        assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_PAUSE));
+    }
+
+    #[test]
+    fn disconnect_jest_idempotentny_a_gone_leci_raz_na_granicy() {
+        let mut r = pokoj_w_grze();
+        let first = r.mark_disconnected(1, 10);
+        assert!(matches!(r.phase(), RoomPhase::Paused));
+        assert!(first
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_PAUSE));
+        assert!(r.mark_disconnected(1, 20).is_empty());
+        assert!(!r.step(60_009).iter().any(|o| matches!(
+            decode_server(&o.bytes),
+            Ok(ServerMessage::Peer {
+                event: PeerEvent::Gone,
+                ..
+            })
+        )));
+        let boundary = r.step(60_010);
+        assert!(boundary.iter().any(|o| matches!(
+            decode_server(&o.bytes),
+            Ok(ServerMessage::Peer {
+                slot: 1,
+                event: PeerEvent::Gone
+            })
+        )));
+        assert!(r.step(60_011).is_empty());
+    }
+
+    #[test]
+    fn reconnect_w_karencji_przywraca_slot_i_pelny_stan_bez_wznowienia() {
+        let mut r = pokoj_w_grze();
+        r.mark_disconnected(1, 0);
+        assert!(r.can_reconnect(1, 59_999));
+
+        let out = r.mark_reconnected(1, 59_999);
+
+        assert!(matches!(r.phase(), RoomPhase::Paused));
+        assert!(out.iter().any(|o| matches!(
+            decode_server(&o.bytes),
+            Ok(ServerMessage::Peer {
+                slot: 1,
+                event: PeerEvent::Reconnected
+            })
+        )));
+        assert!(out.iter().any(|o| {
+            o.target == Target::Slot(1)
+                && matches!(decode_server(&o.bytes), Ok(ServerMessage::Full(_)))
+        }));
+    }
+
+    #[test]
+    fn reconnect_po_gone_jest_zabroniony() {
+        let mut r = pokoj_w_grze();
+        r.mark_disconnected(1, 0);
+        r.step(60_000);
+        assert!(!r.can_reconnect(1, 60_000));
+        assert!(r.mark_reconnected(1, 60_000).is_empty());
+    }
+
+    #[test]
+    fn nie_mozna_wznowic_toggle_pause_dopoki_peer_jest_nieobecny() {
+        let mut r = pokoj_w_grze();
+        r.mark_disconnected(1, 0);
+        let out = r.on_client(0, ClientMessage::TogglePause, 1);
+        assert!(matches!(r.phase(), RoomPhase::Paused));
+        assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_ERROR));
+
+        r.mark_reconnected(1, 2);
+        r.on_client(0, ClientMessage::TogglePause, 3);
+        assert!(matches!(r.phase(), RoomPhase::Playing));
+    }
+
+    #[test]
+    fn continue_solo_dziala_tylko_dla_obecnego_gracza_po_gone() {
+        let mut r = pokoj_w_grze();
+        let player0_lives = r.state().unwrap().players[0].lives;
+        let player0_tank_id = r.state().unwrap().players[0].tank_id;
+        r.mark_disconnected(1, 0);
+
+        let too_early = r.on_client(0, ClientMessage::ContinueSolo, 59_999);
+        assert!(too_early
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_ERROR));
+        r.step(60_000);
+        let absent = r.on_client(1, ClientMessage::ContinueSolo, 60_000);
+        assert!(absent
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_ERROR));
+
+        let out = r.on_client(0, ClientMessage::ContinueSolo, 60_000);
+        assert!(matches!(r.phase(), RoomPhase::Playing));
+        assert!(out.iter().any(|o| matches!(
+            decode_server(&o.bytes),
+            Ok(ServerMessage::Pause {
+                paused: false,
+                by_slot: 0
+            })
+        )));
+        let state = r.state().unwrap();
+        assert_eq!(state.players[0].lives, player0_lives);
+        assert_eq!(state.players[0].tank_id, player0_tank_id);
+        assert_eq!(state.players[1].lives, 0);
+        assert!(game::player_tank(state, 1).is_none_or(|tank| tank.dead));
+        assert!(!game::is_game_over(state));
+        assert!(r
+            .on_client(0, ClientMessage::ContinueSolo, 60_001)
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_ERROR));
+    }
+
+    #[test]
+    fn everyone_gone_uwzglednia_slot_ktory_nigdy_nie_byl_zajety() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 0, 1, 0, 60_000);
+        r.attach(0, 0);
+        r.mark_disconnected(0, 0);
+        assert!(!r.everyone_gone(59_999, 60_000));
+        assert!(r.everyone_gone(60_000, 60_000));
+    }
+
+    #[test]
+    fn continue_solo_nie_dziala_w_lobby() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 0, 1, 0, 60_000);
+        r.attach(0, 0);
+        r.attach(1, 0);
+        r.mark_disconnected(1, 0);
+        r.step(60_000);
+        let out = r.on_client(0, ClientMessage::ContinueSolo, 60_000);
+        assert!(matches!(r.phase(), RoomPhase::Lobby));
+        assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_ERROR));
     }
 }
