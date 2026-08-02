@@ -209,15 +209,7 @@ impl Room {
         self.disconnected_at[index] = None;
         self.gone_sent[index] = false;
         self.abandoned[index] = false;
-        let mut out = vec![Outbound::reliable(
-            Target::All,
-            &ServerMessage::Room {
-                code: self.code.as_bytes(),
-                stage_index: self.stage_index,
-                slot,
-                peers: self.occupied() as u8,
-            },
-        )];
+        let mut out = self.room_updates();
         out.push(Outbound::reliable(
             Target::Except(slot),
             &ServerMessage::Peer {
@@ -278,15 +270,7 @@ impl Room {
                     return blad(ErrorCode::BadRequest);
                 }
                 self.stage_index = stage_index;
-                vec![Outbound::reliable(
-                    Target::All,
-                    &ServerMessage::Room {
-                        code: self.code.as_bytes(),
-                        stage_index,
-                        slot,
-                        peers: self.occupied() as u8,
-                    },
-                )]
+                self.room_updates()
             }
             ClientMessage::Start => {
                 if slot != 0 {
@@ -327,6 +311,7 @@ impl Room {
                         return blad(ErrorCode::BadRequest);
                     }
                     self.phase = RoomPhase::Playing;
+                    self.rearm_playing(now_ms);
                     vec![Outbound::reliable(
                         Target::All,
                         &ServerMessage::Pause {
@@ -364,6 +349,7 @@ impl Room {
                 let mut out = self.abandon(absent);
                 if self.phase == RoomPhase::Paused {
                     self.phase = RoomPhase::Playing;
+                    self.rearm_playing(now_ms);
                     out.push(Outbound::reliable(
                         Target::All,
                         &ServerMessage::Pause {
@@ -521,7 +507,37 @@ impl Room {
         })
     }
 
-    fn start_stage_fresh(&mut self, _now_ms: u64) -> Vec<Outbound> {
+    fn room_updates(&self) -> Vec<Outbound> {
+        let peers = self.occupied() as u8;
+        self.attached
+            .iter()
+            .enumerate()
+            .filter(|(_, attached)| **attached)
+            .map(|(recipient, _)| {
+                let slot = recipient as u8;
+                Outbound::reliable(
+                    Target::Slot(slot),
+                    &ServerMessage::Room {
+                        code: self.code.as_bytes(),
+                        stage_index: self.stage_index,
+                        slot,
+                        peers,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn rearm_playing(&mut self, now_ms: u64) {
+        for slot in 0..MAX_SLOTS {
+            if self.attached[slot] && self.disconnected_at[slot].is_none() {
+                self.last_input_ms[slot] = now_ms;
+                self.inputs[slot] = InputBuffer::new();
+            }
+        }
+    }
+
+    fn start_stage_fresh(&mut self, now_ms: u64) -> Vec<Outbound> {
         let mut state =
             game::create_coop_game_state(u32::from(self.stage_index), self.seed, MAX_SLOTS);
         // Migawki cieni ustawiamy na stan początkowy, żeby pierwszy tick nie
@@ -534,6 +550,7 @@ impl Room {
         self.tick = 0;
         self.cleared_sent = false;
         self.phase = RoomPhase::Playing;
+        self.rearm_playing(now_ms);
         state.sounds.clear();
         self.state = Some(state);
 
@@ -592,7 +609,7 @@ impl Room {
 
         // Plansza zaliczona — odczekaj CLEARED_HOLD_MS i startuj następną.
         if self.cleared_hold_reached() {
-            out.extend(self.start_next_stage());
+            out.extend(self.start_next_stage(now_ms));
             return out;
         }
 
@@ -613,7 +630,7 @@ impl Room {
         // `game::tick` mógł właśnie doprowadzić licznik fazy do granicy.
         // Przejście wykonujemy w tym samym kroku pokoju, bez dodatkowego ticku.
         if self.cleared_hold_reached() {
-            out.extend(self.start_next_stage());
+            out.extend(self.start_next_stage(now_ms));
             return out;
         }
 
@@ -643,7 +660,7 @@ impl Room {
         uplynelo >= potrzebne
     }
 
-    fn start_next_stage(&mut self) -> Vec<Outbound> {
+    fn start_next_stage(&mut self, now_ms: u64) -> Vec<Outbound> {
         let next = (u32::from(self.stage_index) + 1) % tank_core::constants::STAGE_COUNT;
         self.stage_index = next as u8;
         game::start_stage(self.state.as_mut().expect("stan istnieje"), next);
@@ -655,6 +672,7 @@ impl Room {
             },
         )];
         self.cleared_sent = false;
+        self.rearm_playing(now_ms);
         out.extend(self.emit_diffs());
         for slot in 0..MAX_SLOTS as u8 {
             out.push(Outbound {
@@ -1376,6 +1394,71 @@ mod tests {
             })
         )));
         assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_PAUSE));
+    }
+
+    #[test]
+    fn start_po_dlugim_lobby_odswieza_liveness_i_czysci_wejscia() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 0, 1, 0, 60_000);
+        r.attach(0, 0);
+        r.attach(1, 0);
+        r.on_input(0, input(0, Some(Dir::Right), true));
+
+        r.on_client(0, ClientMessage::Start, SILENCE_TIMEOUT_MS + 1_000);
+        r.step(SILENCE_TIMEOUT_MS + 1_001);
+
+        assert_eq!(r.phase(), RoomPhase::Playing);
+        assert_eq!(r.state().unwrap().players[0].controls.dir, None);
+        assert!(r.state().unwrap().bullets.is_empty());
+    }
+
+    #[test]
+    fn wznowienie_po_dlugiej_pauzie_odswieza_liveness_i_czysci_wejscia() {
+        let mut r = pokoj_w_grze();
+        r.on_client(0, ClientMessage::TogglePause, 100);
+        r.on_input(0, input(0, Some(Dir::Right), true));
+
+        r.on_client(1, ClientMessage::TogglePause, 10_000);
+        r.step(10_001);
+
+        assert_eq!(r.phase(), RoomPhase::Playing);
+        assert_eq!(r.state().unwrap().players[0].controls.dir, None);
+        assert!(r.state().unwrap().bullets.is_empty());
+    }
+
+    #[test]
+    fn continue_solo_po_dlugiej_pauzie_odswieza_liveness_obecnego_gracza() {
+        let mut r = pokoj_w_grze();
+        r.mark_disconnected(1, 0);
+        r.step(60_000);
+        r.on_input(0, input(0, Some(Dir::Right), true));
+
+        r.on_client(0, ClientMessage::ContinueSolo, 70_000);
+        r.step(70_001);
+
+        assert_eq!(r.phase(), RoomPhase::Playing);
+        assert_eq!(r.state().unwrap().players[0].controls.dir, None);
+        assert!(r.state().unwrap().bullets.is_empty());
+    }
+
+    #[test]
+    fn automatyczna_nastepna_plansza_odswieza_liveness_na_otwartej_granicy() {
+        let mut r = pokoj_w_grze();
+        r.mark_input(0, 1_000);
+        r.mark_input(1, 1_000);
+        {
+            let state = r.state_mut().unwrap();
+            state.phase = Phase::Cleared;
+            state.phase_ms = CLEARED_HOLD_MS;
+        }
+
+        let transition = r.step(1_000 + SILENCE_TIMEOUT_MS);
+        assert!(transition
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START));
+        r.step(1_000 + SILENCE_TIMEOUT_MS + 1);
+
+        assert_eq!(r.phase(), RoomPhase::Playing);
     }
 
     #[test]

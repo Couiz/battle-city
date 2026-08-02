@@ -841,6 +841,51 @@ mod tests {
     }
 
     #[test]
+    fn set_stage_z_nadmiarowym_bajtem_jest_terminalny_i_bez_skutkow() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut client = podlacz(&mut hub, 1, 0);
+        let _ = odbierz(&mut client);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code = RoomCode::parse(&kod_z(&odbierz(&mut client))).unwrap();
+        let mut malformed = encode_client(&ClientMessage::SetStage { stage_index: 7 });
+        malformed.push(0);
+
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: malformed,
+            },
+            1,
+        );
+
+        assert_eq!(hub.rooms.get(&code).unwrap().stage_index, 0);
+        let mut saw_bad_request = false;
+        let mut saw_close = false;
+        while let Ok(egress) = client.rx.try_recv() {
+            match egress {
+                Egress::Reliable(bytes) => {
+                    saw_bad_request |= matches!(
+                        dekoduj_pewna(&bytes),
+                        Some(ServerMessage::Error { code })
+                            if code == ErrorCode::BadRequest.as_u8()
+                    );
+                }
+                Egress::Close => saw_close = true,
+                Egress::Datagram(_) => {}
+            }
+        }
+        assert!(saw_bad_request);
+        assert!(saw_close);
+        assert!(hub.sessions.get(&1).is_some_and(|session| session.closing));
+    }
+
+    #[test]
     fn pelna_kolejka_egress_zamyka_wolna_sesje() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
         let (tx, mut rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
@@ -926,6 +971,78 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn room_po_joinie_i_set_stage_zawsze_niesie_slot_odbiorcy() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut host = podlacz(&mut hub, 1, 0);
+        let _ = odbierz(&mut host);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let created = odbierz(&mut host);
+        let code = kod_z(&created);
+        assert!(created.iter().any(|msg| matches!(
+            msg,
+            ServerMessage::Room {
+                slot: 0,
+                peers: 1,
+                ..
+            }
+        )));
+
+        let mut guest = podlacz(&mut hub, 2, 0);
+        let _ = odbierz(&mut guest);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code }),
+            },
+            0,
+        );
+        let host_after_join = odbierz(&mut host);
+        let guest_after_join = odbierz(&mut guest);
+        assert!(host_after_join.iter().any(|msg| matches!(
+            msg,
+            ServerMessage::Room {
+                slot: 0,
+                peers: 2,
+                ..
+            }
+        )));
+        assert!(guest_after_join.iter().any(|msg| matches!(
+            msg,
+            ServerMessage::Room {
+                slot: 1,
+                peers: 2,
+                ..
+            }
+        )));
+
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::SetStage { stage_index: 7 }),
+            },
+            1,
+        );
+        for (recipient, expected_slot) in [(&mut host, 0), (&mut guest, 1)] {
+            let messages = odbierz(recipient);
+            assert!(messages.iter().any(|msg| matches!(
+                msg,
+                ServerMessage::Room {
+                    stage_index: 7,
+                    slot,
+                    peers: 2,
+                    ..
+                } if *slot == expected_slot
+            )));
+        }
     }
 
     #[test]

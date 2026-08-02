@@ -12,8 +12,25 @@ use config::ServerOptions;
 use hub::HUB_QUEUE_CAPACITY;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use wtransport::{Endpoint, Identity, ServerConfig};
+
+/// Twardy limit wszystkich równocześnie obsługiwanych połączeń WebTransport.
+pub const MAX_ACTIVE_CONNECTIONS: usize = 64;
+
+fn session_limiter(limit: usize) -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(limit))
+}
+
+async fn acquire_session_permit(limiter: &Arc<Semaphore>) -> OwnedSemaphorePermit {
+    limiter
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("limiter sesji nie jest zamykany")
+}
 
 /// Działający serwer. Uchwyt utrzymuje endpoint oraz zadania huba i sesji;
 /// jego upuszczenie kończy cały serwer uruchomiony przez [`serve`].
@@ -60,28 +77,32 @@ pub fn serve(opts: ServerOptions) -> Result<Running> {
     let accept_task = tokio::spawn(async move {
         let mut next_id: u64 = 1;
         let mut sessions = JoinSet::new();
+        let limiter = session_limiter(MAX_ACTIVE_CONNECTIONS);
         loop {
-            tokio::select! {
-                incoming = endpoint.accept() => {
-                    let hub_tx = hub_tx.clone();
-                    let id = next_id;
-                    next_id = next_id.wrapping_add(1);
-                    sessions.spawn(async move {
-                        match incoming.await {
-                            Ok(request) => match request.accept().await {
-                                Ok(connection) => session::run_session(id, connection, hub_tx).await,
-                                Err(error) => tracing::warn!(id, error = %error, "odrzucona sesja"),
-                            },
-                            Err(error) => tracing::warn!(id, error = %error, "błędne żądanie sesji"),
+            let permit = loop {
+                tokio::select! {
+                    permit = acquire_session_permit(&limiter) => break permit,
+                    result = sessions.join_next(), if !sessions.is_empty() => {
+                        if let Some(Err(error)) = result {
+                            tracing::warn!(error = %error, "zadanie sesji zakończyło się błędem");
                         }
-                    });
-                }
-                result = sessions.join_next(), if !sessions.is_empty() => {
-                    if let Some(Err(error)) = result {
-                        tracing::warn!(error = %error, "zadanie sesji zakończyło się błędem");
                     }
                 }
-            }
+            };
+            let incoming = endpoint.accept().await;
+            let hub_tx = hub_tx.clone();
+            let id = next_id;
+            next_id = next_id.wrapping_add(1);
+            sessions.spawn(async move {
+                let _permit = permit;
+                match incoming.await {
+                    Ok(request) => match request.accept().await {
+                        Ok(connection) => session::run_session(id, connection, hub_tx).await,
+                        Err(error) => tracing::warn!(id, error = %error, "odrzucona sesja"),
+                    },
+                    Err(error) => tracing::warn!(id, error = %error, "błędne żądanie sesji"),
+                }
+            });
         }
     });
 
@@ -113,4 +134,30 @@ pub fn write_cert_hash(running: &Running, path: &Path) -> Result<()> {
 
 fn cert_hash_url(port: u16) -> String {
     format!("https://localhost:{port}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn limit_aktywnych_polaczen_blokuje_przyjecie_ponad_cap() {
+        let limiter = session_limiter(2);
+        let first = acquire_session_permit(&limiter).await;
+        let second = acquire_session_permit(&limiter).await;
+        let waiting_limiter = limiter.clone();
+        let waiting = tokio::spawn(async move { acquire_session_permit(&waiting_limiter).await });
+
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished(), "trzecia sesja ominęła cap");
+        drop(first);
+        tokio::task::yield_now().await;
+        assert!(
+            waiting.is_finished(),
+            "zwolniony permit nie obudził acceptu"
+        );
+
+        let third = waiting.await.unwrap();
+        drop((second, third));
+    }
 }

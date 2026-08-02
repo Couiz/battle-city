@@ -185,6 +185,10 @@ impl FrameReader {
         self.buf.drain(..2 + len);
         Some(payload)
     }
+
+    pub fn has_pending(&self) -> bool {
+        !self.buf.is_empty()
+    }
 }
 
 impl Default for FrameReader {
@@ -257,16 +261,18 @@ pub fn encode_client(msg: &ClientMessage) -> Vec<u8> {
 pub fn decode_client(bytes: &[u8]) -> Result<ClientMessage, ProtoError> {
     let mut r = BitReader::new(bytes);
     let tag = r.read(8)? as u8;
-    Ok(match tag {
+    let message = match tag {
         C_HELLO => {
             let version = r.read(8)? as u8;
             let has = r.read(8)? as u8;
-            let token = if has == 1 {
-                let mut t = [0u8; 16];
-                r.read_bytes(&mut t)?;
-                Some(t)
-            } else {
-                None
+            let token = match has {
+                0 => None,
+                1 => {
+                    let mut token = [0u8; 16];
+                    r.read_bytes(&mut token)?;
+                    Some(token)
+                }
+                _ => return Err(ProtoError::BadValue("obecność tokenu")),
             };
             ClientMessage::Hello { version, token }
         }
@@ -286,7 +292,11 @@ pub fn decode_client(bytes: &[u8]) -> Result<ClientMessage, ProtoError> {
         C_CONTINUE_SOLO => ClientMessage::ContinueSolo,
         C_LEAVE => ClientMessage::Leave,
         other => return Err(ProtoError::BadTag(other)),
-    })
+    };
+    if r.remaining_bits() != 0 {
+        return Err(ProtoError::BadValue("nadmiarowe dane wiadomości"));
+    }
+    Ok(message)
 }
 
 pub fn encode_server(msg: &ServerMessage) -> Vec<u8> {
@@ -413,7 +423,7 @@ pub fn encode_server(msg: &ServerMessage) -> Vec<u8> {
 pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, ProtoError> {
     let mut r = BitReader::new(bytes);
     let tag = r.read(8)? as u8;
-    Ok(match tag {
+    let message = match tag {
         S_WELCOME => {
             let version = r.read(8)? as u8;
             let mut token = [0u8; 16];
@@ -533,7 +543,12 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, ProtoError> {
             code: r.read(8)? as u8,
         },
         other => return Err(ProtoError::BadTag(other)),
-    })
+    };
+    let remaining = r.remaining_bits();
+    if remaining >= 8 || (remaining > 0 && r.read(remaining as u32)? != 0) {
+        return Err(ProtoError::BadValue("nadmiarowe dane wiadomości"));
+    }
+    Ok(message)
 }
 
 #[cfg(test)]
@@ -753,6 +768,66 @@ mod tests {
         assert_eq!(decode_client(&[0x99]), Err(ProtoError::BadTag(0x99)));
         assert_eq!(decode_server(&[0x00]), Err(ProtoError::BadTag(0x00)));
         assert_eq!(decode_client(&[]), Err(ProtoError::Truncated));
+    }
+
+    #[test]
+    fn kazda_wiadomosc_klienta_odrzuca_nadmiarowy_bajt() {
+        let messages = [
+            ClientMessage::Hello {
+                version: PROTOCOL_VERSION,
+                token: None,
+            },
+            ClientMessage::Hello {
+                version: PROTOCOL_VERSION,
+                token: Some(token()),
+            },
+            ClientMessage::CreateRoom { stage_index: 3 },
+            ClientMessage::JoinRoom { code: *b"ABCD" },
+            ClientMessage::SetStage { stage_index: 4 },
+            ClientMessage::Start,
+            ClientMessage::TogglePause,
+            ClientMessage::ContinueSolo,
+            ClientMessage::Leave,
+        ];
+        for message in messages {
+            let mut bytes = encode_client(&message);
+            bytes.push(0);
+            assert_eq!(
+                decode_client(&bytes),
+                Err(ProtoError::BadValue("nadmiarowe dane wiadomości")),
+                "zaakceptowano nadmiar dla {message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hello_odrzuca_inny_dyskryminator_tokenu_niz_zero_lub_jeden() {
+        assert_eq!(
+            decode_client(&[C_HELLO, PROTOCOL_VERSION, 2]),
+            Err(ProtoError::BadValue("obecność tokenu"))
+        );
+    }
+
+    #[test]
+    fn wiadomosci_serwera_odrzucaja_nadmiar_po_polach_i_po_dopelnieniu() {
+        for message in [
+            ServerMessage::Error { code: 4 },
+            ServerMessage::Pause {
+                paused: true,
+                by_slot: 1,
+            },
+            ServerMessage::Terrain {
+                changes: vec![(3, 2)],
+            },
+        ] {
+            let mut bytes = encode_server(&message);
+            bytes.push(0);
+            assert_eq!(
+                decode_server(&bytes),
+                Err(ProtoError::BadValue("nadmiarowe dane wiadomości")),
+                "zaakceptowano nadmiar dla {message:?}"
+            );
+        }
     }
 
     #[test]

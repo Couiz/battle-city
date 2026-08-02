@@ -262,17 +262,17 @@ async fn zaloz_pokoj(server: &SerwerTestowy) -> (Klient, Klient, RoomCodeBytes) 
             ..
         } if joined == code
     ));
-    let joined_a = a
-        .czekaj_na("powiadomienie założyciela o peerze", |msg| {
-            matches!(
-                msg,
-                ServerMessage::Peer {
-                    slot: 1,
-                    event: PeerEvent::Joined
-                }
-            )
-        })
-        .await;
+    let room_a = a.nastepna("aktualizacja pokoju założyciela").await;
+    assert!(matches!(
+        room_a,
+        ServerMessage::Room {
+            code: joined,
+            slot: 0,
+            peers: 2,
+            ..
+        } if joined == code
+    ));
+    let joined_a = a.nastepna("powiadomienie założyciela o peerze").await;
     assert!(matches!(
         joined_a,
         ServerMessage::Peer {
@@ -280,6 +280,20 @@ async fn zaloz_pokoj(server: &SerwerTestowy) -> (Klient, Klient, RoomCodeBytes) 
             event: PeerEvent::Joined
         }
     ));
+
+    a.wyslij(&ClientMessage::SetStage { stage_index: 0 }).await;
+    for (client, expected_slot) in [(&mut a, 0), (&mut b, 1)] {
+        let room = client.nastepna("Room po SetStage").await;
+        assert!(matches!(
+            room,
+            ServerMessage::Room {
+                code: updated,
+                stage_index: 0,
+                slot,
+                peers: 2,
+            } if updated == code && slot == expected_slot
+        ));
+    }
     (a, b, code)
 }
 
