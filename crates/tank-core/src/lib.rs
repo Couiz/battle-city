@@ -7,6 +7,7 @@ pub mod level;
 pub mod levels_data;
 pub mod math;
 pub mod rng;
+pub mod tank;
 
 #[cfg(test)]
 mod smoke {
