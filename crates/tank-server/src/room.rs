@@ -1,0 +1,863 @@
+//! Pokój: autorytatywna pętla jednej rozgrywki. Synchroniczny i czysty —
+//! dostaje wejścia i czas, oddaje pakiety. Sieci tu nie ma i być nie może,
+//! bo cała logika co-opu testuje się przez `step`.
+
+use crate::rooms::{RoomCode, MAX_SLOTS};
+use tank_core::constants::{CLEARED_HOLD_MS, TICK_MS};
+use tank_core::game::{self, GameState, Phase};
+use tank_core::proto::input::{InputDatagram, InputFrame};
+use tank_core::proto::messages::*;
+use tank_core::proto::snapshot::{dynamic_from_state, encode_snapshot, quantize_pos, Snapshot};
+use tank_core::proto::ErrorCode;
+use tank_core::tank::Kind;
+
+pub const SNAPSHOT_EVERY: u32 = 2;
+pub const INPUT_RING: usize = 64;
+pub const INPUT_LEAD: u32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Datagram,
+    Reliable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Slot(u8),
+    All,
+    Except(u8),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outbound {
+    pub target: Target,
+    pub delivery: Delivery,
+    pub bytes: Vec<u8>,
+}
+
+impl Outbound {
+    fn reliable(target: Target, msg: &ServerMessage) -> Outbound {
+        Outbound {
+            target,
+            delivery: Delivery::Reliable,
+            bytes: encode_server(msg),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomPhase {
+    Lobby,
+    Playing,
+    Paused,
+    GameOver,
+}
+
+/// Bufor wejść jednego gracza. Pierścień po numerze ticku — datagram spóźniony
+/// o więcej niż `INPUT_RING` ticków i tak byłby bezużyteczny.
+struct InputBuffer {
+    ring: [Option<(u32, InputFrame)>; INPUT_RING],
+    last_applied: Option<u32>,
+    last_frame: InputFrame,
+}
+
+impl InputBuffer {
+    fn new() -> Self {
+        Self {
+            ring: [None; INPUT_RING],
+            last_applied: None,
+            last_frame: InputFrame::default(),
+        }
+    }
+
+    fn accept(&mut self, dg: &InputDatagram, server_tick: u32) {
+        for (i, frame) in dg.frames.iter().enumerate() {
+            let Some(t) = dg.tick.checked_sub(i as u32) else {
+                continue;
+            };
+            let z_przyszlosci = t > server_tick + INPUT_LEAD;
+            let za_stare = t + INPUT_RING as u32 <= server_tick;
+            let juz_uzyte = self.last_applied.is_some_and(|last| t <= last);
+            if z_przyszlosci || za_stare || juz_uzyte {
+                continue;
+            }
+            self.ring[(t as usize) % INPUT_RING] = Some((t, *frame));
+        }
+    }
+
+    /// Ramka na dany tick. Gdy jej nie ma, kontynuujemy ostatni kierunek, ale
+    /// bez strzału — `shoot` jest zdarzeniem wciśnięcia, nie stanem trzymania.
+    fn take(&mut self, tick: u32) -> InputFrame {
+        let cell = &mut self.ring[(tick as usize) % INPUT_RING];
+        let frame = match *cell {
+            Some((t, f)) if t == tick => {
+                *cell = None;
+                self.last_frame = f;
+                f
+            }
+            _ => InputFrame {
+                dir: self.last_frame.dir,
+                shoot: false,
+            },
+        };
+        self.last_applied = Some(tick);
+        frame
+    }
+}
+
+pub struct Room {
+    pub code: RoomCode,
+    pub stage_index: u8,
+    seed: u32,
+    phase: RoomPhase,
+    tick: u32,
+    state: Option<GameState>,
+    attached: [bool; MAX_SLOTS],
+    inputs: [InputBuffer; MAX_SLOTS],
+    created_at_ms: u64,
+    cleared_sent: bool,
+    // Kopie z poprzedniego ticku — źródło zdarzeń przez różnicowanie.
+    shadow_cells: Vec<u8>,
+    shadow_eagle: bool,
+    shadow_powerups: Vec<(u8, u16, u16)>,
+    shadow_fx: Vec<(u8, u32, u16, u16)>,
+    sent_stats: [Option<PlayerStats>; MAX_SLOTS],
+}
+
+impl Room {
+    pub fn new(code: RoomCode, stage_index: u8, seed: u32, now_ms: u64) -> Room {
+        Room {
+            code,
+            stage_index,
+            seed,
+            phase: RoomPhase::Lobby,
+            tick: 0,
+            state: None,
+            attached: [false; MAX_SLOTS],
+            inputs: [InputBuffer::new(), InputBuffer::new()],
+            created_at_ms: now_ms,
+            cleared_sent: false,
+            shadow_cells: Vec::new(),
+            shadow_eagle: true,
+            shadow_powerups: Vec::new(),
+            shadow_fx: Vec::new(),
+            sent_stats: [None; MAX_SLOTS],
+        }
+    }
+
+    pub fn phase(&self) -> RoomPhase {
+        self.phase
+    }
+
+    pub fn occupied(&self) -> usize {
+        self.attached.iter().filter(|a| **a).count()
+    }
+
+    pub fn state(&self) -> Option<&GameState> {
+        self.state.as_ref()
+    }
+
+    pub fn state_mut(&mut self) -> Option<&mut GameState> {
+        self.state.as_mut()
+    }
+
+    pub fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
+    }
+
+    pub fn attach(&mut self, slot: u8, _now_ms: u64) -> Vec<Outbound> {
+        self.attached[slot as usize] = true;
+        let mut out = vec![Outbound::reliable(
+            Target::All,
+            &ServerMessage::Room {
+                code: self.code.as_bytes(),
+                stage_index: self.stage_index,
+                slot,
+                peers: self.occupied() as u8,
+            },
+        )];
+        out.push(Outbound::reliable(
+            Target::Except(slot),
+            &ServerMessage::Peer {
+                slot,
+                event: PeerEvent::Joined,
+            },
+        ));
+        if self.state.is_some() {
+            out.push(Outbound {
+                target: Target::Slot(slot),
+                delivery: Delivery::Reliable,
+                bytes: encode_server(&self.full_state_for(slot)),
+            });
+        }
+        out
+    }
+
+    pub fn detach(&mut self, slot: u8, _now_ms: u64) -> Vec<Outbound> {
+        self.attached[slot as usize] = false;
+        vec![Outbound::reliable(
+            Target::Except(slot),
+            &ServerMessage::Peer {
+                slot,
+                event: PeerEvent::Left,
+            },
+        )]
+    }
+
+    pub fn on_client(&mut self, slot: u8, msg: ClientMessage, now_ms: u64) -> Vec<Outbound> {
+        let blad = |code: ErrorCode| {
+            vec![Outbound::reliable(
+                Target::Slot(slot),
+                &ServerMessage::Error { code: code.as_u8() },
+            )]
+        };
+        match msg {
+            ClientMessage::SetStage { stage_index } => {
+                if slot != 0 {
+                    return blad(ErrorCode::NotHost);
+                }
+                if self.phase != RoomPhase::Lobby {
+                    return blad(ErrorCode::BadRequest);
+                }
+                if u32::from(stage_index) >= tank_core::constants::STAGE_COUNT {
+                    return blad(ErrorCode::BadRequest);
+                }
+                self.stage_index = stage_index;
+                vec![Outbound::reliable(
+                    Target::All,
+                    &ServerMessage::Room {
+                        code: self.code.as_bytes(),
+                        stage_index,
+                        slot,
+                        peers: self.occupied() as u8,
+                    },
+                )]
+            }
+            ClientMessage::Start => {
+                if slot != 0 {
+                    return blad(ErrorCode::NotHost);
+                }
+                if self.phase != RoomPhase::Lobby || self.occupied() < MAX_SLOTS {
+                    return blad(ErrorCode::BadRequest);
+                }
+                self.start_stage_fresh(now_ms)
+            }
+            ClientMessage::TogglePause => match self.phase {
+                RoomPhase::Playing => {
+                    self.phase = RoomPhase::Paused;
+                    vec![Outbound::reliable(
+                        Target::All,
+                        &ServerMessage::Pause {
+                            paused: true,
+                            by_slot: slot,
+                        },
+                    )]
+                }
+                RoomPhase::Paused => {
+                    self.phase = RoomPhase::Playing;
+                    vec![Outbound::reliable(
+                        Target::All,
+                        &ServerMessage::Pause {
+                            paused: false,
+                            by_slot: slot,
+                        },
+                    )]
+                }
+                _ => blad(ErrorCode::BadRequest),
+            },
+            // Hello, CreateRoom, JoinRoom i Leave obsługuje hub — do pokoju nie docierają.
+            ClientMessage::Hello { .. }
+            | ClientMessage::CreateRoom { .. }
+            | ClientMessage::JoinRoom { .. }
+            | ClientMessage::Leave => blad(ErrorCode::BadRequest),
+            // ContinueSolo dokłada Task 11.
+            ClientMessage::ContinueSolo => blad(ErrorCode::BadRequest),
+        }
+    }
+
+    pub fn on_input(&mut self, slot: u8, dg: InputDatagram) {
+        self.inputs[slot as usize].accept(&dg, self.tick);
+    }
+
+    fn start_stage_fresh(&mut self, _now_ms: u64) -> Vec<Outbound> {
+        let mut state =
+            game::create_coop_game_state(u32::from(self.stage_index), self.seed, MAX_SLOTS);
+        // Migawki cieni ustawiamy na stan początkowy, żeby pierwszy tick nie
+        // zgłosił całej planszy jako „zmiany terenu".
+        self.shadow_cells = state.level.cells.clone();
+        self.shadow_eagle = state.eagle_alive;
+        self.shadow_powerups = powerup_keys(&state);
+        self.shadow_fx = fx_keys(&state);
+        self.sent_stats = [None; MAX_SLOTS];
+        self.tick = 0;
+        self.cleared_sent = false;
+        self.phase = RoomPhase::Playing;
+        state.sounds.clear();
+        self.state = Some(state);
+
+        let mut out = vec![Outbound::reliable(
+            Target::All,
+            &ServerMessage::StageStart {
+                stage_index: self.stage_index,
+                tick: 0,
+            },
+        )];
+        for slot in 0..MAX_SLOTS as u8 {
+            out.push(Outbound {
+                target: Target::Slot(slot),
+                delivery: Delivery::Reliable,
+                bytes: encode_server(&self.full_state_for(slot)),
+            });
+        }
+        out
+    }
+
+    pub fn step(&mut self, _now_ms: u64) -> Vec<Outbound> {
+        if self.phase != RoomPhase::Playing {
+            return Vec::new();
+        }
+        let Some(state) = self.state.as_mut() else {
+            return Vec::new();
+        };
+
+        // Plansza zaliczona — odczekaj CLEARED_HOLD_MS i startuj następną.
+        if state.phase == Phase::Cleared && state.phase_ms >= CLEARED_HOLD_MS {
+            let next = (u32::from(self.stage_index) + 1) % tank_core::constants::STAGE_COUNT;
+            self.stage_index = next as u8;
+            game::start_stage(state, next);
+            let mut out = vec![Outbound::reliable(
+                Target::All,
+                &ServerMessage::StageStart {
+                    stage_index: self.stage_index,
+                    tick: self.tick,
+                },
+            )];
+            self.cleared_sent = false;
+            out.extend(self.emit_diffs());
+            for slot in 0..MAX_SLOTS as u8 {
+                out.push(Outbound {
+                    target: Target::Slot(slot),
+                    delivery: Delivery::Reliable,
+                    bytes: encode_server(&self.full_state_for(slot)),
+                });
+            }
+            return out;
+        }
+
+        // Wejścia na ten tick, po slotach — kolejność decyduje o determinizmie.
+        let tick = self.tick;
+        for slot in 0..MAX_SLOTS {
+            let frame = self.inputs[slot].take(tick);
+            let players = &mut self.state.as_mut().expect("stan istnieje").players;
+            players[slot].controls.dir = frame.dir;
+            players[slot].controls.shoot = frame.shoot;
+        }
+
+        game::tick(self.state.as_mut().expect("stan istnieje"), TICK_MS);
+        self.tick += 1;
+
+        let mut out = self.emit_diffs();
+
+        if self.tick % SNAPSHOT_EVERY == 0 {
+            let snap = Snapshot {
+                tick: self.tick,
+                dynamic: dynamic_from_state(self.state.as_ref().expect("stan istnieje")),
+            };
+            out.push(Outbound {
+                target: Target::All,
+                delivery: Delivery::Datagram,
+                bytes: encode_snapshot(&snap),
+            });
+        }
+        out
+    }
+
+    /// Wszystko, co zmieniło się od poprzedniego ticku, w postaci wiadomości
+    /// strumienia niezawodnego. Nic się nie zmieniło → pusta lista.
+    fn emit_diffs(&mut self) -> Vec<Outbound> {
+        let mut out = Vec::new();
+        let state = self.state.as_ref().expect("stan istnieje");
+
+        // Teren
+        let mut changes = Vec::new();
+        for (i, (nowy, stary)) in state
+            .level
+            .cells
+            .iter()
+            .zip(self.shadow_cells.iter())
+            .enumerate()
+        {
+            if nowy != stary {
+                changes.push((i as u16, *nowy));
+            }
+        }
+        if !changes.is_empty() {
+            out.push(Outbound::reliable(
+                Target::All,
+                &ServerMessage::Terrain { changes },
+            ));
+            self.shadow_cells.copy_from_slice(&state.level.cells);
+        }
+
+        // Orzeł
+        if self.shadow_eagle && !state.eagle_alive {
+            self.shadow_eagle = false;
+            out.push(Outbound::reliable(Target::All, &ServerMessage::Eagle));
+        }
+
+        // Bonusy: pojawienie się i zniknięcie
+        let biezace = powerup_keys(state);
+        for k in &biezace {
+            if !self.shadow_powerups.contains(k) {
+                out.push(Outbound::reliable(
+                    Target::All,
+                    &ServerMessage::Powerup {
+                        spawned: true,
+                        kind: k.0,
+                        x: k.1,
+                        y: k.2,
+                    },
+                ));
+            }
+        }
+        for k in &self.shadow_powerups {
+            if !biezace.contains(k) {
+                out.push(Outbound::reliable(
+                    Target::All,
+                    &ServerMessage::Powerup {
+                        spawned: false,
+                        kind: k.0,
+                        x: k.1,
+                        y: k.2,
+                    },
+                ));
+            }
+        }
+        self.shadow_powerups = biezace;
+
+        // Efekty (różnica multizbiorów) i dźwięki (rdzeń czyści je co tick)
+        let biezace_fx = fx_keys(state);
+        let mut pozostale = self.shadow_fx.clone();
+        let mut nowe = Vec::new();
+        for k in &biezace_fx {
+            match pozostale.iter().position(|p| p == k) {
+                Some(i) => {
+                    pozostale.remove(i);
+                }
+                None => nowe.push(*k),
+            }
+        }
+        self.shadow_fx = biezace_fx;
+        let sounds: Vec<u8> = state
+            .sounds
+            .iter()
+            .filter_map(|name| tank_core::proto::sound_id(name))
+            .collect();
+        if !nowe.is_empty() || !sounds.is_empty() {
+            out.push(Outbound::reliable(
+                Target::All,
+                &ServerMessage::Fx {
+                    effects: nowe,
+                    sounds,
+                },
+            ));
+        }
+
+        // Statystyki graczy
+        let biezace_stats = self.stats_now();
+        if biezace_stats
+            .iter()
+            .enumerate()
+            .any(|(i, s)| self.sent_stats[i] != Some(*s))
+        {
+            for (i, s) in biezace_stats.iter().enumerate() {
+                self.sent_stats[i] = Some(*s);
+            }
+            out.push(Outbound::reliable(
+                Target::All,
+                &ServerMessage::Stats(biezace_stats),
+            ));
+        }
+
+        // Koniec planszy i koniec gry
+        let state = self.state.as_ref().expect("stan istnieje");
+        match state.phase {
+            Phase::Cleared if !self.cleared_sent => {
+                self.cleared_sent = true;
+                out.push(Outbound::reliable(Target::All, &self.stage_cleared_msg()));
+            }
+            Phase::Gameover => {
+                self.phase = RoomPhase::GameOver;
+                out.push(Outbound::reliable(Target::All, &ServerMessage::GameOver));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn stats_now(&self) -> Vec<PlayerStats> {
+        let state = self.state.as_ref().expect("stan istnieje");
+        (0..state.players.len())
+            .map(|slot| PlayerStats {
+                slot: slot as u8,
+                score: state.players[slot].score,
+                lives: state.players[slot].lives.clamp(-128, 127) as i8,
+                tier: game::player_tank(state, slot).map_or(0, |t| t.tier.min(3)),
+                connected: self.attached[slot],
+            })
+            .collect()
+    }
+
+    fn stage_cleared_msg(&self) -> ServerMessage {
+        let state = self.state.as_ref().expect("stan istnieje");
+        let kind_id = |k: Kind| match k {
+            Kind::Player => 0,
+            Kind::Basic => 1,
+            Kind::Fast => 2,
+            Kind::Power => 3,
+            Kind::Armor => 4,
+        };
+        let rows = (0..state.players.len())
+            .map(|slot| {
+                let tally = game::stage_tally(state, slot)
+                    .iter()
+                    .map(|(kind, count, points)| TallyRow {
+                        kind: kind_id(*kind),
+                        count: *count as u16,
+                        points: *points,
+                    })
+                    .collect();
+                (slot as u8, tally, game::total_points(state, slot))
+            })
+            .collect();
+        ServerMessage::StageCleared {
+            stage_index: self.stage_index,
+            rows,
+        }
+    }
+
+    pub fn full_state_for(&self, _slot: u8) -> ServerMessage {
+        let state = self.state.as_ref().expect("pełny stan bez rozpoczętej gry");
+        let ms_u16 = |v: f64| v.max(0.0).min(f64::from(u16::MAX)) as u16;
+        ServerMessage::Full(FullState {
+            tick: self.tick,
+            stage_index: self.stage_index,
+            cells: state.level.cells.clone(),
+            eagle_alive: state.eagle_alive,
+            freeze_ms: ms_u16(state.freeze_ms),
+            shovel_ms: ms_u16(state.shovel_ms),
+            pending_powerup: state.pending_powerup,
+            spawned_count: state.spawner.spawned_count.min(255) as u8,
+            remaining_kinds: state.spawner.queue[state.spawner.spawned_count..]
+                .iter()
+                .map(|k| match k {
+                    Kind::Player => 0,
+                    Kind::Basic => 1,
+                    Kind::Fast => 2,
+                    Kind::Power => 3,
+                    Kind::Armor => 4,
+                })
+                .collect(),
+            stats: self.stats_now(),
+            dynamic: dynamic_from_state(state),
+        })
+    }
+}
+
+fn powerup_keys(state: &GameState) -> Vec<(u8, u16, u16)> {
+    dynamic_from_state(state)
+        .powerups
+        .iter()
+        .map(|p| (p.kind, quantize_pos(p.x), quantize_pos(p.y)))
+        .collect()
+}
+
+fn fx_keys(state: &GameState) -> Vec<(u8, u32, u16, u16)> {
+    state
+        .effects
+        .iter()
+        .map(|e| (e.kind as u8, e.value, quantize_pos(e.x), quantize_pos(e.y)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tank_core::geom::Dir;
+
+    fn pokoj_w_grze() -> Room {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 0, 12345, 0);
+        r.attach(0, 0);
+        r.attach(1, 0);
+        r.on_client(0, ClientMessage::Start, 0);
+        r
+    }
+
+    fn input(tick: u32, dir: Option<Dir>, shoot: bool) -> InputDatagram {
+        InputDatagram {
+            tick,
+            frames: [
+                InputFrame { dir, shoot },
+                InputFrame::default(),
+                InputFrame::default(),
+            ],
+        }
+    }
+
+    #[test]
+    fn start_wymaga_dwoch_graczy_i_zalozyciela() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 0, 1, 0);
+        r.attach(0, 0);
+        let out = r.on_client(0, ClientMessage::Start, 0);
+        assert!(
+            matches!(r.phase(), RoomPhase::Lobby),
+            "start bez drugiego gracza"
+        );
+        assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_ERROR));
+
+        r.attach(1, 0);
+        let out = r.on_client(1, ClientMessage::Start, 0);
+        assert!(
+            matches!(r.phase(), RoomPhase::Lobby),
+            "start zlecony nie przez założyciela"
+        );
+        assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_ERROR));
+
+        r.on_client(0, ClientMessage::Start, 0);
+        assert!(matches!(r.phase(), RoomPhase::Playing));
+    }
+
+    #[test]
+    fn start_wysyla_stage_start_i_pelny_stan_obu_graczom() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 4, 1, 0);
+        r.attach(0, 0);
+        r.attach(1, 0);
+        let out = r.on_client(0, ClientMessage::Start, 0);
+        let tagi: Vec<u8> = out.iter().map(|o| o.bytes[0]).collect();
+        assert!(tagi.contains(&tank_core::proto::S_STAGE_START));
+        assert_eq!(
+            out.iter()
+                .filter(|o| o.bytes[0] == tank_core::proto::S_FULL_STATE)
+                .count(),
+            2,
+            "pełny stan idzie osobno do każdego slotu"
+        );
+    }
+
+    #[test]
+    fn migawka_leci_co_drugi_tick() {
+        let mut r = pokoj_w_grze();
+        let mut migawki = 0;
+        for _ in 0..10 {
+            let out = r.step(0);
+            migawki += out
+                .iter()
+                .filter(|o| {
+                    o.delivery == Delivery::Datagram && o.bytes[0] == tank_core::proto::DG_SNAPSHOT
+                })
+                .count();
+        }
+        assert_eq!(migawki, 5);
+    }
+
+    #[test]
+    fn wejscie_rusza_czolgiem_gracza() {
+        let mut r = pokoj_w_grze();
+        let start_x = r.state().unwrap().tanks[0].rect.x;
+        for t in 0..60 {
+            r.on_input(0, input(t, Some(Dir::Right), false));
+            r.step(0);
+        }
+        assert!(
+            r.state().unwrap().tanks[0].rect.x > start_x,
+            "czołg gracza 0 nie ruszył"
+        );
+        // Gracz 1 nie dostał wejścia — stoi.
+        let p1 = tank_core::game::player_tank(r.state().unwrap(), 1).unwrap();
+        assert_eq!(p1.rect.x, tank_core::constants::PLAYER_SPAWNS[1].0);
+    }
+
+    #[test]
+    fn redundancja_nie_powiela_strzalu() {
+        let mut r = pokoj_w_grze();
+        // Ta sama ramka ze strzałem dla ticku 0 przychodzi trzy razy.
+        for _ in 0..3 {
+            r.on_input(0, input(0, None, true));
+        }
+        r.step(0);
+        let bullets = r.state().unwrap().bullets.len();
+        assert_eq!(bullets, 1, "redundancja wystrzeliła {bullets} razy");
+    }
+
+    #[test]
+    fn zgubione_wejscie_kontynuuje_kierunek_bez_strzalu() {
+        let mut r = pokoj_w_grze();
+        r.on_input(0, input(0, Some(Dir::Right), true));
+        r.step(0);
+        // Ticki 1..30 bez ani jednego datagramu.
+        let mut kolejne_strzaly = 0;
+        for _ in 0..30 {
+            r.step(0);
+            kolejne_strzaly += r
+                .state()
+                .unwrap()
+                .sounds
+                .iter()
+                .filter(|sound| **sound == "shoot")
+                .count();
+        }
+        let st = r.state().unwrap();
+        assert_eq!(kolejne_strzaly, 0, "brak wejścia wystrzelił pocisk");
+        assert_eq!(
+            st.players[0].controls.dir,
+            Some(Dir::Right),
+            "czołg zgubił kierunek przy braku datagramów"
+        );
+    }
+
+    #[test]
+    fn wejscie_z_przyszlosci_i_przeszlosci_jest_odrzucane() {
+        let mut r = pokoj_w_grze();
+        for _ in 0..100 {
+            r.step(0);
+        }
+        let przed = r.state().unwrap().tanks[0].rect.x;
+        r.on_input(0, input(100 + INPUT_LEAD + 5, Some(Dir::Right), false));
+        r.on_input(0, input(1, Some(Dir::Right), false));
+        r.step(0);
+        assert_eq!(r.state().unwrap().tanks[0].rect.x, przed);
+    }
+
+    #[test]
+    fn zmiana_terenu_leci_strumieniem_niezawodnym() {
+        let mut r = pokoj_w_grze();
+        // Ręczne zburzenie cegły — różnicowanie musi to zauważyć.
+        tank_core::level::set_tile(&mut r.state_mut().unwrap().level, 2, 2, 0);
+        let out = r.step(0);
+        let terrain: Vec<&Outbound> = out
+            .iter()
+            .filter(|o| o.bytes[0] == tank_core::proto::S_TERRAIN)
+            .collect();
+        assert_eq!(terrain.len(), 1);
+        assert_eq!(terrain[0].delivery, Delivery::Reliable);
+        assert_eq!(terrain[0].target, Target::All);
+        // Drugi tick bez zmian nie wysyła nic.
+        let out = r.step(0);
+        assert!(!out
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_TERRAIN));
+    }
+
+    #[test]
+    fn statystyki_leca_tylko_przy_zmianie() {
+        let mut r = pokoj_w_grze();
+        r.step(0); // pierwszy tick rozsyła stan wyjściowy
+        let cichy = r.step(0);
+        assert!(!cichy
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_STATS));
+        r.state_mut().unwrap().players[1].score += 400;
+        let glosny = r.step(0);
+        assert!(glosny
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_STATS));
+    }
+
+    #[test]
+    fn efekty_i_dzwieki_nie_powtarzaja_sie_w_kolejnych_tickach() {
+        let mut r = pokoj_w_grze();
+        r.on_input(0, input(0, None, true));
+        let pierwszy = r.step(0);
+        let fx_pierwszy = pierwszy
+            .iter()
+            .filter(|o| o.bytes[0] == tank_core::proto::S_FX)
+            .count();
+        assert_eq!(fx_pierwszy, 1, "strzał musi dać jeden pakiet Fx");
+        // Pocisk leci dalej, ale dźwięk strzału już był.
+        let drugi = r.step(0);
+        assert_eq!(
+            drugi
+                .iter()
+                .filter(|o| o.bytes[0] == tank_core::proto::S_FX)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn pauza_zatrzymuje_tick_i_kazdy_moze_wznowic() {
+        let mut r = pokoj_w_grze();
+        for t in 0..30 {
+            r.on_input(0, input(t, Some(Dir::Right), false));
+            r.step(0);
+        }
+        let out = r.on_client(1, ClientMessage::TogglePause, 0);
+        assert!(matches!(r.phase(), RoomPhase::Paused));
+        assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_PAUSE));
+
+        let zamrozony = r.state().unwrap().elapsed_ms;
+        for _ in 0..30 {
+            r.step(0);
+        }
+        assert_eq!(
+            r.state().unwrap().elapsed_ms,
+            zamrozony,
+            "tick nie stanął na pauzie"
+        );
+
+        r.on_client(0, ClientMessage::TogglePause, 0);
+        assert!(matches!(r.phase(), RoomPhase::Playing));
+        r.step(0);
+        assert!(r.state().unwrap().elapsed_ms > zamrozony);
+    }
+
+    #[test]
+    fn zniszczenie_orla_konczy_gre_jednym_komunikatem() {
+        let mut r = pokoj_w_grze();
+        r.state_mut().unwrap().eagle_alive = false;
+        let out = r.step(0);
+        assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_EAGLE));
+        assert!(out
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_GAME_OVER));
+        assert!(matches!(r.phase(), RoomPhase::GameOver));
+        // Po końcu gry pokój milczy.
+        assert!(r.step(0).is_empty());
+    }
+
+    #[test]
+    fn wyczyszczona_plansza_startuje_kolejna_po_odczekaniu() {
+        let mut r = pokoj_w_grze();
+        // Kolejka spawnera pusta i brak wrogów na planszy → warunek zaliczenia.
+        {
+            let st = r.state_mut().unwrap();
+            st.spawner.spawned_count = st.spawner.queue.len();
+            st.tanks.retain(|t| t.side == tank_core::tank::Side::Player);
+        }
+        let out = r.step(0);
+        assert!(out
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_CLEARED));
+
+        let potrzebne =
+            (tank_core::constants::CLEARED_HOLD_MS / tank_core::constants::TICK_MS).ceil() as u32;
+        let mut wystartowala = false;
+        for _ in 0..potrzebne + 2 {
+            if r.step(0)
+                .iter()
+                .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START)
+            {
+                wystartowala = true;
+                break;
+            }
+        }
+        assert!(
+            wystartowala,
+            "kolejna plansza nie wystartowała po CLEARED_HOLD_MS"
+        );
+        assert_eq!(r.state().unwrap().stage_index, 1);
+    }
+}

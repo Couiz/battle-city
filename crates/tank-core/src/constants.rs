@@ -5,6 +5,7 @@ pub const TANK_PX: f64 = 16.0;
 pub const BULLET_PX: f64 = 4.0;
 
 pub const TICK_MS: f64 = 1000.0 / 60.0;
+pub const CLEARED_HOLD_MS: f64 = 3000.0;
 
 pub const STAGE_COUNT: u32 = 35;
 pub const ENEMIES_PER_STAGE: usize = 20;
