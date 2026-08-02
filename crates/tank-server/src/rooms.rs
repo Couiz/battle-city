@@ -153,6 +153,23 @@ impl Registry {
 
     pub fn bind_token(&mut self, code: RoomCode, slot: u8, token: SessionToken) {
         if let Some(room) = self.rooms.get_mut(&code) {
+            if let Some(previous_token) = room.slots[slot as usize].token.take() {
+                self.tokens.remove(&previous_token);
+            }
+        } else {
+            return;
+        }
+
+        if let Some((previous_code, previous_slot)) = self.tokens.remove(&token) {
+            if let Some(room) = self.rooms.get_mut(&previous_code) {
+                let previous = &mut room.slots[previous_slot as usize];
+                if previous.token == Some(token) {
+                    previous.token = None;
+                }
+            }
+        }
+
+        if let Some(room) = self.rooms.get_mut(&code) {
             room.slots[slot as usize].token = Some(token);
             self.tokens.insert(token, (code, slot));
         }
@@ -282,6 +299,33 @@ mod tests {
         reg.bind_token(code, 1, token(8));
         assert_eq!(reg.reconnect(token(8)), Some((code, 1)));
         assert_eq!(reg.reconnect(token(1)), None);
+    }
+
+    #[test]
+    fn ponowne_przypisanie_slotu_uniewaznia_stary_token() {
+        let mut reg = Registry::new(1);
+        let code = reg.create(0, 0);
+        reg.bind_token(code, 0, token(1));
+        reg.bind_token(code, 0, token(2));
+
+        assert_eq!(reg.reconnect(token(1)), None);
+        assert_eq!(reg.reconnect(token(2)), Some((code, 0)));
+        reg.leave(code, 0);
+        assert_eq!(reg.reconnect(token(1)), None);
+    }
+
+    #[test]
+    fn przeniesienie_tokenu_czysci_poprzedni_slot() {
+        let mut reg = Registry::new(1);
+        let code = reg.create(0, 0);
+        reg.join(code, 1);
+        reg.bind_token(code, 0, token(1));
+        reg.bind_token(code, 1, token(1));
+
+        assert_eq!(reg.get_mut(code).unwrap().slots[0].token, None);
+        assert_eq!(reg.reconnect(token(1)), Some((code, 1)));
+        reg.leave(code, 0);
+        assert_eq!(reg.reconnect(token(1)), Some((code, 1)));
     }
 
     #[test]
