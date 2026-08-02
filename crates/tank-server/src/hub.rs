@@ -1,0 +1,727 @@
+//! Hub: jeden aktor trzymający rejestr, pokoje i sesje. Cały stan gry żyje
+//! w jednym zadaniu, więc nigdzie nie ma zamków wokół symulacji.
+
+use crate::config::ServerOptions;
+use crate::room::{Delivery, Outbound, Room, Target};
+use crate::rooms::{JoinOutcome, Registry, RoomCode, MAX_SLOTS};
+use std::collections::HashMap;
+use tank_core::proto::input::decode_input;
+use tank_core::proto::messages::*;
+use tank_core::proto::{ErrorCode, DG_INPUT, PROTOCOL_VERSION};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+pub const DATAGRAM_RATE_LIMIT: u32 = 120;
+const TICK_INTERVAL_US: u64 = 16_667;
+
+#[derive(Clone, Debug)]
+pub enum Egress {
+    Reliable(Vec<u8>),
+    Datagram(Vec<u8>),
+    Close,
+}
+
+#[derive(Debug)]
+pub enum HubCommand {
+    Connect {
+        id: u64,
+        egress: UnboundedSender<Egress>,
+    },
+    Reliable {
+        id: u64,
+        bytes: Vec<u8>,
+    },
+    Datagram {
+        id: u64,
+        bytes: Vec<u8>,
+    },
+    Disconnect {
+        id: u64,
+    },
+}
+
+struct Session {
+    egress: UnboundedSender<Egress>,
+    token: SessionToken,
+    place: Option<(RoomCode, u8)>,
+    hello: bool,
+    window_start_ms: u64,
+    window_count: u32,
+}
+
+pub struct Hub {
+    opts: ServerOptions,
+    registry: Registry,
+    rooms: HashMap<RoomCode, Room>,
+    /// Kto siedzi na którym slocie — potrzebne do rozdzielania `Target`.
+    seats: HashMap<RoomCode, [Option<u64>; MAX_SLOTS]>,
+    sessions: HashMap<u64, Session>,
+    seed: u32,
+    dropped: u64,
+}
+
+fn new_token() -> SessionToken {
+    let mut token = [0u8; 16];
+    getrandom::getrandom(&mut token).expect("system nie dał losowości");
+    token
+}
+
+impl Hub {
+    pub fn new(opts: ServerOptions, seed: u32) -> Hub {
+        Hub {
+            opts,
+            registry: Registry::new(seed),
+            rooms: HashMap::new(),
+            seats: HashMap::new(),
+            sessions: HashMap::new(),
+            seed,
+            dropped: 0,
+        }
+    }
+
+    /// Liczba aktywnych pokoi, dostępna do testów i diagnostyki.
+    pub fn rooms_len(&self) -> usize {
+        self.rooms.len()
+    }
+
+    /// Łączna liczba datagramów odrzuconych przez limit tempa.
+    pub fn dropped_datagrams(&self) -> u64 {
+        self.dropped
+    }
+
+    fn send(&self, id: u64, egress: Egress) {
+        if let Some(session) = self.sessions.get(&id) {
+            let _ = session.egress.send(egress);
+        }
+    }
+
+    fn send_msg(&self, id: u64, msg: &ServerMessage) {
+        self.send(id, Egress::Reliable(frame(&encode_server(msg))));
+    }
+
+    fn dispatch(&self, code: RoomCode, out: Vec<Outbound>) {
+        let Some(seats) = self.seats.get(&code) else {
+            return;
+        };
+        for outbound in out {
+            let payload = match outbound.delivery {
+                Delivery::Reliable => Egress::Reliable(frame(&outbound.bytes)),
+                Delivery::Datagram => Egress::Datagram(outbound.bytes),
+            };
+            for (slot, seat) in seats.iter().enumerate() {
+                let Some(id) = seat else {
+                    continue;
+                };
+                let matches = match outbound.target {
+                    Target::All => true,
+                    Target::Slot(target) => usize::from(target) == slot,
+                    Target::Except(excluded) => usize::from(excluded) != slot,
+                };
+                if matches {
+                    self.send(*id, payload.clone());
+                }
+            }
+        }
+    }
+
+    pub fn handle(&mut self, cmd: HubCommand, now_ms: u64) {
+        match cmd {
+            HubCommand::Connect { id, egress } => {
+                self.sessions.insert(
+                    id,
+                    Session {
+                        egress,
+                        token: new_token(),
+                        place: None,
+                        hello: false,
+                        window_start_ms: now_ms,
+                        window_count: 0,
+                    },
+                );
+            }
+            HubCommand::Reliable { id, bytes } => match decode_client(&bytes) {
+                Ok(msg) => self.on_client_msg(id, msg, now_ms),
+                Err(error) => {
+                    tracing::debug!(id, error = %error, "zniekształcona ramka niezawodna");
+                    self.send_msg(
+                        id,
+                        &ServerMessage::Error {
+                            code: ErrorCode::BadRequest.as_u8(),
+                        },
+                    );
+                    self.send(id, Egress::Close);
+                }
+            },
+            HubCommand::Datagram { id, bytes } => self.on_datagram(id, &bytes, now_ms),
+            HubCommand::Disconnect { id } => self.on_disconnect(id, now_ms),
+        }
+    }
+
+    fn on_client_msg(&mut self, id: u64, msg: ClientMessage, now_ms: u64) {
+        // Handshake musi być pierwszy — bez niego nie znamy wersji protokołu.
+        let Some(session) = self.sessions.get(&id) else {
+            return;
+        };
+        if !session.hello {
+            let ClientMessage::Hello { version, token } = msg else {
+                self.send_msg(
+                    id,
+                    &ServerMessage::Error {
+                        code: ErrorCode::BadRequest.as_u8(),
+                    },
+                );
+                self.send(id, Egress::Close);
+                return;
+            };
+            if version != PROTOCOL_VERSION {
+                self.send_msg(
+                    id,
+                    &ServerMessage::Error {
+                        code: ErrorCode::VersionMismatch.as_u8(),
+                    },
+                );
+                self.send(id, Egress::Close);
+                return;
+            }
+            self.on_hello(id, token, now_ms);
+            return;
+        }
+
+        let place = session.place;
+        match (msg, place) {
+            (ClientMessage::CreateRoom { stage_index }, None) => {
+                self.create_room(id, stage_index, now_ms);
+            }
+            (ClientMessage::JoinRoom { code }, None) => match RoomCode::parse(&code) {
+                Some(code) => self.join_room(id, code, now_ms),
+                None => self.send_msg(
+                    id,
+                    &ServerMessage::Error {
+                        code: ErrorCode::RoomNotFound.as_u8(),
+                    },
+                ),
+            },
+            (ClientMessage::Leave, Some((code, slot))) => {
+                self.leave(id, code, slot, now_ms);
+            }
+            (msg, Some((code, slot))) => {
+                if let Some(room) = self.rooms.get_mut(&code) {
+                    let out = room.on_client(slot, msg, now_ms);
+                    self.dispatch(code, out);
+                }
+            }
+            (_, None) => self.send_msg(
+                id,
+                &ServerMessage::Error {
+                    code: ErrorCode::BadRequest.as_u8(),
+                },
+            ),
+        }
+    }
+
+    fn on_hello(&mut self, id: u64, token: Option<SessionToken>, now_ms: u64) {
+        // Reconnect z tokenem obsługuje Task 11 — tu tylko nowa sesja.
+        let fresh = new_token();
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.hello = true;
+            session.token = fresh;
+        }
+        let _ = token;
+        let _ = now_ms;
+        self.send_msg(
+            id,
+            &ServerMessage::Welcome {
+                version: PROTOCOL_VERSION,
+                token: fresh,
+                slot: 0,
+            },
+        );
+    }
+
+    fn create_room(&mut self, id: u64, stage_index: u8, now_ms: u64) {
+        let code = self.registry.create(now_ms, stage_index);
+        let token = self
+            .sessions
+            .get(&id)
+            .map(|session| session.token)
+            .unwrap_or_default();
+        self.registry.bind_token(code, 0, token);
+        self.rooms.insert(
+            code,
+            Room::new(code, stage_index, self.seed ^ code_seed(code), now_ms),
+        );
+        self.seats.insert(code, [Some(id), None]);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.place = Some((code, 0));
+        }
+        let out = self
+            .rooms
+            .get_mut(&code)
+            .expect("pokój utworzony")
+            .attach(0, now_ms);
+        self.dispatch(code, out);
+    }
+
+    fn join_room(&mut self, id: u64, code: RoomCode, now_ms: u64) {
+        match self.registry.join(code, now_ms) {
+            JoinOutcome::Joined { slot, .. } => {
+                let token = self
+                    .sessions
+                    .get(&id)
+                    .map(|session| session.token)
+                    .unwrap_or_default();
+                self.registry.bind_token(code, slot, token);
+                if let Some(seats) = self.seats.get_mut(&code) {
+                    seats[slot as usize] = Some(id);
+                }
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.place = Some((code, slot));
+                }
+                if let Some(room) = self.rooms.get_mut(&code) {
+                    let out = room.attach(slot, now_ms);
+                    self.dispatch(code, out);
+                }
+            }
+            JoinOutcome::Rejected(error) => {
+                self.send_msg(
+                    id,
+                    &ServerMessage::Error {
+                        code: error.as_u8(),
+                    },
+                );
+            }
+            other => tracing::warn!(?other, "nieoczekiwany wynik dołączenia"),
+        }
+    }
+
+    fn leave(&mut self, id: u64, code: RoomCode, slot: u8, now_ms: u64) {
+        self.registry.leave(code, slot);
+        if let Some(seats) = self.seats.get_mut(&code) {
+            seats[slot as usize] = None;
+        }
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.place = None;
+        }
+        if let Some(room) = self.rooms.get_mut(&code) {
+            let out = room.detach(slot, now_ms);
+            self.dispatch(code, out);
+        }
+    }
+
+    fn on_datagram(&mut self, id: u64, bytes: &[u8], now_ms: u64) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        // Okno sekundowe: nadmiar odrzucamy po cichu, nie zrywając sesji.
+        if now_ms.saturating_sub(session.window_start_ms) >= 1000 {
+            session.window_start_ms = now_ms;
+            session.window_count = 0;
+        }
+        session.window_count += 1;
+        if session.window_count > DATAGRAM_RATE_LIMIT {
+            self.dropped += 1;
+            return;
+        }
+        let Some((code, slot)) = session.place else {
+            return;
+        };
+        if bytes.first() != Some(&DG_INPUT) {
+            return;
+        }
+        match decode_input(bytes) {
+            Ok(datagram) => {
+                if let Some(room) = self.rooms.get_mut(&code) {
+                    room.on_input(slot, datagram);
+                }
+            }
+            Err(error) => tracing::trace!(id, error = %error, "zniekształcony datagram wejścia"),
+        }
+    }
+
+    fn on_disconnect(&mut self, id: u64, now_ms: u64) {
+        let Some(session) = self.sessions.remove(&id) else {
+            return;
+        };
+        // Rozłączenie z okresem karencji dokłada Task 11 — tu zwykłe wyjście.
+        if let Some((code, slot)) = session.place {
+            self.registry.leave(code, slot);
+            if let Some(seats) = self.seats.get_mut(&code) {
+                seats[slot as usize] = None;
+            }
+            if let Some(room) = self.rooms.get_mut(&code) {
+                let out = room.detach(slot, now_ms);
+                self.dispatch(code, out);
+            }
+        }
+    }
+
+    pub fn step(&mut self, now_ms: u64) {
+        let codes: Vec<RoomCode> = self.rooms.keys().copied().collect();
+        for code in codes {
+            if let Some(room) = self.rooms.get_mut(&code) {
+                let out = room.step(now_ms);
+                if !out.is_empty() {
+                    self.dispatch(code, out);
+                }
+            }
+        }
+        for code in self.registry.sweep(now_ms, self.opts.room_ttl_ms) {
+            self.close_room(code, ErrorCode::RoomClosed);
+        }
+    }
+
+    fn close_room(&mut self, code: RoomCode, reason: ErrorCode) {
+        if let Some(seats) = self.seats.remove(&code) {
+            for seat in seats.into_iter().flatten() {
+                self.send_msg(
+                    seat,
+                    &ServerMessage::Error {
+                        code: reason.as_u8(),
+                    },
+                );
+                if let Some(session) = self.sessions.get_mut(&seat) {
+                    session.place = None;
+                }
+            }
+        }
+        self.rooms.remove(&code);
+    }
+
+    pub async fn run(opts: ServerOptions, mut rx: UnboundedReceiver<HubCommand>) {
+        let start = tokio::time::Instant::now();
+        let mut hub = Hub::new(opts, 0x5EED_1990);
+        let mut ticker = tokio::time::interval(std::time::Duration::from_micros(TICK_INTERVAL_US));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+        loop {
+            let now_ms = start.elapsed().as_millis() as u64;
+            tokio::select! {
+                cmd = rx.recv() => match cmd {
+                    Some(cmd) => hub.handle(cmd, now_ms),
+                    None => break,
+                },
+                _ = ticker.tick() => hub.step(now_ms),
+            }
+        }
+    }
+}
+
+/// Ziarno symulacji zależne od kodu pokoju — dwa pokoje z tym samym kodem
+/// serwera nie dostaną identycznego przebiegu spawnów.
+fn code_seed(code: RoomCode) -> u32 {
+    code.as_bytes().iter().fold(0x811C_9DC5u32, |acc, byte| {
+        (acc ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ServerOptions;
+    use tank_core::proto::messages::{
+        decode_server, encode_client, PeerEvent, RoomCodeBytes, ServerMessage,
+    };
+    use tank_core::proto::{ErrorCode, PROTOCOL_VERSION};
+    use tokio::sync::mpsc;
+
+    struct Klient {
+        rx: mpsc::UnboundedReceiver<Egress>,
+    }
+
+    fn podlacz(hub: &mut Hub, id: u64, now_ms: u64) -> Klient {
+        let (tx, rx) = mpsc::unbounded_channel();
+        hub.handle(HubCommand::Connect { id, egress: tx }, now_ms);
+        hub.handle(
+            HubCommand::Reliable {
+                id,
+                bytes: encode_client(&ClientMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    token: None,
+                }),
+            },
+            now_ms,
+        );
+        Klient { rx }
+    }
+
+    // `Egress::Reliable` zawiera pełną ramkę strumienia; fixture zdejmuje
+    // prefiks długości, zanim przekaże ładunek do dekodera wiadomości.
+    fn dekoduj_pewna(bytes: &[u8]) -> Option<ServerMessage> {
+        let [hi, lo, payload @ ..] = bytes else {
+            return None;
+        };
+        let len = u16::from_be_bytes([*hi, *lo]) as usize;
+        (payload.len() == len)
+            .then(|| decode_server(payload).ok())
+            .flatten()
+    }
+
+    fn odbierz(k: &mut Klient) -> Vec<ServerMessage> {
+        let mut out = Vec::new();
+        while let Ok(e) = k.rx.try_recv() {
+            match e {
+                Egress::Reliable(bytes) => {
+                    if let Some(msg) = dekoduj_pewna(&bytes) {
+                        out.push(msg);
+                    }
+                }
+                Egress::Datagram(bytes) => {
+                    if let Ok(msg) = decode_server(&bytes) {
+                        out.push(msg);
+                    }
+                }
+                Egress::Close => {}
+            }
+        }
+        out
+    }
+
+    fn kod_z(msgs: &[ServerMessage]) -> RoomCodeBytes {
+        msgs.iter()
+            .find_map(|m| match m {
+                ServerMessage::Room { code, .. } => Some(*code),
+                _ => None,
+            })
+            .expect("brak wiadomości Room")
+    }
+
+    #[test]
+    fn handshake_daje_welcome_z_tokenem() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut a = podlacz(&mut hub, 1, 0);
+        let msgs = odbierz(&mut a);
+        assert!(
+            matches!(msgs.first(), Some(ServerMessage::Welcome { version, .. }) if *version == PROTOCOL_VERSION)
+        );
+    }
+
+    #[test]
+    fn zla_wersja_konczy_sesje_bledem() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        hub.handle(HubCommand::Connect { id: 1, egress: tx }, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::Hello {
+                    version: PROTOCOL_VERSION + 1,
+                    token: None,
+                }),
+            },
+            0,
+        );
+        let mut widziano_blad = false;
+        let mut widziano_close = false;
+        while let Ok(e) = rx.try_recv() {
+            match e {
+                Egress::Reliable(b) => {
+                    if let Some(ServerMessage::Error { code }) = dekoduj_pewna(&b) {
+                        widziano_blad = code == ErrorCode::VersionMismatch.as_u8();
+                    }
+                }
+                Egress::Close => widziano_close = true,
+                _ => {}
+            }
+        }
+        assert!(widziano_blad && widziano_close);
+    }
+
+    #[test]
+    fn dwoje_graczy_trafia_do_jednego_pokoju() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut a = podlacz(&mut hub, 1, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code = kod_z(&odbierz(&mut a));
+
+        let mut b = podlacz(&mut hub, 2, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code }),
+            },
+            0,
+        );
+        let msgs = odbierz(&mut b);
+        assert!(msgs
+            .iter()
+            .any(|m| matches!(m, ServerMessage::Room { peers: 2, .. })));
+        // Założyciel dostaje informację o dołączeniu.
+        assert!(odbierz(&mut a).iter().any(|m| matches!(
+            m,
+            ServerMessage::Peer {
+                event: PeerEvent::Joined,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn dolaczenie_do_nieistniejacego_pokoju_zwraca_blad() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut a = podlacz(&mut hub, 1, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: *b"ZZZZ" }),
+            },
+            0,
+        );
+        assert!(odbierz(&mut a).iter().any(
+            |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomNotFound.as_u8())
+        ));
+    }
+
+    #[test]
+    fn trzeci_gracz_dostaje_room_full() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut a = podlacz(&mut hub, 1, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code = kod_z(&odbierz(&mut a));
+        let mut b = podlacz(&mut hub, 2, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code }),
+            },
+            0,
+        );
+        let _ = odbierz(&mut b);
+        // Trzeci klient trafia na komplet.
+        let mut c = podlacz(&mut hub, 3, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 3,
+                bytes: encode_client(&ClientMessage::JoinRoom { code }),
+            },
+            0,
+        );
+        assert!(odbierz(&mut c).iter().any(
+            |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomFull.as_u8())
+        ));
+    }
+
+    #[test]
+    fn step_rozsyla_migawki_obu_graczom() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut a = podlacz(&mut hub, 1, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code = kod_z(&odbierz(&mut a));
+        let mut b = podlacz(&mut hub, 2, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code }),
+            },
+            0,
+        );
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::Start),
+            },
+            0,
+        );
+        let _ = (odbierz(&mut a), odbierz(&mut b));
+
+        for _ in 0..4 {
+            hub.step(0);
+        }
+        let liczba = |k: &mut Klient| {
+            let mut n = 0;
+            while let Ok(e) = k.rx.try_recv() {
+                if let Egress::Datagram(b) = e {
+                    if b[0] == tank_core::proto::DG_SNAPSHOT {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert_eq!(liczba(&mut a), 2);
+        assert_eq!(liczba(&mut b), 2);
+    }
+
+    #[test]
+    fn limit_tempa_odrzuca_powodz_datagramow() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let _a = podlacz(&mut hub, 1, 0);
+        let dg = tank_core::proto::input::encode_input(&tank_core::proto::input::InputDatagram {
+            tick: 0,
+            frames: [tank_core::proto::input::InputFrame::default();
+                tank_core::proto::input::REDUNDANCY],
+        });
+        for _ in 0..DATAGRAM_RATE_LIMIT + 50 {
+            hub.handle(
+                HubCommand::Datagram {
+                    id: 1,
+                    bytes: dg.clone(),
+                },
+                500,
+            );
+        }
+        assert_eq!(hub.dropped_datagrams(), 50);
+        // Nowa sekunda — licznik startuje od zera.
+        hub.handle(HubCommand::Datagram { id: 1, bytes: dg }, 1600);
+        assert_eq!(hub.dropped_datagrams(), 50);
+    }
+
+    #[test]
+    fn znieksztalcony_datagram_nie_wywraca_huba() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let _a = podlacz(&mut hub, 1, 0);
+        hub.handle(
+            HubCommand::Datagram {
+                id: 1,
+                bytes: vec![0xFF, 0x00],
+            },
+            0,
+        );
+        hub.handle(
+            HubCommand::Datagram {
+                id: 1,
+                bytes: Vec::new(),
+            },
+            0,
+        );
+        // Brak paniki to cały test; hub dalej odpowiada.
+        assert_eq!(hub.rooms_len(), 0);
+    }
+
+    #[test]
+    fn sweep_zamyka_pokoj_po_ttl() {
+        let opts =
+            ServerOptions::from_map(|k| (k == "TANK_ROOM_TTL_MS").then(|| "1000".into())).unwrap();
+        let mut hub = Hub::new(opts, 1);
+        let mut a = podlacz(&mut hub, 1, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let _ = odbierz(&mut a);
+        assert_eq!(hub.rooms_len(), 1);
+        hub.step(2000);
+        assert_eq!(hub.rooms_len(), 0);
+        assert!(odbierz(&mut a).iter().any(
+            |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomClosed.as_u8())
+        ));
+    }
+}

@@ -1,8 +1,10 @@
 //! Serwer co-opu Tank 1990: WebTransport (QUIC) + autorytatywna pętla pokoi.
 
 mod config;
+mod hub;
 mod room;
 mod rooms;
+mod session;
 
 use anyhow::{Context, Result};
 use config::ServerOptions;
@@ -40,18 +42,22 @@ async fn main() -> Result<()> {
         "tank-server nasłuchuje"
     );
 
+    let (hub_tx, hub_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(hub::Hub::run(opts.clone(), hub_rx));
+
+    let mut next_id: u64 = 1;
     loop {
         let incoming = endpoint.accept().await;
+        let hub_tx = hub_tx.clone();
+        let id = next_id;
+        next_id += 1;
         tokio::spawn(async move {
             match incoming.await {
                 Ok(request) => match request.accept().await {
-                    // Task 10 podepnie tu obsługę sesji.
-                    Ok(connection) => {
-                        tracing::info!(id = connection.stable_id(), "sesja przyjęta");
-                    }
-                    Err(error) => tracing::warn!(error = %error, "odrzucona sesja"),
+                    Ok(connection) => session::run_session(id, connection, hub_tx).await,
+                    Err(error) => tracing::warn!(id, error = %error, "odrzucona sesja"),
                 },
-                Err(error) => tracing::warn!(error = %error, "błędne żądanie sesji"),
+                Err(error) => tracing::warn!(id, error = %error, "błędne żądanie sesji"),
             }
         });
     }
