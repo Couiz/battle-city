@@ -2,3 +2,5 @@
 .worktrees/
 .DS_Store
 node_modules/
+target/
+pkg/
