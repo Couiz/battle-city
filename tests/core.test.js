@@ -116,6 +116,30 @@ test('tick and startStage refresh the facade without replacing mutable controls 
   assert.strictEqual(state.player, state.tanks.find((tank) => tank.side === 'player'));
 });
 
+test('shoot is a one-tick facade event without replacing controls', async () => {
+  await loadCore();
+  const state = createGameState({ stageIndex: 0, seed: 0x80000000 });
+  const controls = state.controls;
+
+  state.controls.dir = DIR.UP;
+  state.controls.shoot = true;
+  tick(state, 16);
+
+  assert.strictEqual(state.controls, controls);
+  assert.equal(state.controls.shoot, false, 'forwarded shoot must be consumed on the facade');
+  assert.equal(state.bullets.length, 1);
+
+  let replayedShots = 0;
+  for (let i = 0; i < 50; i += 1) {
+    tick(state, 16);
+    replayedShots += state.sounds.filter((sound) => sound === 'shoot').length;
+  }
+
+  assert.equal(replayedShots, 0, 'later ticks must not replay the consumed shot');
+  assert.strictEqual(state.controls, controls);
+  assert.equal(state.controls.shoot, false);
+});
+
 test('tick keeps renderer-visible effect values from the WASM snapshot', async () => {
   await loadCore();
   const state = createGameState({ stageIndex: 0, seed: 0x80000000 });

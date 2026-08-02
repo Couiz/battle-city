@@ -53,3 +53,40 @@
   `package-lock.json` pozostały poza zakresem.
 
 Commit message: `feat: gra solo działa na rdzeniu tank-core w WASM`
+
+## Fix round 1
+
+### Zakres i testy pokrywające
+
+- `js/core.js` konsumuje `controls.shoot` bezpośrednio po przekazaniu sterowania
+  do `GameCore`; nie podmienia obiektu `controls`.
+- `tests/core.test.js` dodaje regresję jednego ticku: stabilna tożsamość
+  `controls`, wyzerowanie `shoot` po przekazaniu oraz brak ponownego strzału
+  przez 50 kolejnych ticków.
+- `crates/tank-core/tests/sounds.rs` prowadzi pociski przez produkcyjny `tick`
+  i sprawdza dokładne nazwy, kolejność oraz krotność dla: pancernego wroga,
+  migającego wroga, gracza z tarczą, śmiertelnych trafień obu stron, cegły,
+  stali, jednoczesnego trafienia cegły i stali oraz bazy z game over.
+
+### TDD i weryfikacja
+
+- RED: `node --test --test-name-pattern='one-tick facade' tests/core.test.js`
+  — 0/1; `controls.shoot` pozostało `true` zamiast `false`.
+- GREEN: ten sam command — 1/1.
+- `cargo test --manifest-path crates/tank-core/Cargo.toml --test sounds` — 14/14.
+- `npm test` — 212/212.
+- `npm run test:core` — 162/162, w tym golden replay.
+- `cargo test --manifest-path crates/tank-core/Cargo.toml --features wasm` —
+  163/163, w tym kontrakt snapshotu.
+- `rustfmt --edition 2021 --check crates/tank-core/tests/sounds.rs` oraz
+  `git diff --check` — bez błędów.
+
+### Zmienione pliki i samoprzegląd
+
+- Zmieniono wyłącznie `js/core.js`, `tests/core.test.js`,
+  `crates/tank-core/tests/sounds.rs` i ten raport.
+- Flaga jest zerowana po udanym `set_controls`, ale przed `core.tick`, więc
+  wyjątek podczas ticku nie zostawia zdarzenia do ponownego wysłania.
+- Testy audio izolują spawner i zamrożone cele, aby lista `sounds` pochodziła
+  wyłącznie z badanego zderzenia; nie zmieniono produkcyjnej logiki Rust.
+- Nieśledzone `Cargo.lock` i `package-lock.json` nadal pozostają poza zakresem.

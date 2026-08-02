@@ -49,6 +49,7 @@ export function createGameState({ stageIndex = 0, seed } = {}) {
 
 export function tick(state, dtMs) {
   state.core.set_controls(state.controls.dir ?? -1, state.controls.shoot);
+  state.controls.shoot = false;
   state.core.tick(dtMs);
   refresh(state);
 }
