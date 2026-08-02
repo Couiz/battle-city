@@ -1,0 +1,15 @@
+[package]
+name = "tank-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tank-core = { path = "../tank-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+wtransport = "0.7"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "test-util"] }

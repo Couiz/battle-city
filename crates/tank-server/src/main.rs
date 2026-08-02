@@ -1,0 +1,75 @@
+//! Serwer co-opu Tank 1990: WebTransport (QUIC) + autorytatywna pętla pokoi.
+
+mod config;
+
+use anyhow::{Context, Result};
+use config::ServerOptions;
+use tank_core::proto::PROTOCOL_VERSION;
+use wtransport::{Endpoint, Identity, ServerConfig};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "tank_server=info".into()),
+        )
+        .init();
+
+    let opts = ServerOptions::from_env()?;
+
+    // Certyfikat self-signed na potrzeby developmentu. Przeglądarka przyjmie go
+    // tylko przez `serverCertificateHashes`, dlatego hash trafia do pliku, który
+    // klient pobiera ze statycznego serwera plików.
+    let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"])
+        .context("nie udało się wygenerować certyfikatu self-signed")?;
+    write_cert_hash(&identity, &opts).context("zapis hasha certyfikatu")?;
+
+    let server_config = ServerConfig::builder()
+        .with_bind_address(opts.bind)
+        .with_identity(identity)
+        .build();
+    let endpoint = Endpoint::server(server_config).context("nasłuch QUIC")?;
+
+    tracing::info!(
+        bind = %opts.bind,
+        version = PROTOCOL_VERSION,
+        "tank-server nasłuchuje"
+    );
+
+    loop {
+        let incoming = endpoint.accept().await;
+        tokio::spawn(async move {
+            match incoming.await {
+                Ok(request) => match request.accept().await {
+                    // Task 10 podepnie tu obsługę sesji.
+                    Ok(connection) => {
+                        tracing::info!(id = connection.stable_id(), "sesja przyjęta");
+                    }
+                    Err(error) => tracing::warn!(error = %error, "odrzucona sesja"),
+                },
+                Err(error) => tracing::warn!(error = %error, "błędne żądanie sesji"),
+            }
+        });
+    }
+}
+
+fn write_cert_hash(identity: &Identity, opts: &ServerOptions) -> Result<()> {
+    let chain = identity.certificate_chain();
+    let cert = chain
+        .as_slice()
+        .first()
+        .context("pusty łańcuch certyfikatów")?;
+    let hash = cert.hash();
+    let bytes: &[u8] = hash.as_ref();
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let values: Vec<String> = bytes.iter().map(|byte| byte.to_string()).collect();
+    let json = format!(
+        "{{\"algorithm\":\"sha-256\",\"value\":[{}],\"hex\":\"{hex}\",\"url\":\"https://{}\"}}\n",
+        values.join(","),
+        opts.bind,
+    );
+    std::fs::write(&opts.cert_hash_path, json)?;
+    tracing::info!(path = %opts.cert_hash_path.display(), hex = %hex, "hash certyfikatu zapisany");
+    Ok(())
+}
