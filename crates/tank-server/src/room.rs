@@ -55,8 +55,15 @@ pub enum RoomPhase {
 
 /// Bufor wejść jednego gracza. Pierścień po numerze ticku — datagram spóźniony
 /// o więcej niż `INPUT_RING` ticków i tak byłby bezużyteczny.
+#[derive(Clone, Copy)]
+struct BufferedInput {
+    tick: u32,
+    rank: u8,
+    frame: InputFrame,
+}
+
 struct InputBuffer {
-    ring: [Option<(u32, InputFrame)>; INPUT_RING],
+    ring: [Option<BufferedInput>; INPUT_RING],
     last_applied: Option<u32>,
     last_frame: InputFrame,
 }
@@ -72,16 +79,32 @@ impl InputBuffer {
 
     fn accept(&mut self, dg: &InputDatagram, server_tick: u32) {
         for (i, frame) in dg.frames.iter().enumerate() {
-            let Some(t) = dg.tick.checked_sub(i as u32) else {
-                continue;
-            };
-            let z_przyszlosci = t > server_tick + INPUT_LEAD;
-            let za_stare = t + INPUT_RING as u32 <= server_tick;
-            let juz_uzyte = self.last_applied.is_some_and(|last| t <= last);
+            let tick = dg.tick.wrapping_sub(i as u32);
+            // Numery ticków są numerami seryjnymi modulo 2^32. Rzutowanie
+            // różnicy na i32 daje porządek w uzgodnionym półzakresie.
+            let od_serwera = tick.wrapping_sub(server_tick) as i32;
+            let z_przyszlosci = od_serwera > INPUT_LEAD as i32;
+            let za_stare = od_serwera <= -(INPUT_RING as i32);
+            let juz_uzyte = self
+                .last_applied
+                .is_some_and(|last| tick.wrapping_sub(last) as i32 <= 0);
             if z_przyszlosci || za_stare || juz_uzyte {
                 continue;
             }
-            self.ring[(t as usize) % INPUT_RING] = Some((t, *frame));
+
+            let kandydat = BufferedInput {
+                tick,
+                rank: i as u8,
+                frame: *frame,
+            };
+            let cell = &mut self.ring[(tick as usize) % INPUT_RING];
+            let zastapic = match *cell {
+                Some(obecne) if obecne.tick == tick => kandydat.rank < obecne.rank,
+                _ => true,
+            };
+            if zastapic {
+                *cell = Some(kandydat);
+            }
         }
     }
 
@@ -90,10 +113,10 @@ impl InputBuffer {
     fn take(&mut self, tick: u32) -> InputFrame {
         let cell = &mut self.ring[(tick as usize) % INPUT_RING];
         let frame = match *cell {
-            Some((t, f)) if t == tick => {
+            Some(buffered) if buffered.tick == tick => {
                 *cell = None;
-                self.last_frame = f;
-                f
+                self.last_frame = buffered.frame;
+                buffered.frame
             }
             _ => InputFrame {
                 dir: self.last_frame.dir,
@@ -189,19 +212,28 @@ impl Room {
                 delivery: Delivery::Reliable,
                 bytes: encode_server(&self.full_state_for(slot)),
             });
+            if let Some(stats) = self.emit_stats_if_changed() {
+                out.push(stats);
+            }
         }
         out
     }
 
     pub fn detach(&mut self, slot: u8, _now_ms: u64) -> Vec<Outbound> {
         self.attached[slot as usize] = false;
-        vec![Outbound::reliable(
+        let mut out = vec![Outbound::reliable(
             Target::Except(slot),
             &ServerMessage::Peer {
                 slot,
                 event: PeerEvent::Left,
             },
-        )]
+        )];
+        if self.state.is_some() {
+            if let Some(stats) = self.emit_stats_if_changed() {
+                out.push(stats);
+            }
+        }
+        out
     }
 
     pub fn on_client(&mut self, slot: u8, msg: ClientMessage, now_ms: u64) -> Vec<Outbound> {
@@ -316,32 +348,13 @@ impl Room {
         if self.phase != RoomPhase::Playing {
             return Vec::new();
         }
-        let Some(state) = self.state.as_mut() else {
+        if self.state.is_none() {
             return Vec::new();
-        };
+        }
 
         // Plansza zaliczona — odczekaj CLEARED_HOLD_MS i startuj następną.
-        if state.phase == Phase::Cleared && state.phase_ms >= CLEARED_HOLD_MS {
-            let next = (u32::from(self.stage_index) + 1) % tank_core::constants::STAGE_COUNT;
-            self.stage_index = next as u8;
-            game::start_stage(state, next);
-            let mut out = vec![Outbound::reliable(
-                Target::All,
-                &ServerMessage::StageStart {
-                    stage_index: self.stage_index,
-                    tick: self.tick,
-                },
-            )];
-            self.cleared_sent = false;
-            out.extend(self.emit_diffs());
-            for slot in 0..MAX_SLOTS as u8 {
-                out.push(Outbound {
-                    target: Target::Slot(slot),
-                    delivery: Delivery::Reliable,
-                    bytes: encode_server(&self.full_state_for(slot)),
-                });
-            }
-            return out;
+        if self.cleared_hold_reached() {
+            return self.start_next_stage();
         }
 
         // Wejścia na ten tick, po slotach — kolejność decyduje o determinizmie.
@@ -354,9 +367,16 @@ impl Room {
         }
 
         game::tick(self.state.as_mut().expect("stan istnieje"), TICK_MS);
-        self.tick += 1;
+        self.tick = self.tick.wrapping_add(1);
 
         let mut out = self.emit_diffs();
+
+        // `game::tick` mógł właśnie doprowadzić licznik fazy do granicy.
+        // Przejście wykonujemy w tym samym kroku pokoju, bez dodatkowego ticku.
+        if self.cleared_hold_reached() {
+            out.extend(self.start_next_stage());
+            return out;
+        }
 
         if self.tick % SNAPSHOT_EVERY == 0 {
             let snap = Snapshot {
@@ -367,6 +387,41 @@ impl Room {
                 target: Target::All,
                 delivery: Delivery::Datagram,
                 bytes: encode_snapshot(&snap),
+            });
+        }
+        out
+    }
+
+    fn cleared_hold_reached(&self) -> bool {
+        let state = self.state.as_ref().expect("stan istnieje");
+        if state.phase != Phase::Cleared {
+            return false;
+        }
+        // `phase_ms` rośnie wyłącznie o TICK_MS. Porównanie liczby kroków
+        // usuwa błąd akumulacji f64 na dokładnej granicy 3000 ms.
+        let uplynelo = (state.phase_ms / TICK_MS).round() as u64;
+        let potrzebne = (CLEARED_HOLD_MS / TICK_MS).ceil() as u64;
+        uplynelo >= potrzebne
+    }
+
+    fn start_next_stage(&mut self) -> Vec<Outbound> {
+        let next = (u32::from(self.stage_index) + 1) % tank_core::constants::STAGE_COUNT;
+        self.stage_index = next as u8;
+        game::start_stage(self.state.as_mut().expect("stan istnieje"), next);
+        let mut out = vec![Outbound::reliable(
+            Target::All,
+            &ServerMessage::StageStart {
+                stage_index: self.stage_index,
+                tick: self.tick,
+            },
+        )];
+        self.cleared_sent = false;
+        out.extend(self.emit_diffs());
+        for slot in 0..MAX_SLOTS as u8 {
+            out.push(Outbound {
+                target: Target::Slot(slot),
+                delivery: Delivery::Reliable,
+                bytes: encode_server(&self.full_state_for(slot)),
             });
         }
         out
@@ -464,19 +519,8 @@ impl Room {
         }
 
         // Statystyki graczy
-        let biezace_stats = self.stats_now();
-        if biezace_stats
-            .iter()
-            .enumerate()
-            .any(|(i, s)| self.sent_stats[i] != Some(*s))
-        {
-            for (i, s) in biezace_stats.iter().enumerate() {
-                self.sent_stats[i] = Some(*s);
-            }
-            out.push(Outbound::reliable(
-                Target::All,
-                &ServerMessage::Stats(biezace_stats),
-            ));
+        if let Some(stats) = self.emit_stats_if_changed() {
+            out.push(stats);
         }
 
         // Koniec planszy i koniec gry
@@ -506,6 +550,24 @@ impl Room {
                 connected: self.attached[slot],
             })
             .collect()
+    }
+
+    fn emit_stats_if_changed(&mut self) -> Option<Outbound> {
+        let biezace = self.stats_now();
+        let zmienione = biezace
+            .iter()
+            .enumerate()
+            .any(|(i, stats)| self.sent_stats[i] != Some(*stats));
+        if !zmienione {
+            return None;
+        }
+        for (i, stats) in biezace.iter().enumerate() {
+            self.sent_stats[i] = Some(*stats);
+        }
+        Some(Outbound::reliable(
+            Target::All,
+            &ServerMessage::Stats(biezace),
+        ))
     }
 
     fn stage_cleared_msg(&self) -> ServerMessage {
@@ -602,6 +664,154 @@ mod tests {
                 InputFrame::default(),
                 InputFrame::default(),
             ],
+        }
+    }
+
+    fn input_z_ranga(tick: u32, rank: usize, frame: InputFrame) -> InputDatagram {
+        let mut frames = [InputFrame::default(); tank_core::proto::input::REDUNDANCY];
+        frames[rank] = frame;
+        InputDatagram {
+            tick: tick.wrapping_add(rank as u32),
+            frames,
+        }
+    }
+
+    fn polaczenie_w_statystykach(out: &[Outbound], slot: u8) -> Option<bool> {
+        out.iter().find_map(|outbound| {
+            let ServerMessage::Stats(stats) = decode_server(&outbound.bytes).ok()? else {
+                return None;
+            };
+            stats
+                .iter()
+                .find(|stats| stats.slot == slot)
+                .map(|stats| stats.connected)
+        })
+    }
+
+    #[test]
+    fn redundancja_mapuje_ticki_przez_zero() {
+        let mut buffer = InputBuffer::new();
+        let frames = [
+            InputFrame {
+                dir: Some(Dir::Right),
+                shoot: true,
+            },
+            InputFrame {
+                dir: Some(Dir::Down),
+                shoot: false,
+            },
+            InputFrame {
+                dir: Some(Dir::Left),
+                shoot: false,
+            },
+        ];
+
+        buffer.accept(&InputDatagram { tick: 0, frames }, u32::MAX - 1);
+
+        assert_eq!(buffer.take(u32::MAX - 1), frames[2]);
+        assert_eq!(buffer.take(u32::MAX), frames[1]);
+        assert_eq!(buffer.take(0), frames[0]);
+    }
+
+    #[test]
+    fn okno_wejsc_i_last_applied_dzialaja_przez_wrap() {
+        let mut po_wrapie = InputBuffer::new();
+        po_wrapie.take(u32::MAX);
+        let po_max = InputFrame {
+            dir: Some(Dir::Right),
+            shoot: true,
+        };
+        po_wrapie.accept(&input_z_ranga(0, 0, po_max), 0);
+        assert_eq!(po_wrapie.take(0), po_max, "MAX zablokował tick 0");
+
+        let server_tick = u32::MAX - 3;
+        let mut za_stare = InputBuffer::new();
+        let stary_tick = server_tick.wrapping_sub(INPUT_RING as u32);
+        za_stare.accept(
+            &input_z_ranga(
+                stary_tick,
+                0,
+                InputFrame {
+                    dir: Some(Dir::Left),
+                    shoot: true,
+                },
+            ),
+            server_tick,
+        );
+        assert_eq!(za_stare.take(stary_tick), InputFrame::default());
+
+        let mut za_daleko = InputBuffer::new();
+        let przyszly_tick = server_tick.wrapping_add(INPUT_LEAD + 1);
+        za_daleko.accept(
+            &input_z_ranga(
+                przyszly_tick,
+                0,
+                InputFrame {
+                    dir: Some(Dir::Down),
+                    shoot: true,
+                },
+            ),
+            server_tick,
+        );
+        assert_eq!(za_daleko.take(przyszly_tick), InputFrame::default());
+    }
+
+    #[test]
+    fn tick_pokoju_i_wejscie_przechodza_przez_u32_max() {
+        let mut r = pokoj_w_grze();
+        r.tick = u32::MAX;
+        r.on_input(0, input(u32::MAX, Some(Dir::Right), false));
+        r.step(0);
+        assert_eq!(r.tick, 0);
+        assert_eq!(r.state().unwrap().players[0].controls.dir, Some(Dir::Right));
+
+        r.on_input(0, input(0, Some(Dir::Up), false));
+        r.step(0);
+        assert_eq!(r.tick, 1);
+        assert_eq!(r.state().unwrap().players[0].controls.dir, Some(Dir::Up));
+    }
+
+    #[test]
+    fn wyzsza_ranga_redundancji_wygrywa_niezaleznie_od_kolejnosci() {
+        let rank_0 = InputFrame {
+            dir: Some(Dir::Up),
+            shoot: true,
+        };
+        let rank_1 = InputFrame {
+            dir: Some(Dir::Right),
+            shoot: false,
+        };
+        let rank_2 = InputFrame {
+            dir: Some(Dir::Down),
+            shoot: false,
+        };
+
+        for odwrotnie in [false, true] {
+            let mut buffer = InputBuffer::new();
+            let mut pakiety = [
+                input_z_ranga(0, 2, rank_2),
+                input_z_ranga(0, 1, rank_1),
+                input_z_ranga(0, 0, rank_0),
+            ];
+            if odwrotnie {
+                pakiety.reverse();
+            }
+            for pakiet in &pakiety {
+                buffer.accept(pakiet, 0);
+            }
+            assert_eq!(buffer.take(0), rank_0);
+        }
+
+        for odwrotnie in [false, true] {
+            let mut buffer = InputBuffer::new();
+            let mut pakiety = [input_z_ranga(0, 2, rank_2), input_z_ranga(0, 1, rank_1)];
+            if odwrotnie {
+                pakiety.reverse();
+            }
+            for pakiet in &pakiety {
+                buffer.accept(pakiet, 0);
+            }
+            assert_eq!(buffer.take(0), rank_1);
         }
     }
 
@@ -815,6 +1025,19 @@ mod tests {
     }
 
     #[test]
+    fn zmiana_polaczenia_na_pauzie_od_razu_wysyla_statystyki() {
+        let mut r = pokoj_w_grze();
+        r.step(0);
+        r.on_client(0, ClientMessage::TogglePause, 0);
+
+        let odlaczenie = r.detach(1, 0);
+        assert_eq!(polaczenie_w_statystykach(&odlaczenie, 1), Some(false));
+
+        let powrot = r.attach(1, 0);
+        assert_eq!(polaczenie_w_statystykach(&powrot, 1), Some(true));
+    }
+
+    #[test]
     fn zniszczenie_orla_konczy_gre_jednym_komunikatem() {
         let mut r = pokoj_w_grze();
         r.state_mut().unwrap().eagle_alive = false;
@@ -826,6 +1049,19 @@ mod tests {
         assert!(matches!(r.phase(), RoomPhase::GameOver));
         // Po końcu gry pokój milczy.
         assert!(r.step(0).is_empty());
+    }
+
+    #[test]
+    fn zmiana_polaczenia_po_game_over_od_razu_wysyla_statystyki() {
+        let mut r = pokoj_w_grze();
+        r.state_mut().unwrap().eagle_alive = false;
+        r.step(0);
+
+        let odlaczenie = r.detach(1, 0);
+        assert_eq!(polaczenie_w_statystykach(&odlaczenie, 1), Some(false));
+
+        let powrot = r.attach(1, 0);
+        assert_eq!(polaczenie_w_statystykach(&powrot, 1), Some(true));
     }
 
     #[test]
@@ -841,23 +1077,41 @@ mod tests {
         assert!(out
             .iter()
             .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_CLEARED));
+        let mut cleared_messages = out
+            .iter()
+            .filter(|o| o.bytes[0] == tank_core::proto::S_STAGE_CLEARED)
+            .count();
 
         let potrzebne =
             (tank_core::constants::CLEARED_HOLD_MS / tank_core::constants::TICK_MS).ceil() as u32;
-        let mut wystartowala = false;
-        for _ in 0..potrzebne + 2 {
-            if r.step(0)
+        for _ in 0..potrzebne - 1 {
+            let out = r.step(0);
+            cleared_messages += out
                 .iter()
-                .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START)
-            {
-                wystartowala = true;
-                break;
-            }
+                .filter(|o| o.bytes[0] == tank_core::proto::S_STAGE_CLEARED)
+                .count();
+            assert!(
+                !out.iter()
+                    .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START),
+                "kolejna plansza wystartowała za wcześnie"
+            );
         }
-        assert!(
-            wystartowala,
-            "kolejna plansza nie wystartowała po CLEARED_HOLD_MS"
+        let granica = r.step(0);
+        cleared_messages += granica
+            .iter()
+            .filter(|o| o.bytes[0] == tank_core::proto::S_STAGE_CLEARED)
+            .count();
+        assert!(granica
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START));
+        assert_eq!(
+            granica
+                .iter()
+                .filter(|o| o.bytes[0] == tank_core::proto::S_FULL_STATE)
+                .count(),
+            2
         );
+        assert_eq!(cleared_messages, 1, "StageCleared wysłane więcej niż raz");
         assert_eq!(r.state().unwrap().stage_index, 1);
     }
 }
