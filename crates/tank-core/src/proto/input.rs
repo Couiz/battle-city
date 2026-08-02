@@ -59,6 +59,9 @@ pub fn encode_input(dg: &InputDatagram) -> Vec<u8> {
 }
 
 pub fn decode_input(bytes: &[u8]) -> Result<InputDatagram, ProtoError> {
+    if bytes.len() > 8 {
+        return Err(ProtoError::BadValue("długość datagramu wejścia"));
+    }
     let mut r = BitReader::new(bytes);
     let tag = r.read(8)? as u8;
     if tag != DG_INPUT {
@@ -121,6 +124,22 @@ mod tests {
         let bytes = encode_input(&dg());
         assert_eq!(decode_input(&bytes[..5]), Err(ProtoError::Truncated));
         assert_eq!(decode_input(&[]), Err(ProtoError::Truncated));
+    }
+
+    #[test]
+    fn zbyt_dlugi_datagram_jest_odrzucany() {
+        let mut nine_bytes = encode_input(&dg());
+        nine_bytes.push(0);
+        assert_eq!(
+            decode_input(&nine_bytes),
+            Err(ProtoError::BadValue("długość datagramu wejścia"))
+        );
+
+        let oversized = vec![0; MAX_INPUT_BYTES + 1];
+        assert_eq!(
+            decode_input(&oversized),
+            Err(ProtoError::BadValue("długość datagramu wejścia"))
+        );
     }
 
     #[test]
