@@ -124,7 +124,7 @@ fn start_stage_places_player_at_spawn_with_fresh_spawn_shield() {
 #[test]
 fn previous_stage_helmet_does_not_extend_new_spawn_shield() {
     let mut state = create_game_state(0, 1);
-    apply_powerup(&mut state, PowerupKind::Helmet, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Helmet, 0.0, 0.0);
     assert_eq!(state.tanks[0].shield_ms, SHIELD_MS);
     start_stage(&mut state, 1);
     assert_eq!(state.tanks[0].shield_ms, SPAWN_SHIELD_MS);
@@ -151,7 +151,7 @@ fn total_points_counts_kills_but_excludes_powerup_points() {
     let mut state = create_game_state(0, 1);
     state.players[0].kills.basic = 1;
     state.players[0].score = KILL_POINTS_BASIC;
-    apply_powerup(&mut state, PowerupKind::Helmet, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Helmet, 0.0, 0.0);
     assert_eq!(state.players[0].score, KILL_POINTS_BASIC + POWERUP_POINTS);
     assert_eq!(tank_core::game::total_points(&state, 0), KILL_POINTS_BASIC);
 }

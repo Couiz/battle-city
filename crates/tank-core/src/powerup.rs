@@ -1,7 +1,7 @@
 use crate::constants::{
     CELL, CLOCK_FREEZE_MS, GRID, POWERUP_POINTS, SCORE_POPUP_MS, SHIELD_MS, SHOVEL_MS, TANK_PX,
 };
-use crate::game::{destroy_tank, Effect, EffectKind, GameState};
+use crate::game::{destroy_tank, player_tank_index, Effect, EffectKind, GameState};
 use crate::geom::{tile, Rect};
 use crate::level::{set_tile, tile_at, Level};
 use crate::rng::Mulberry32;
@@ -94,10 +94,10 @@ pub fn drop_powerup(state: &mut GameState, rng: &mut Mulberry32) -> Option<Power
     Some(powerup)
 }
 
-pub fn apply_powerup(state: &mut GameState, kind: PowerupKind, x: f64, y: f64) {
+pub fn apply_powerup(state: &mut GameState, slot: usize, kind: PowerupKind, x: f64, y: f64) {
     // Premia i jej efekt powstają przed skutkiem bonusu. Dla granatu oznacza to,
     // że „500” poprzedza na liście wybuchy i punkty zniszczonych wrogów.
-    state.players[0].score += POWERUP_POINTS;
+    state.players[slot].score += POWERUP_POINTS;
     state.effects.push(Effect {
         kind: EffectKind::Score,
         value: POWERUP_POINTS,
@@ -108,7 +108,7 @@ pub fn apply_powerup(state: &mut GameState, kind: PowerupKind, x: f64, y: f64) {
 
     match kind {
         PowerupKind::Star => {
-            if let Some(index) = crate::game::player_tank_index(state, 0) {
+            if let Some(index) = player_tank_index(state, slot) {
                 upgrade_tank(&mut state.tanks[index]);
             }
         }
@@ -122,12 +122,13 @@ pub fn apply_powerup(state: &mut GameState, kind: PowerupKind, x: f64, y: f64) {
                         .then_some(index)
                 })
                 .collect();
-            for index in targets {
-                destroy_tank(state, index, Some(0));
+            // Od końca, żeby indeksy nie zjeżdżały przy ewentualnym usuwaniu.
+            for index in targets.into_iter().rev() {
+                destroy_tank(state, index, Some(slot));
             }
         }
         PowerupKind::Helmet => {
-            if let Some(index) = crate::game::player_tank_index(state, 0) {
+            if let Some(index) = player_tank_index(state, slot) {
                 give_shield(&mut state.tanks[index], SHIELD_MS);
             }
         }
@@ -158,7 +159,7 @@ pub fn apply_powerup(state: &mut GameState, kind: PowerupKind, x: f64, y: f64) {
             }
             state.shovel_ms = SHOVEL_MS;
         }
-        PowerupKind::TankUp => state.players[0].lives += 1,
+        PowerupKind::TankUp => state.players[slot].lives += 1,
     }
 
     state.sounds.push(if kind == PowerupKind::TankUp {
@@ -180,5 +181,46 @@ pub fn update_shovel(state: &mut GameState, dt_ms: f64) {
         for (cx, cy, saved_tile) in restore {
             set_tile(&mut state.level, cx, cy, saved_tile);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bonus_zalicza_sie_temu_kto_go_podniosl() {
+        let mut state = crate::game::create_coop_game_state(0, 1, 2);
+        apply_powerup(&mut state, 1, PowerupKind::TankUp, 40.0, 40.0);
+        assert_eq!(state.players[1].score, crate::constants::POWERUP_POINTS);
+        assert_eq!(state.players[1].lives, crate::constants::PLAYER_LIVES + 1);
+        assert_eq!(state.players[0].score, 0);
+        assert_eq!(state.players[0].lives, crate::constants::PLAYER_LIVES);
+    }
+
+    #[test]
+    fn gwiazdka_ulepsza_tylko_czolg_zbierajacego() {
+        let mut state = crate::game::create_coop_game_state(0, 1, 2);
+        apply_powerup(&mut state, 0, PowerupKind::Star, 40.0, 40.0);
+        assert_eq!(crate::game::player_tank(&state, 0).unwrap().tier, 1);
+        assert_eq!(crate::game::player_tank(&state, 1).unwrap().tier, 0);
+    }
+
+    #[test]
+    fn granat_zalicza_zabojstwa_zbierajacemu() {
+        let mut state = crate::game::create_coop_game_state(0, 1, 2);
+        for id in [50, 51] {
+            state.tanks.push(crate::tank::create_tank(
+                id,
+                crate::tank::Side::Enemy,
+                crate::tank::Kind::Basic,
+                100.0,
+                40.0,
+                crate::geom::Dir::Down,
+            ));
+        }
+        apply_powerup(&mut state, 1, PowerupKind::Grenade, 40.0, 40.0);
+        assert_eq!(state.players[1].kills.basic, 2);
+        assert_eq!(state.players[0].kills.basic, 0);
     }
 }

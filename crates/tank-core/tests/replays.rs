@@ -1,5 +1,5 @@
 use tank_core::constants::TICK_MS;
-use tank_core::game::{create_game_state, start_stage, tick, Phase};
+use tank_core::game::{create_coop_game_state, create_game_state, start_stage, tick, Phase};
 use tank_core::geom::Dir;
 use tank_core::hash::state_hash;
 use tank_core::rng::Mulberry32;
@@ -78,4 +78,40 @@ fn golden_replays_produce_identical_hashes() {
             }
         }
     }
+}
+
+/// Dwie symulacje co-opu z tym samym seedem i tymi samymi wejściami muszą dać
+/// identyczne hashe — to fundament, na którym stoi uzgadnianie predykcji.
+#[test]
+fn coop_jest_deterministyczny() {
+    fn run(seed: u32) -> Vec<u64> {
+        let mut state = create_coop_game_state(0, seed, 2);
+        let mut ctrl = Mulberry32::new(seed ^ 0x5BF03635);
+        let mut hashes = Vec::new();
+        for t in 0..1800u32 {
+            for slot in 0..2 {
+                if t % 20 == slot as u32 {
+                    let d = (ctrl.next() * 5.0).floor() as u8;
+                    state.players[slot].controls.dir = if d == 4 { None } else { Dir::from_u8(d) };
+                }
+                state.players[slot].controls.shoot = ctrl.next() < 0.2;
+            }
+            tick(&mut state, TICK_MS);
+            if state.phase == Phase::Cleared {
+                let next = state.stage_index + 1;
+                start_stage(&mut state, next);
+            }
+            if (t + 1) % 60 == 0 {
+                hashes.push(state_hash(&state));
+            }
+        }
+        hashes
+    }
+
+    assert_eq!(run(2024), run(2024));
+    assert_ne!(
+        run(2024),
+        run(2025),
+        "różne seedy nie mogą dać tej samej historii"
+    );
 }

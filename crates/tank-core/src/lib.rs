@@ -14,6 +14,8 @@ pub mod powerup;
 pub mod rng;
 pub mod tank;
 
+pub use game::create_coop_game_state;
+
 #[cfg(feature = "wasm")]
 pub mod wasm_api;
 
@@ -33,8 +35,7 @@ mod levels_data_tests {
     #[test]
     fn wszystkie_mapy_parsuja_sie() {
         for (i, map) in STAGE_MAPS.iter().enumerate() {
-            parse_level(map, (i + 1) as u32)
-                .unwrap_or_else(|e| panic!("plansza {}: {e}", i + 1));
+            parse_level(map, (i + 1) as u32).unwrap_or_else(|e| panic!("plansza {}: {e}", i + 1));
         }
     }
 

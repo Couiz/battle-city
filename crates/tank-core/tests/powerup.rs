@@ -34,11 +34,11 @@ fn six_powerup_kinds_have_js_names_in_draw_order() {
 #[test]
 fn star_upgrades_player_and_every_powerup_adds_500_points() {
     let mut state = create_game_state(0, 1);
-    apply_powerup(&mut state, PowerupKind::Star, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Star, 0.0, 0.0);
     assert_eq!(state.tanks[0].tier, 1);
     assert_eq!(state.players[0].score, POWERUP_POINTS);
     for _ in 0..5 {
-        apply_powerup(&mut state, PowerupKind::Star, 0.0, 0.0);
+        apply_powerup(&mut state, 0, PowerupKind::Star, 0.0, 0.0);
     }
     assert_eq!(state.tanks[0].tier, MAX_TIER);
 }
@@ -56,7 +56,7 @@ fn grenade_destroys_all_visible_enemies_and_scores_them() {
             Dir::Down,
         ));
     }
-    apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Grenade, 0.0, 0.0);
     assert!(state.tanks[1..].iter().all(|tank| tank.dead));
     assert_eq!(state.players[0].score, POWERUP_POINTS + 100 + 200);
     assert_eq!(state.players[0].kills.basic, 1);
@@ -77,7 +77,7 @@ fn grenade_on_flashing_enemy_requests_powerup_drop() {
     );
     enemy.flashing = true;
     state.tanks.push(enemy);
-    apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Grenade, 0.0, 0.0);
     assert!(state.tanks[1].dead);
     assert!(state.pending_powerup);
 }
@@ -94,7 +94,7 @@ fn grenade_ignores_full_armor_and_kills_in_one_step() {
         Dir::Down,
     ));
     assert_eq!(state.tanks[1].armor_hits, ARMOR_HITS);
-    apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Grenade, 0.0, 0.0);
     assert!(state.tanks[1].dead);
     assert_eq!(state.players[0].kills.armor, 1);
     assert_eq!(state.players[0].score, POWERUP_POINTS + KILL_POINTS_ARMOR);
@@ -114,7 +114,7 @@ fn grenade_skips_enemy_still_blinking_at_spawn() {
     enemy.spawn_blink_ms = SPAWN_BLINK_MS;
     enemy.flashing = true;
     state.tanks.push(enemy);
-    apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Grenade, 0.0, 0.0);
     assert!(!state.tanks[1].dead);
     assert_eq!(state.players[0].kills.basic, 0);
     assert_eq!(state.players[0].score, POWERUP_POINTS);
@@ -135,7 +135,7 @@ fn grenade_and_repeated_hits_score_kills_identically() {
             Dir::Down,
         ));
     }
-    apply_powerup(&mut by_grenade, PowerupKind::Grenade, 0.0, 0.0);
+    apply_powerup(&mut by_grenade, 0, PowerupKind::Grenade, 0.0, 0.0);
 
     let mut by_bullet = create_game_state(0, 1);
     for kind in kinds {
@@ -162,7 +162,7 @@ fn grenade_and_repeated_hits_score_kills_identically() {
 #[test]
 fn helmet_grants_full_shield_duration() {
     let mut state = create_game_state(0, 1);
-    apply_powerup(&mut state, PowerupKind::Helmet, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Helmet, 0.0, 0.0);
     assert_eq!(state.tanks[0].shield_ms, SHIELD_MS);
 }
 
@@ -177,7 +177,7 @@ fn clock_freezes_all_enemies_but_not_player() {
         4.0 * CELL,
         Dir::Down,
     ));
-    apply_powerup(&mut state, PowerupKind::Clock, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Clock, 0.0, 0.0);
     assert_eq!(state.tanks[1].frozen_ms, CLOCK_FREEZE_MS);
     assert_eq!(state.tanks[0].frozen_ms, 0.0);
 }
@@ -185,7 +185,7 @@ fn clock_freezes_all_enemies_but_not_player() {
 #[test]
 fn clock_freeze_is_recorded_for_enemies_spawned_during_effect() {
     let mut state = create_game_state(0, 1);
-    apply_powerup(&mut state, PowerupKind::Clock, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Clock, 0.0, 0.0);
     assert_eq!(state.freeze_ms, CLOCK_FREEZE_MS);
     tick(&mut state, 16.0);
     let spawned = state
@@ -201,7 +201,7 @@ fn shovel_steel_wall_restores_brick_after_duration() {
     let mut state = create_game_state(0, 1);
     let wall = state.level.wall_cells.clone();
     assert_eq!(wall.len(), 8);
-    apply_powerup(&mut state, PowerupKind::Shovel, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Shovel, 0.0, 0.0);
     for &(cx, cy) in &wall {
         assert_eq!(tile_at(&state.level, cx, cy), tile::STEEL);
     }
@@ -222,7 +222,7 @@ fn shovel_restores_each_wall_cell_to_its_own_original_tile() {
         .iter()
         .map(|&(cx, cy)| tile_at(&state.level, cx, cy))
         .collect();
-    apply_powerup(&mut state, PowerupKind::Shovel, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Shovel, 0.0, 0.0);
     assert!(wall
         .iter()
         .all(|&(cx, cy)| tile_at(&state.level, cx, cy) == tile::STEEL));
@@ -239,7 +239,7 @@ fn shovel_does_not_restore_wall_cell_already_destroyed_before_pickup() {
     let mut state = create_game_state(0, 1);
     let (cx, cy) = state.level.wall_cells[0];
     set_tile(&mut state.level, cx, cy, tile::EMPTY);
-    apply_powerup(&mut state, PowerupKind::Shovel, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Shovel, 0.0, 0.0);
     update_shovel(&mut state, SHOVEL_MS);
     assert_eq!(tile_at(&state.level, cx, cy), tile::EMPTY);
 }
@@ -252,9 +252,9 @@ fn second_shovel_extends_timer_without_permanently_saving_steel() {
         .iter()
         .map(|&(cx, cy)| tile_at(&state.level, cx, cy))
         .collect();
-    apply_powerup(&mut state, PowerupKind::Shovel, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Shovel, 0.0, 0.0);
     update_shovel(&mut state, SHOVEL_MS / 2.0);
-    apply_powerup(&mut state, PowerupKind::Shovel, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Shovel, 0.0, 0.0);
     assert_eq!(state.shovel_ms, SHOVEL_MS);
     update_shovel(&mut state, SHOVEL_MS);
     let after: Vec<_> = wall
@@ -270,7 +270,7 @@ fn shovel_temporarily_fills_hole_destroyed_before_pickup() {
     let (cx, cy) = state.level.wall_cells[0];
     destroy_cell(&mut state.level, cx, cy, false);
     assert_eq!(tile_at(&state.level, cx, cy), tile::EMPTY);
-    apply_powerup(&mut state, PowerupKind::Shovel, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Shovel, 0.0, 0.0);
     assert_eq!(tile_at(&state.level, cx, cy), tile::STEEL);
     update_shovel(&mut state, SHOVEL_MS);
     assert_eq!(tile_at(&state.level, cx, cy), tile::EMPTY);
@@ -329,7 +329,7 @@ fn failed_drop_keeps_pending_request_and_retries_after_space_opens() {
 #[test]
 fn applied_powerup_emits_500_point_popup_at_pickup_position() {
     let mut state = create_game_state(0, 1);
-    apply_powerup(&mut state, PowerupKind::Helmet, 3.0 * CELL, 5.0 * CELL);
+    apply_powerup(&mut state, 0, PowerupKind::Helmet, 3.0 * CELL, 5.0 * CELL);
     let score = state
         .effects
         .iter()
@@ -367,7 +367,7 @@ fn collecting_powerup_in_tick_uses_powerup_position_for_popup() {
 #[test]
 fn tank_powerup_adds_one_life() {
     let mut state = create_game_state(0, 1);
-    apply_powerup(&mut state, PowerupKind::TankUp, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::TankUp, 0.0, 0.0);
     assert_eq!(state.players[0].lives, PLAYER_LIVES + 1);
 }
 

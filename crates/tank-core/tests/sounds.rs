@@ -77,7 +77,7 @@ fn granat_emituje_wybuch_dla_kazdego_widocznego_wroga_przed_dzwiekiem_bonusu() {
     }
     state.sounds.clear();
 
-    apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Grenade, 0.0, 0.0);
 
     assert_eq!(
         state.sounds,
@@ -98,7 +98,7 @@ fn granat_pomija_migajacego_wroga_i_nie_emituje_dla_niego_wybuchu() {
     state.tanks.push(blinking);
     state.sounds.clear();
 
-    apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Grenade, 0.0, 0.0);
 
     assert!(!state.tanks[1].dead);
     assert_eq!(state.sounds, ["powerup-take"]);
@@ -108,11 +108,11 @@ fn granat_pomija_migajacego_wroga_i_nie_emituje_dla_niego_wybuchu() {
 fn podniesienie_bonusu_i_dodatkowe_zycie_maja_odrebne_nazwy_audio() {
     let mut state = create_game_state(0, 1);
     state.sounds.clear();
-    apply_powerup(&mut state, PowerupKind::Star, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::Star, 0.0, 0.0);
     assert_eq!(state.sounds, ["powerup-take"]);
 
     state.sounds.clear();
-    apply_powerup(&mut state, PowerupKind::TankUp, 0.0, 0.0);
+    apply_powerup(&mut state, 0, PowerupKind::TankUp, 0.0, 0.0);
     assert_eq!(state.sounds, ["extra-life"]);
 }
 

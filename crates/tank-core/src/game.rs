@@ -2,8 +2,7 @@ use crate::bullet::{spawn_bullet_for, update_bullet, Bullet, BulletEvent};
 use crate::collision::rects_overlap;
 use crate::constants::{
     CELL, KILL_POINTS_ARMOR, KILL_POINTS_BASIC, KILL_POINTS_FAST, KILL_POINTS_POWER, PLAYER_LIVES,
-    PLAYER_SPAWN_X, PLAYER_SPAWN_Y, RESPAWN_DELAY_MS, SCORE_POPUP_MS, SPAWN_SHIELD_MS, STAGE_COUNT,
-    TANK_PX,
+    PLAYER_SPAWNS, RESPAWN_DELAY_MS, SCORE_POPUP_MS, SPAWN_SHIELD_MS, STAGE_COUNT, TANK_PX,
 };
 use crate::enemy_ai::{create_spawner, remaining_enemies, try_spawn, update_enemy_ai, Spawner};
 use crate::geom::{Dir, Rect};
@@ -124,6 +123,14 @@ pub fn total_kills(state: &GameState) -> Kills {
     out
 }
 
+/// Slot gracza, do którego należy czołg o danym id. `None` dla wrogów.
+pub fn slot_of_tank(state: &GameState, tank_id: u32) -> Option<usize> {
+    state
+        .players
+        .iter()
+        .position(|player| player.tank_id == tank_id)
+}
+
 fn place_player_at_spawn(player: &mut Tank, spawn_x: f64, spawn_y: f64) {
     player.dead = false;
     player.armor_hits = 1;
@@ -139,17 +146,16 @@ fn place_player_at_spawn(player: &mut Tank, spawn_x: f64, spawn_y: f64) {
 }
 
 pub fn create_game_state(stage_index: u32, seed: u32) -> GameState {
+    create_coop_game_state(stage_index, seed, 1)
+}
+
+pub fn create_coop_game_state(stage_index: u32, seed: u32, player_count: usize) -> GameState {
+    assert!(
+        player_count == 1 || player_count == 2,
+        "obsługiwane jest 1 lub 2 graczy, dostano {player_count}",
+    );
     let map_index = stage_index as usize % STAGE_MAPS.len();
     let mut rng = Mulberry32::new(seed);
-    let mut player = create_tank(
-        1,
-        Side::Player,
-        Kind::Player,
-        PLAYER_SPAWN_X,
-        PLAYER_SPAWN_Y,
-        Dir::Up,
-    );
-    place_player_at_spawn(&mut player, PLAYER_SPAWN_X, PLAYER_SPAWN_Y);
     let level = parse_level(STAGE_MAPS[map_index], stage_label(stage_index))
         .expect("wbudowana plansza musi być poprawna");
     let spawner = create_spawner(
@@ -157,22 +163,33 @@ pub fn create_game_state(stage_index: u32, seed: u32) -> GameState {
         stage_label(stage_index),
         &mut rng,
     );
-    GameState {
-        rng,
-        stage_index,
-        level,
-        spawner,
-        players: vec![PlayerSlot {
-            tank_id: 1,
+    let mut tanks = Vec::with_capacity(player_count);
+    let mut players = Vec::with_capacity(player_count);
+    for slot in 0..player_count {
+        let (spawn_x, spawn_y) = PLAYER_SPAWNS[slot];
+        let id = slot as u32 + 1;
+        let mut tank = create_tank(id, Side::Player, Kind::Player, spawn_x, spawn_y, Dir::Up);
+        // Pierwsze życie jest chronione tak samo jak każde kolejne.
+        place_player_at_spawn(&mut tank, spawn_x, spawn_y);
+        tanks.push(tank);
+        players.push(PlayerSlot {
+            tank_id: id,
             score: 0,
             lives: PLAYER_LIVES,
             kills: Kills::default(),
             controls: Controls::default(),
             respawn_ms: 0.0,
-            spawn_x: PLAYER_SPAWN_X,
-            spawn_y: PLAYER_SPAWN_Y,
-        }],
-        tanks: vec![player],
+            spawn_x,
+            spawn_y,
+        });
+    }
+    GameState {
+        rng,
+        stage_index,
+        level,
+        spawner,
+        players,
+        tanks,
         bullets: Vec::new(),
         powerups: Vec::new(),
         effects: Vec::new(),
@@ -185,7 +202,7 @@ pub fn create_game_state(stage_index: u32, seed: u32) -> GameState {
         elapsed_ms: 0.0,
         phase: Phase::Playing,
         phase_ms: 0.0,
-        next_tank_id: 2,
+        next_tank_id: player_count as u32 + 1,
     }
 }
 
@@ -363,10 +380,6 @@ pub fn start_stage(state: &mut GameState, stage_index: u32) {
     state.bullets.clear();
     state.powerups.clear();
     state.effects.clear();
-    for player in &mut state.players {
-        player.kills = Kills::default();
-        player.respawn_ms = 0.0;
-    }
     state.tanks.retain(|tank| tank.side == Side::Player);
     state.eagle_alive = true;
     state.freeze_ms = 0.0;
@@ -379,13 +392,20 @@ pub fn start_stage(state: &mut GameState, stage_index: u32) {
     state.sounds.push("stage-start");
     for slot in 0..state.players.len() {
         let (spawn_x, spawn_y) = (state.players[slot].spawn_x, state.players[slot].spawn_y);
+        state.players[slot].respawn_ms = 0.0;
+        state.players[slot].kills = Kills::default();
         if let Some(idx) = player_tank_index(state, slot) {
             place_player_at_spawn(&mut state.tanks[idx], spawn_x, spawn_y);
         }
     }
 }
 
-fn apply_bullet_event(state: &mut GameState, bullet_rect: Rect, event: BulletEvent) {
+fn apply_bullet_event(
+    state: &mut GameState,
+    bullet_rect: Rect,
+    bullet_owner_id: u32,
+    event: BulletEvent,
+) {
     match event {
         BulletEvent::Bounds => {}
         BulletEvent::Eagle => {
@@ -427,8 +447,9 @@ fn apply_bullet_event(state: &mut GameState, bullet_rect: Rect, event: BulletEve
             ms_left: 150.0,
         }),
         BulletEvent::Tank { tank_id } => {
+            let credit = slot_of_tank(state, bullet_owner_id);
             if let Some(idx) = state.tanks.iter().position(|tank| tank.id == tank_id) {
-                if !hit_tank(state, idx, Some(0)) {
+                if !hit_tank(state, idx, credit) {
                     state.effects.push(Effect {
                         kind: EffectKind::Boom,
                         value: 0,
@@ -538,10 +559,11 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
             update_bullet(bullets, bi, level, tanks, dt_ms)
         };
         let rect = state.bullets[bi].rect;
+        let owner_id = state.bullets[bi].owner_id;
         // Zdarzenia jednego pocisku wpływają na następny jeszcze w tym samym
         // kroku (np. zabity czołg nie może przyjąć kolejnego trafienia).
         for event in events {
-            apply_bullet_event(state, rect, event);
+            apply_bullet_event(state, rect, owner_id, event);
         }
     }
     state.bullets.retain(|bullet| !bullet.dead);
@@ -565,17 +587,19 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
     update_shovel(state, dt_ms);
 
     for index in 0..state.powerups.len() {
-        let should_take = {
-            let powerup = &state.powerups[index];
-            !powerup.taken
-                && player_tank(state, 0)
-                    .is_some_and(|tank| !tank.dead && rects_overlap(&powerup.rect, &tank.rect))
-        };
-        if should_take {
+        if state.powerups[index].taken {
+            continue;
+        }
+        let powerup = &state.powerups[index];
+        let taker = (0..state.players.len()).find(|&slot| {
+            player_tank(state, slot)
+                .is_some_and(|tank| !tank.dead && rects_overlap(&powerup.rect, &tank.rect))
+        });
+        if let Some(slot) = taker {
             let powerup = &mut state.powerups[index];
             powerup.taken = true;
             let (kind, x, y) = (powerup.kind, powerup.rect.x, powerup.rect.y);
-            apply_powerup(state, kind, x, y);
+            apply_powerup(state, slot, kind, x, y);
         }
     }
     state.powerups.retain(|powerup| !powerup.taken);
@@ -585,7 +609,7 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
     }
     state.effects.retain(|effect| effect.ms_left > 0.0);
 
-    // Martwi wrogowie znikają, a gracz zostaje pod indeksem zero do respawnu.
+    // Martwi wrogowie znikają, a czołgi graczy zostają do obsługi respawnu.
     state
         .tanks
         .retain(|tank| tank.side == Side::Player || !tank.dead);
@@ -642,5 +666,68 @@ mod tests {
         });
         let total = total_kills(&state);
         assert_eq!((total.basic, total.fast), (4, 2));
+    }
+
+    #[test]
+    fn coop_stawia_dwoch_graczy_po_obu_stronach_orla() {
+        let state = create_coop_game_state(0, 1, 2);
+        assert_eq!(state.players.len(), 2);
+        let p0 = player_tank(&state, 0).unwrap();
+        let p1 = player_tank(&state, 1).unwrap();
+        assert_eq!((p0.rect.x, p0.rect.y), crate::constants::PLAYER_SPAWNS[0]);
+        assert_eq!((p1.rect.x, p1.rect.y), crate::constants::PLAYER_SPAWNS[1]);
+        // Obaj dostają tarczę powitalną i są na liście czołgów przed wrogami.
+        assert!(crate::tank::is_shielded(p0) && crate::tank::is_shielded(p1));
+        assert_eq!(state.tanks.len(), 2);
+        assert_eq!(state.next_tank_id, 3);
+    }
+
+    #[test]
+    fn punkty_za_wroga_ida_do_strzelca() {
+        let mut state = create_coop_game_state(0, 1, 2);
+        // Wróg wstawiony ręcznie — nie czekamy na spawner.
+        let enemy = crate::tank::create_tank(
+            99,
+            crate::tank::Side::Enemy,
+            crate::tank::Kind::Basic,
+            100.0,
+            100.0,
+            crate::geom::Dir::Down,
+        );
+        state.tanks.push(enemy);
+        let idx = state.tanks.len() - 1;
+        destroy_tank(&mut state, idx, Some(1));
+        assert_eq!(state.players[0].score, 0);
+        assert_eq!(state.players[1].score, 100);
+        assert_eq!(state.players[1].kills.basic, 1);
+        assert_eq!(total_kills(&state).basic, 1);
+    }
+
+    #[test]
+    fn slot_of_tank_mapuje_wlasciciela_pocisku() {
+        let state = create_coop_game_state(0, 1, 2);
+        assert_eq!(slot_of_tank(&state, 1), Some(0));
+        assert_eq!(slot_of_tank(&state, 2), Some(1));
+        assert_eq!(slot_of_tank(&state, 99), None);
+    }
+
+    #[test]
+    fn gra_trwa_dopoki_zyje_ktorykolwiek_gracz() {
+        let mut state = create_coop_game_state(0, 1, 2);
+        state.players[0].lives = 0;
+        let idx = player_tank_index(&state, 0).unwrap();
+        state.tanks[idx].dead = true;
+        assert!(!is_game_over(&state));
+        state.players[1].lives = 0;
+        let idx = player_tank_index(&state, 1).unwrap();
+        state.tanks[idx].dead = true;
+        assert!(is_game_over(&state));
+    }
+
+    #[test]
+    fn zniszczenie_orla_konczy_gre_mimo_zywych_graczy() {
+        let mut state = create_coop_game_state(0, 1, 2);
+        state.eagle_alive = false;
+        assert!(is_game_over(&state));
     }
 }
