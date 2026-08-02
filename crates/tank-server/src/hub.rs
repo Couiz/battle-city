@@ -8,9 +8,13 @@ use std::collections::HashMap;
 use tank_core::proto::input::decode_input;
 use tank_core::proto::messages::*;
 use tank_core::proto::{ErrorCode, DG_INPUT, PROTOCOL_VERSION};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{Receiver, Sender};
 
 pub const DATAGRAM_RATE_LIMIT: u32 = 120;
+/// Maksymalna liczba pakietów czekających na zapis do jednej sesji.
+pub const EGRESS_QUEUE_CAPACITY: usize = 32;
+/// Maksymalna liczba komend sieciowych czekających na obsługę aktora.
+pub const HUB_QUEUE_CAPACITY: usize = 128;
 const TICK_INTERVAL_US: u64 = 16_667;
 
 #[derive(Clone, Debug)]
@@ -22,28 +26,18 @@ pub enum Egress {
 
 #[derive(Debug)]
 pub enum HubCommand {
-    Connect {
-        id: u64,
-        egress: UnboundedSender<Egress>,
-    },
-    Reliable {
-        id: u64,
-        bytes: Vec<u8>,
-    },
-    Datagram {
-        id: u64,
-        bytes: Vec<u8>,
-    },
-    Disconnect {
-        id: u64,
-    },
+    Connect { id: u64, egress: Sender<Egress> },
+    Reliable { id: u64, bytes: Vec<u8> },
+    Datagram { id: u64, bytes: Vec<u8> },
+    Disconnect { id: u64 },
 }
 
 struct Session {
-    egress: UnboundedSender<Egress>,
+    egress: Sender<Egress>,
     token: SessionToken,
     place: Option<(RoomCode, u8)>,
     hello: bool,
+    closing: bool,
     window_start_ms: u64,
     window_count: u32,
 }
@@ -88,18 +82,37 @@ impl Hub {
         self.dropped
     }
 
-    fn send(&self, id: u64, egress: Egress) {
-        if let Some(session) = self.sessions.get(&id) {
-            let _ = session.egress.send(egress);
+    fn send(&mut self, id: u64, egress: Egress) {
+        let should_close = {
+            let Some(session) = self.sessions.get_mut(&id) else {
+                return;
+            };
+            if session.closing {
+                return;
+            }
+
+            match egress {
+                Egress::Reliable(_) if session.egress.capacity() <= 1 => true,
+                Egress::Reliable(_) => session.egress.try_send(egress).is_err(),
+                Egress::Datagram(_) if session.egress.capacity() <= 1 => false,
+                Egress::Datagram(_) => match session.egress.try_send(egress) {
+                    Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => false,
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => true,
+                },
+                Egress::Close => true,
+            }
+        };
+        if should_close {
+            self.close_session(id);
         }
     }
 
-    fn send_msg(&self, id: u64, msg: &ServerMessage) {
+    fn send_msg(&mut self, id: u64, msg: &ServerMessage) {
         self.send(id, Egress::Reliable(frame(&encode_server(msg))));
     }
 
-    fn dispatch(&self, code: RoomCode, out: Vec<Outbound>) {
-        let Some(seats) = self.seats.get(&code) else {
+    fn dispatch(&mut self, code: RoomCode, out: Vec<Outbound>) {
+        let Some(seats) = self.seats.get(&code).copied() else {
             return;
         };
         for outbound in out {
@@ -133,27 +146,56 @@ impl Hub {
                         token: new_token(),
                         place: None,
                         hello: false,
+                        closing: false,
                         window_start_ms: now_ms,
                         window_count: 0,
                     },
                 );
             }
-            HubCommand::Reliable { id, bytes } => match decode_client(&bytes) {
-                Ok(msg) => self.on_client_msg(id, msg, now_ms),
-                Err(error) => {
-                    tracing::debug!(id, error = %error, "zniekształcona ramka niezawodna");
-                    self.send_msg(
-                        id,
-                        &ServerMessage::Error {
-                            code: ErrorCode::BadRequest.as_u8(),
-                        },
-                    );
-                    self.send(id, Egress::Close);
+            HubCommand::Reliable { id, bytes } => {
+                if self
+                    .sessions
+                    .get(&id)
+                    .is_some_and(|session| session.closing)
+                {
+                    return;
                 }
-            },
-            HubCommand::Datagram { id, bytes } => self.on_datagram(id, &bytes, now_ms),
+                match decode_client(&bytes) {
+                    Ok(msg) => self.on_client_msg(id, msg, now_ms),
+                    Err(error) => {
+                        tracing::debug!(id, error = %error, "zniekształcona ramka niezawodna");
+                        self.send_msg(
+                            id,
+                            &ServerMessage::Error {
+                                code: ErrorCode::BadRequest.as_u8(),
+                            },
+                        );
+                        self.close_session(id);
+                    }
+                }
+            }
+            HubCommand::Datagram { id, bytes } => {
+                if !self
+                    .sessions
+                    .get(&id)
+                    .is_some_and(|session| session.closing)
+                {
+                    self.on_datagram(id, &bytes, now_ms);
+                }
+            }
             HubCommand::Disconnect { id } => self.on_disconnect(id, now_ms),
         }
+    }
+
+    fn close_session(&mut self, id: u64) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        if session.closing {
+            return;
+        }
+        session.closing = true;
+        let _ = session.egress.try_send(Egress::Close);
     }
 
     fn on_client_msg(&mut self, id: u64, msg: ClientMessage, now_ms: u64) {
@@ -169,7 +211,7 @@ impl Hub {
                         code: ErrorCode::BadRequest.as_u8(),
                     },
                 );
-                self.send(id, Egress::Close);
+                self.close_session(id);
                 return;
             };
             if version != PROTOCOL_VERSION {
@@ -179,7 +221,7 @@ impl Hub {
                         code: ErrorCode::VersionMismatch.as_u8(),
                     },
                 );
-                self.send(id, Egress::Close);
+                self.close_session(id);
                 return;
             }
             self.on_hello(id, token, now_ms);
@@ -238,6 +280,15 @@ impl Hub {
     }
 
     fn create_room(&mut self, id: u64, stage_index: u8, now_ms: u64) {
+        if u32::from(stage_index) >= tank_core::constants::STAGE_COUNT {
+            self.send_msg(
+                id,
+                &ServerMessage::Error {
+                    code: ErrorCode::BadRequest.as_u8(),
+                },
+            );
+            return;
+        }
         let code = self.registry.create(now_ms, stage_index);
         let token = self
             .sessions
@@ -386,7 +437,7 @@ impl Hub {
         self.rooms.remove(&code);
     }
 
-    pub async fn run(opts: ServerOptions, mut rx: UnboundedReceiver<HubCommand>) {
+    pub async fn run(opts: ServerOptions, mut rx: Receiver<HubCommand>) {
         let start = tokio::time::Instant::now();
         let mut hub = Hub::new(opts, 0x5EED_1990);
         let mut ticker = tokio::time::interval(std::time::Duration::from_micros(TICK_INTERVAL_US));
@@ -423,11 +474,11 @@ mod tests {
     use tokio::sync::mpsc;
 
     struct Klient {
-        rx: mpsc::UnboundedReceiver<Egress>,
+        rx: mpsc::Receiver<Egress>,
     }
 
     fn podlacz(hub: &mut Hub, id: u64, now_ms: u64) -> Klient {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
         hub.handle(HubCommand::Connect { id, egress: tx }, now_ms);
         hub.handle(
             HubCommand::Reliable {
@@ -496,7 +547,7 @@ mod tests {
     #[test]
     fn zla_wersja_konczy_sesje_bledem() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
         hub.handle(HubCommand::Connect { id: 1, egress: tx }, 0);
         hub.handle(
             HubCommand::Reliable {
@@ -522,6 +573,158 @@ mod tests {
             }
         }
         assert!(widziano_blad && widziano_close);
+    }
+
+    #[test]
+    fn version_mismatch_ignoruje_pozniejsze_komendy_z_fifo() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (tx, rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
+        hub.handle(HubCommand::Connect { id: 1, egress: tx }, 0);
+        for msg in [
+            ClientMessage::Hello {
+                version: PROTOCOL_VERSION + 1,
+                token: None,
+            },
+            ClientMessage::Hello {
+                version: PROTOCOL_VERSION,
+                token: None,
+            },
+            ClientMessage::CreateRoom { stage_index: 0 },
+            ClientMessage::JoinRoom { code: *b"ZZZZ" },
+        ] {
+            hub.handle(
+                HubCommand::Reliable {
+                    id: 1,
+                    bytes: encode_client(&msg),
+                },
+                0,
+            );
+        }
+
+        assert_eq!(hub.rooms_len(), 0);
+        let mut klient = Klient { rx };
+        let msgs = odbierz(&mut klient);
+        assert!(!msgs.iter().any(|msg| matches!(
+            msg,
+            ServerMessage::Welcome { .. } | ServerMessage::Room { .. }
+        )));
+    }
+
+    #[test]
+    fn bad_request_przed_hello_ignoruje_pozniejsze_komendy_z_fifo() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (tx, rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
+        hub.handle(HubCommand::Connect { id: 1, egress: tx }, 0);
+        for msg in [
+            ClientMessage::CreateRoom { stage_index: 0 },
+            ClientMessage::Hello {
+                version: PROTOCOL_VERSION,
+                token: None,
+            },
+            ClientMessage::CreateRoom { stage_index: 0 },
+            ClientMessage::JoinRoom { code: *b"ZZZZ" },
+        ] {
+            hub.handle(
+                HubCommand::Reliable {
+                    id: 1,
+                    bytes: encode_client(&msg),
+                },
+                0,
+            );
+        }
+
+        assert_eq!(hub.rooms_len(), 0);
+        let mut klient = Klient { rx };
+        let msgs = odbierz(&mut klient);
+        assert!(!msgs.iter().any(|msg| matches!(
+            msg,
+            ServerMessage::Welcome { .. } | ServerMessage::Room { .. }
+        )));
+    }
+
+    #[test]
+    fn create_room_waliduje_gorna_granice_stage_index() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut klient = podlacz(&mut hub, 1, 0);
+        let _ = odbierz(&mut klient);
+
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom {
+                    stage_index: tank_core::constants::STAGE_COUNT as u8,
+                }),
+            },
+            0,
+        );
+        assert_eq!(hub.rooms_len(), 0);
+        assert!(odbierz(&mut klient).iter().any(
+            |msg| matches!(msg, ServerMessage::Error { code } if *code == ErrorCode::BadRequest.as_u8())
+        ));
+
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom {
+                    stage_index: tank_core::constants::STAGE_COUNT as u8 - 1,
+                }),
+            },
+            0,
+        );
+        assert_eq!(hub.rooms_len(), 1);
+    }
+
+    #[test]
+    fn pelna_kolejka_egress_zamyka_wolna_sesje() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (tx, mut rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
+        hub.handle(HubCommand::Connect { id: 1, egress: tx }, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    token: None,
+                }),
+            },
+            0,
+        );
+
+        // Welcome zajmuje jeden slot; błędy wypełniają kolejkę do miejsca
+        // zarezerwowanego na terminalny Close.
+        for _ in 0..EGRESS_QUEUE_CAPACITY - 2 {
+            hub.handle(
+                HubCommand::Reliable {
+                    id: 1,
+                    bytes: encode_client(&ClientMessage::SetStage { stage_index: 0 }),
+                },
+                0,
+            );
+        }
+        // Ruch stratny nie może zużyć rezerwy sterującej.
+        hub.send(1, Egress::Datagram(vec![tank_core::proto::DG_SNAPSHOT]));
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::SetStage { stage_index: 0 }),
+            },
+            0,
+        );
+
+        let mut widziano_close = false;
+        while let Ok(egress) = rx.try_recv() {
+            widziano_close |= matches!(egress, Egress::Close);
+        }
+        assert!(widziano_close, "kolejka musi zachować miejsce na Close");
+
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        assert_eq!(hub.rooms_len(), 0);
     }
 
     #[test]

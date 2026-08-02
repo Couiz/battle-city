@@ -1,14 +1,25 @@
 //! Jedna sesja WebTransport: pompa między połączeniem a hubem.
 //! Nie zna reguł gry — tylko przekłada bajty na komendy i z powrotem.
 
-use crate::hub::{Egress, HubCommand};
+use crate::hub::{Egress, HubCommand, EGRESS_QUEUE_CAPACITY};
 use tank_core::proto::messages::FrameReader;
 use tokio::sync::mpsc;
 use wtransport::Connection;
 
-pub async fn run_session(id: u64, connection: Connection, hub: mpsc::UnboundedSender<HubCommand>) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Egress>();
-    if hub.send(HubCommand::Connect { id, egress: tx }).is_err() {
+fn try_forward_datagram(hub: &mpsc::Sender<HubCommand>, id: u64, bytes: Vec<u8>) -> bool {
+    match hub.try_send(HubCommand::Datagram { id, bytes }) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+pub async fn run_session(id: u64, connection: Connection, hub: mpsc::Sender<HubCommand>) {
+    let (tx, mut rx) = mpsc::channel::<Egress>(EGRESS_QUEUE_CAPACITY);
+    if hub
+        .send(HubCommand::Connect { id, egress: tx })
+        .await
+        .is_err()
+    {
         return;
     }
 
@@ -17,7 +28,7 @@ pub async fn run_session(id: u64, connection: Connection, hub: mpsc::UnboundedSe
         Ok(pair) => pair,
         Err(error) => {
             tracing::warn!(id, error = %error, "brak strumienia sterującego");
-            let _ = hub.send(HubCommand::Disconnect { id });
+            let _ = hub.send(HubCommand::Disconnect { id }).await;
             return;
         }
     };
@@ -51,7 +62,11 @@ pub async fn run_session(id: u64, connection: Connection, hub: mpsc::UnboundedSe
                         break;
                     }
                     while let Some(payload) = reader.next() {
-                        if hub.send(HubCommand::Reliable { id, bytes: payload }).is_err() {
+                        if hub
+                            .send(HubCommand::Reliable { id, bytes: payload })
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -62,10 +77,7 @@ pub async fn run_session(id: u64, connection: Connection, hub: mpsc::UnboundedSe
             // Wejście datagramowe.
             datagram = connection.receive_datagram() => match datagram {
                 Ok(datagram) => {
-                    if hub.send(HubCommand::Datagram {
-                        id,
-                        bytes: datagram.payload().to_vec(),
-                    }).is_err() {
+                    if !try_forward_datagram(&hub, id, datagram.payload().to_vec()) {
                         break;
                     }
                 }
@@ -75,6 +87,27 @@ pub async fn run_session(id: u64, connection: Connection, hub: mpsc::UnboundedSe
     }
 
     let _ = send.finish().await;
-    let _ = hub.send(HubCommand::Disconnect { id });
+    let _ = hub.send(HubCommand::Disconnect { id }).await;
     tracing::info!(id, "sesja zamknięta");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pelny_ingress_dropuje_datagram_bez_blokowania() {
+        let (hub, mut rx) = mpsc::channel(1);
+        hub.try_send(HubCommand::Disconnect { id: 7 }).unwrap();
+
+        assert!(try_forward_datagram(&hub, 1, vec![1, 2, 3]));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(HubCommand::Disconnect { id: 7 })
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
 }

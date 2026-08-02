@@ -42,7 +42,7 @@ async fn main() -> Result<()> {
         "tank-server nasłuchuje"
     );
 
-    let (hub_tx, hub_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (hub_tx, hub_rx) = tokio::sync::mpsc::channel(hub::HUB_QUEUE_CAPACITY);
     tokio::spawn(hub::Hub::run(opts.clone(), hub_rx));
 
     let mut next_id: u64 = 1;
