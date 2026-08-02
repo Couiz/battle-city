@@ -3,6 +3,7 @@
 pub mod bullet;
 pub mod collision;
 pub mod constants;
+pub mod enemy_ai;
 pub mod geom;
 pub mod level;
 pub mod levels_data;
