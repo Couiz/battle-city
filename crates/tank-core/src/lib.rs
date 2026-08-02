@@ -2,6 +2,7 @@
 
 pub mod constants;
 pub mod geom;
+pub mod level;
 pub mod math;
 pub mod rng;
 
