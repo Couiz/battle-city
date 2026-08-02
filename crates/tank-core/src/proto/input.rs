@@ -59,6 +59,9 @@ pub fn encode_input(dg: &InputDatagram) -> Vec<u8> {
 }
 
 pub fn decode_input(bytes: &[u8]) -> Result<InputDatagram, ProtoError> {
+    if bytes.len() < 8 {
+        return Err(ProtoError::Truncated);
+    }
     if bytes.len() > 8 {
         return Err(ProtoError::BadValue("długość datagramu wejścia"));
     }
@@ -124,6 +127,7 @@ mod tests {
         let bytes = encode_input(&dg());
         assert_eq!(decode_input(&bytes[..5]), Err(ProtoError::Truncated));
         assert_eq!(decode_input(&[]), Err(ProtoError::Truncated));
+        assert_eq!(decode_input(&[0x7F]), Err(ProtoError::Truncated));
     }
 
     #[test]
