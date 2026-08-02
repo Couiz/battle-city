@@ -1,5 +1,10 @@
 //! Deterministyczna symulacja Tank 1990. Zero I/O — czysta funkcja tick.
 
+pub mod constants;
+pub mod geom;
+pub mod math;
+pub mod rng;
+
 #[cfg(test)]
 mod smoke {
     #[test]
