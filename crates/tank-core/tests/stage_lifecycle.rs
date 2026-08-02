@@ -43,9 +43,9 @@ fn tick_enters_cleared_phase_when_stage_is_cleared() {
 #[test]
 fn no_lives_ends_game() {
     let mut state = create_game_state(0, 1);
-    state.lives = 1;
+    state.players[0].lives = 1;
     state.tanks[0].shield_ms = 0.0;
-    hit_tank(&mut state, 0);
+    hit_tank(&mut state, 0, Some(0));
     assert!(is_game_over(&state));
     tick(&mut state, 16.0);
     assert_eq!(state.phase, Phase::Gameover);
@@ -54,7 +54,7 @@ fn no_lives_ends_game() {
 #[test]
 fn destroyed_eagle_ends_game_regardless_of_lives() {
     let mut state = create_game_state(0, 1);
-    assert!(state.lives > 1);
+    assert!(state.players[0].lives > 1);
     state.eagle_alive = false;
     assert!(is_game_over(&state));
     tick(&mut state, 16.0);
@@ -73,15 +73,15 @@ fn cleared_stage_stays_cleared_when_eagle_is_alive() {
 #[test]
 fn start_stage_preserves_score_lives_and_tier_while_resetting_stage_state() {
     let mut state = create_game_state(0, 1);
-    state.score = 4_200;
-    state.lives = 2;
+    state.players[0].score = 4_200;
+    state.players[0].lives = 2;
     state.tanks[0].tier = 2;
     start_stage(&mut state, 1);
     assert_eq!(state.stage_index, 1);
-    assert_eq!(state.score, 4_200);
-    assert_eq!(state.lives, 2);
+    assert_eq!(state.players[0].score, 4_200);
+    assert_eq!(state.players[0].lives, 2);
     assert_eq!(state.phase, Phase::Playing);
-    assert_eq!(state.kills, Kills::default());
+    assert_eq!(state.players[0].kills, Kills::default());
     assert!(state.bullets.is_empty());
     assert!(state.powerups.is_empty());
     assert_eq!(state.tanks[0].tier, 2);
@@ -95,8 +95,8 @@ fn stars_survive_stage_change_but_not_life_loss() {
     start_stage(&mut state, 1);
     assert_eq!(state.tanks[0].tier, MAX_TIER);
     state.tanks[0].shield_ms = 0.0;
-    hit_tank(&mut state, 0);
-    respawn_player(&mut state);
+    hit_tank(&mut state, 0, Some(0));
+    respawn_player(&mut state, 0);
     assert_eq!(state.tanks[0].tier, 0);
 }
 
@@ -149,24 +149,24 @@ fn game_created_past_last_stage_uses_wrapped_label() {
 #[test]
 fn total_points_counts_kills_but_excludes_powerup_points() {
     let mut state = create_game_state(0, 1);
-    state.kills.basic = 1;
-    state.score = KILL_POINTS_BASIC;
+    state.players[0].kills.basic = 1;
+    state.players[0].score = KILL_POINTS_BASIC;
     apply_powerup(&mut state, PowerupKind::Helmet, 0.0, 0.0);
-    assert_eq!(state.score, KILL_POINTS_BASIC + POWERUP_POINTS);
-    assert_eq!(tank_core::game::total_points(&state), KILL_POINTS_BASIC);
+    assert_eq!(state.players[0].score, KILL_POINTS_BASIC + POWERUP_POINTS);
+    assert_eq!(tank_core::game::total_points(&state, 0), KILL_POINTS_BASIC);
 }
 
 #[test]
 fn stage_tally_has_counts_and_points_in_enemy_kind_order() {
     let mut state = create_game_state(0, 1);
-    state.kills = Kills {
+    state.players[0].kills = Kills {
         basic: 3,
         fast: 1,
         power: 0,
         armor: 2,
     };
     assert_eq!(
-        stage_tally(&state),
+        stage_tally(&state, 0),
         [
             (Kind::Basic, 3, 300),
             (Kind::Fast, 1, 200),
@@ -174,7 +174,7 @@ fn stage_tally_has_counts_and_points_in_enemy_kind_order() {
             (Kind::Armor, 2, 800),
         ]
     );
-    assert_eq!(tank_core::game::total_points(&state), 1_300);
+    assert_eq!(tank_core::game::total_points(&state, 0), 1_300);
 }
 
 #[test]

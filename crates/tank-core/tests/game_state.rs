@@ -9,11 +9,11 @@ fn new_state_starts_on_requested_stage_with_complete_defaults() {
     let state = create_game_state(0, 1);
     assert_eq!(state.stage_index, 0);
     assert_eq!(state.level.stage, 1);
-    assert_eq!(state.score, 0);
-    assert_eq!(state.lives, PLAYER_LIVES);
+    assert_eq!(state.players[0].score, 0);
+    assert_eq!(state.players[0].lives, PLAYER_LIVES);
     assert!(state.eagle_alive);
     assert_eq!(state.phase, Phase::Playing);
-    assert_eq!(state.kills, Kills::default());
+    assert_eq!(state.players[0].kills, Kills::default());
     assert!(state.bullets.is_empty());
     assert!(state.powerups.is_empty());
 }
@@ -25,9 +25,9 @@ fn first_life_starts_shielded_at_player_spawn() {
     assert!(is_shielded(&state.tanks[0]));
     assert_eq!((state.tanks[0].rect.x, state.tanks[0].rect.y), PLAYER_SPAWN);
     assert_eq!(state.tanks[0].dir, Dir::Up);
-    assert!(!hit_tank(&mut state, 0));
+    assert!(!hit_tank(&mut state, 0, Some(0)));
     assert!(!state.tanks[0].dead);
-    assert_eq!(state.lives, PLAYER_LIVES);
+    assert_eq!(state.players[0].lives, PLAYER_LIVES);
 }
 
 #[test]

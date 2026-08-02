@@ -97,7 +97,7 @@ pub fn drop_powerup(state: &mut GameState, rng: &mut Mulberry32) -> Option<Power
 pub fn apply_powerup(state: &mut GameState, kind: PowerupKind, x: f64, y: f64) {
     // Premia i jej efekt powstają przed skutkiem bonusu. Dla granatu oznacza to,
     // że „500” poprzedza na liście wybuchy i punkty zniszczonych wrogów.
-    state.score += POWERUP_POINTS;
+    state.players[0].score += POWERUP_POINTS;
     state.effects.push(Effect {
         kind: EffectKind::Score,
         value: POWERUP_POINTS,
@@ -107,7 +107,11 @@ pub fn apply_powerup(state: &mut GameState, kind: PowerupKind, x: f64, y: f64) {
     });
 
     match kind {
-        PowerupKind::Star => upgrade_tank(&mut state.tanks[0]),
+        PowerupKind::Star => {
+            if let Some(index) = crate::game::player_tank_index(state, 0) {
+                upgrade_tank(&mut state.tanks[index]);
+            }
+        }
         PowerupKind::Grenade => {
             let targets: Vec<_> = state
                 .tanks
@@ -119,10 +123,14 @@ pub fn apply_powerup(state: &mut GameState, kind: PowerupKind, x: f64, y: f64) {
                 })
                 .collect();
             for index in targets {
-                destroy_tank(state, index);
+                destroy_tank(state, index, Some(0));
             }
         }
-        PowerupKind::Helmet => give_shield(&mut state.tanks[0], SHIELD_MS),
+        PowerupKind::Helmet => {
+            if let Some(index) = crate::game::player_tank_index(state, 0) {
+                give_shield(&mut state.tanks[index], SHIELD_MS);
+            }
+        }
         PowerupKind::Clock => {
             state.freeze_ms = CLOCK_FREEZE_MS;
             for tank in &mut state.tanks {
@@ -150,7 +158,7 @@ pub fn apply_powerup(state: &mut GameState, kind: PowerupKind, x: f64, y: f64) {
             }
             state.shovel_ms = SHOVEL_MS;
         }
-        PowerupKind::TankUp => state.lives += 1,
+        PowerupKind::TankUp => state.players[0].lives += 1,
     }
 
     state.sounds.push(if kind == PowerupKind::TankUp {

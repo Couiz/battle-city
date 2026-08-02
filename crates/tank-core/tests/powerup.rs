@@ -36,7 +36,7 @@ fn star_upgrades_player_and_every_powerup_adds_500_points() {
     let mut state = create_game_state(0, 1);
     apply_powerup(&mut state, PowerupKind::Star, 0.0, 0.0);
     assert_eq!(state.tanks[0].tier, 1);
-    assert_eq!(state.score, POWERUP_POINTS);
+    assert_eq!(state.players[0].score, POWERUP_POINTS);
     for _ in 0..5 {
         apply_powerup(&mut state, PowerupKind::Star, 0.0, 0.0);
     }
@@ -58,9 +58,9 @@ fn grenade_destroys_all_visible_enemies_and_scores_them() {
     }
     apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
     assert!(state.tanks[1..].iter().all(|tank| tank.dead));
-    assert_eq!(state.score, POWERUP_POINTS + 100 + 200);
-    assert_eq!(state.kills.basic, 1);
-    assert_eq!(state.kills.fast, 1);
+    assert_eq!(state.players[0].score, POWERUP_POINTS + 100 + 200);
+    assert_eq!(state.players[0].kills.basic, 1);
+    assert_eq!(state.players[0].kills.fast, 1);
     assert!(!state.tanks[0].dead);
 }
 
@@ -96,8 +96,8 @@ fn grenade_ignores_full_armor_and_kills_in_one_step() {
     assert_eq!(state.tanks[1].armor_hits, ARMOR_HITS);
     apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
     assert!(state.tanks[1].dead);
-    assert_eq!(state.kills.armor, 1);
-    assert_eq!(state.score, POWERUP_POINTS + KILL_POINTS_ARMOR);
+    assert_eq!(state.players[0].kills.armor, 1);
+    assert_eq!(state.players[0].score, POWERUP_POINTS + KILL_POINTS_ARMOR);
 }
 
 #[test]
@@ -116,8 +116,8 @@ fn grenade_skips_enemy_still_blinking_at_spawn() {
     state.tanks.push(enemy);
     apply_powerup(&mut state, PowerupKind::Grenade, 0.0, 0.0);
     assert!(!state.tanks[1].dead);
-    assert_eq!(state.kills.basic, 0);
-    assert_eq!(state.score, POWERUP_POINTS);
+    assert_eq!(state.players[0].kills.basic, 0);
+    assert_eq!(state.players[0].score, POWERUP_POINTS);
     assert!(!state.pending_powerup);
 }
 
@@ -149,11 +149,14 @@ fn grenade_and_repeated_hits_score_kills_identically() {
         ));
         let index = by_bullet.tanks.len() - 1;
         while !by_bullet.tanks[index].dead {
-            hit_tank(&mut by_bullet, index);
+            hit_tank(&mut by_bullet, index, Some(0));
         }
     }
-    assert_eq!(by_grenade.kills, by_bullet.kills);
-    assert_eq!(by_grenade.score - POWERUP_POINTS, by_bullet.score);
+    assert_eq!(by_grenade.players[0].kills, by_bullet.players[0].kills);
+    assert_eq!(
+        by_grenade.players[0].score - POWERUP_POINTS,
+        by_bullet.players[0].score
+    );
 }
 
 #[test]
@@ -365,7 +368,7 @@ fn collecting_powerup_in_tick_uses_powerup_position_for_popup() {
 fn tank_powerup_adds_one_life() {
     let mut state = create_game_state(0, 1);
     apply_powerup(&mut state, PowerupKind::TankUp, 0.0, 0.0);
-    assert_eq!(state.lives, PLAYER_LIVES + 1);
+    assert_eq!(state.players[0].lives, PLAYER_LIVES + 1);
 }
 
 #[test]

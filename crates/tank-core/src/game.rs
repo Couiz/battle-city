@@ -2,7 +2,8 @@ use crate::bullet::{spawn_bullet_for, update_bullet, Bullet, BulletEvent};
 use crate::collision::rects_overlap;
 use crate::constants::{
     CELL, KILL_POINTS_ARMOR, KILL_POINTS_BASIC, KILL_POINTS_FAST, KILL_POINTS_POWER, PLAYER_LIVES,
-    PLAYER_SPAWN, RESPAWN_DELAY_MS, SCORE_POPUP_MS, SPAWN_SHIELD_MS, STAGE_COUNT, TANK_PX,
+    PLAYER_SPAWN_X, PLAYER_SPAWN_Y, RESPAWN_DELAY_MS, SCORE_POPUP_MS, SPAWN_SHIELD_MS, STAGE_COUNT,
+    TANK_PX,
 };
 use crate::enemy_ai::{create_spawner, remaining_enemies, try_spawn, update_enemy_ai, Spawner};
 use crate::geom::{Dir, Rect};
@@ -61,13 +62,27 @@ pub struct Kills {
     pub armor: u32,
 }
 
+/// Jeden gracz przy stole. W solo lista ma dokładnie jeden element, więc
+/// wszystkie pętle po `players` degenerują się do jednego przebiegu i tryb
+/// jednoosobowy zachowuje się identycznie jak przed refaktorem.
+#[derive(Clone, Debug)]
+pub struct PlayerSlot {
+    pub tank_id: u32,
+    pub score: u32,
+    pub lives: i32,
+    pub kills: Kills,
+    pub controls: Controls,
+    pub respawn_ms: f64,
+    pub spawn_x: f64,
+    pub spawn_y: f64,
+}
+
 pub struct GameState {
     pub rng: Mulberry32,
     pub stage_index: u32,
     pub level: Level,
     pub spawner: Spawner,
-    pub score: u32,
-    pub lives: i32,
+    pub players: Vec<PlayerSlot>,
     pub tanks: Vec<Tank>,
     pub bullets: Vec<Bullet>,
     pub powerups: Vec<Powerup>,
@@ -79,11 +94,8 @@ pub struct GameState {
     pub shovel_restore: Option<Vec<(i32, i32, u8)>>,
     pub pending_powerup: bool,
     pub elapsed_ms: f64,
-    pub kills: Kills,
     pub phase: Phase,
     pub phase_ms: f64,
-    pub controls: Controls,
-    pub respawn_ms: f64,
     pub next_tank_id: u32,
 }
 
@@ -91,16 +103,37 @@ fn stage_label(stage_index: u32) -> u32 {
     stage_index % STAGE_COUNT + 1
 }
 
-fn place_player_at_spawn(player: &mut Tank) {
+pub fn player_tank_index(state: &GameState, slot: usize) -> Option<usize> {
+    let id = state.players.get(slot)?.tank_id;
+    state.tanks.iter().position(|tank| tank.id == id)
+}
+
+pub fn player_tank(state: &GameState, slot: usize) -> Option<&Tank> {
+    let idx = player_tank_index(state, slot)?;
+    Some(&state.tanks[idx])
+}
+
+pub fn total_kills(state: &GameState) -> Kills {
+    let mut out = Kills::default();
+    for player in &state.players {
+        out.basic += player.kills.basic;
+        out.fast += player.kills.fast;
+        out.power += player.kills.power;
+        out.armor += player.kills.armor;
+    }
+    out
+}
+
+fn place_player_at_spawn(player: &mut Tank, spawn_x: f64, spawn_y: f64) {
     player.dead = false;
     player.armor_hits = 1;
-    player.rect.x = PLAYER_SPAWN.0;
-    player.rect.y = PLAYER_SPAWN.1;
+    player.rect.x = spawn_x;
+    player.rect.y = spawn_y;
     player.dir = Dir::Up;
     player.move_dir = None;
     player.slide = None;
-    // `give_shield` bierze maksimum, więc resztka hełmu nie może przedłużyć
-    // tarczy powitalnej na nowej planszy ani po odrodzeniu.
+    // Zerujemy przed nadaniem, bo `give_shield` bierze maksimum — resztka hełmu
+    // z poprzedniej planszy nie może przedłużać nietykalności startowej.
     player.shield_ms = 0.0;
     give_shield(player, SPAWN_SHIELD_MS);
 }
@@ -112,11 +145,11 @@ pub fn create_game_state(stage_index: u32, seed: u32) -> GameState {
         1,
         Side::Player,
         Kind::Player,
-        PLAYER_SPAWN.0,
-        PLAYER_SPAWN.1,
+        PLAYER_SPAWN_X,
+        PLAYER_SPAWN_Y,
         Dir::Up,
     );
-    place_player_at_spawn(&mut player);
+    place_player_at_spawn(&mut player, PLAYER_SPAWN_X, PLAYER_SPAWN_Y);
     let level = parse_level(STAGE_MAPS[map_index], stage_label(stage_index))
         .expect("wbudowana plansza musi być poprawna");
     let spawner = create_spawner(
@@ -129,8 +162,16 @@ pub fn create_game_state(stage_index: u32, seed: u32) -> GameState {
         stage_index,
         level,
         spawner,
-        score: 0,
-        lives: PLAYER_LIVES,
+        players: vec![PlayerSlot {
+            tank_id: 1,
+            score: 0,
+            lives: PLAYER_LIVES,
+            kills: Kills::default(),
+            controls: Controls::default(),
+            respawn_ms: 0.0,
+            spawn_x: PLAYER_SPAWN_X,
+            spawn_y: PLAYER_SPAWN_Y,
+        }],
         tanks: vec![player],
         bullets: Vec::new(),
         powerups: Vec::new(),
@@ -142,11 +183,8 @@ pub fn create_game_state(stage_index: u32, seed: u32) -> GameState {
         shovel_restore: None,
         pending_powerup: false,
         elapsed_ms: 0.0,
-        kills: Kills::default(),
         phase: Phase::Playing,
         phase_ms: 0.0,
-        controls: Controls::default(),
-        respawn_ms: 0.0,
         next_tank_id: 2,
     }
 }
@@ -160,7 +198,10 @@ pub fn is_stage_cleared(state: &GameState) -> bool {
 }
 
 pub fn is_game_over(state: &GameState) -> bool {
-    !state.eagle_alive || (state.lives <= 0 && state.tanks[0].dead)
+    !state.eagle_alive
+        || state.players.iter().enumerate().all(|(slot, player)| {
+            player.lives <= 0 && player_tank(state, slot).map_or(true, |tank| tank.dead)
+        })
 }
 
 pub fn kill_points(kind: Kind) -> u32 {
@@ -173,36 +214,21 @@ pub fn kill_points(kind: Kind) -> u32 {
     }
 }
 
-pub fn stage_tally(state: &GameState) -> [(Kind, u32, u32); 4] {
+pub fn stage_tally(state: &GameState, slot: usize) -> [(Kind, u32, u32); 4] {
+    let kills = state.players[slot].kills;
     [
-        (
-            Kind::Basic,
-            state.kills.basic,
-            state.kills.basic * KILL_POINTS_BASIC,
-        ),
-        (
-            Kind::Fast,
-            state.kills.fast,
-            state.kills.fast * KILL_POINTS_FAST,
-        ),
-        (
-            Kind::Power,
-            state.kills.power,
-            state.kills.power * KILL_POINTS_POWER,
-        ),
-        (
-            Kind::Armor,
-            state.kills.armor,
-            state.kills.armor * KILL_POINTS_ARMOR,
-        ),
+        (Kind::Basic, kills.basic, kills.basic * KILL_POINTS_BASIC),
+        (Kind::Fast, kills.fast, kills.fast * KILL_POINTS_FAST),
+        (Kind::Power, kills.power, kills.power * KILL_POINTS_POWER),
+        (Kind::Armor, kills.armor, kills.armor * KILL_POINTS_ARMOR),
     ]
 }
 
-pub fn total_points(state: &GameState) -> u32 {
-    stage_tally(state).iter().map(|row| row.2).sum()
+pub fn total_points(state: &GameState, slot: usize) -> u32 {
+    stage_tally(state, slot).iter().map(|row| row.2).sum()
 }
 
-pub fn destroy_tank(state: &mut GameState, idx: usize) {
+pub fn destroy_tank(state: &mut GameState, idx: usize, credit: Option<usize>) {
     state.tanks[idx].dead = true;
     let tank = &state.tanks[idx];
     state.effects.push(Effect {
@@ -219,8 +245,14 @@ pub fn destroy_tank(state: &mut GameState, idx: usize) {
     });
 
     if tank.side == Side::Player {
-        state.lives -= 1;
-        state.respawn_ms = RESPAWN_DELAY_MS;
+        if let Some(slot) = state
+            .players
+            .iter()
+            .position(|player| player.tank_id == tank.id)
+        {
+            state.players[slot].lives -= 1;
+            state.players[slot].respawn_ms = RESPAWN_DELAY_MS;
+        }
         return;
     }
 
@@ -228,14 +260,17 @@ pub fn destroy_tank(state: &mut GameState, idx: usize) {
     let points = kill_points(kind);
     let position = (tank.rect.x, tank.rect.y);
     let flashing = tank.flashing;
-    match kind {
-        Kind::Basic => state.kills.basic += 1,
-        Kind::Fast => state.kills.fast += 1,
-        Kind::Power => state.kills.power += 1,
-        Kind::Armor => state.kills.armor += 1,
-        Kind::Player => {}
+    if let Some(slot) = credit {
+        let player = &mut state.players[slot];
+        match kind {
+            Kind::Basic => player.kills.basic += 1,
+            Kind::Fast => player.kills.fast += 1,
+            Kind::Power => player.kills.power += 1,
+            Kind::Armor => player.kills.armor += 1,
+            Kind::Player => {}
+        }
+        player.score += points;
     }
-    state.score += points;
     state.effects.push(Effect {
         kind: EffectKind::Score,
         value: points,
@@ -248,7 +283,7 @@ pub fn destroy_tank(state: &mut GameState, idx: usize) {
     }
 }
 
-pub fn hit_tank(state: &mut GameState, idx: usize) -> bool {
+pub fn hit_tank(state: &mut GameState, idx: usize, credit: Option<usize>) -> bool {
     let tank = &state.tanks[idx];
     if tank.dead || tank.spawn_blink_ms > 0.0 || is_shielded(tank) {
         return false;
@@ -257,7 +292,7 @@ pub fn hit_tank(state: &mut GameState, idx: usize) -> bool {
     if state.tanks[idx].armor_hits > 0 {
         return false;
     }
-    destroy_tank(state, idx);
+    destroy_tank(state, idx, credit);
     true
 }
 
@@ -289,7 +324,9 @@ pub fn shoot(state: &mut GameState, idx: usize) -> Option<Bullet> {
 fn eagle_rect(state: &GameState) -> Rect {
     let cells = eagle_cells(&state.level);
     if cells.is_empty() {
-        return state.tanks[0].rect;
+        return player_tank(state, 0)
+            .expect("stan gry musi zawierać pierwszy czołg gracza")
+            .rect;
     }
     let x = cells.iter().map(|cell| cell.0).min().unwrap() as f64 * CELL;
     let y = cells.iter().map(|cell| cell.1).min().unwrap() as f64 * CELL;
@@ -301,13 +338,16 @@ fn eagle_rect(state: &GameState) -> Rect {
     }
 }
 
-pub fn respawn_player(state: &mut GameState) {
-    if state.lives <= 0 {
+pub fn respawn_player(state: &mut GameState, slot: usize) {
+    if state.players[slot].lives <= 0 {
         return;
     }
-    state.tanks[0].tier = 0;
-    place_player_at_spawn(&mut state.tanks[0]);
-    state.respawn_ms = 0.0;
+    let (spawn_x, spawn_y) = (state.players[slot].spawn_x, state.players[slot].spawn_y);
+    if let Some(idx) = player_tank_index(state, slot) {
+        state.tanks[idx].tier = 0;
+        place_player_at_spawn(&mut state.tanks[idx], spawn_x, spawn_y);
+        state.players[slot].respawn_ms = 0.0;
+    }
 }
 
 pub fn start_stage(state: &mut GameState, stage_index: u32) {
@@ -323,19 +363,26 @@ pub fn start_stage(state: &mut GameState, stage_index: u32) {
     state.bullets.clear();
     state.powerups.clear();
     state.effects.clear();
-    state.kills = Kills::default();
-    state.tanks.truncate(1);
+    for player in &mut state.players {
+        player.kills = Kills::default();
+        player.respawn_ms = 0.0;
+    }
+    state.tanks.retain(|tank| tank.side == Side::Player);
     state.eagle_alive = true;
     state.freeze_ms = 0.0;
     state.shovel_ms = 0.0;
     state.shovel_restore = None;
     state.pending_powerup = false;
-    state.respawn_ms = 0.0;
     state.phase = Phase::Playing;
     state.phase_ms = 0.0;
     state.sounds.clear();
     state.sounds.push("stage-start");
-    place_player_at_spawn(&mut state.tanks[0]);
+    for slot in 0..state.players.len() {
+        let (spawn_x, spawn_y) = (state.players[slot].spawn_x, state.players[slot].spawn_y);
+        if let Some(idx) = player_tank_index(state, slot) {
+            place_player_at_spawn(&mut state.tanks[idx], spawn_x, spawn_y);
+        }
+    }
 }
 
 fn apply_bullet_event(state: &mut GameState, bullet_rect: Rect, event: BulletEvent) {
@@ -381,7 +428,7 @@ fn apply_bullet_event(state: &mut GameState, bullet_rect: Rect, event: BulletEve
         }),
         BulletEvent::Tank { tank_id } => {
             if let Some(idx) = state.tanks.iter().position(|tank| tank.id == tank_id) {
-                if !hit_tank(state, idx) {
+                if !hit_tank(state, idx, Some(0)) {
                     state.effects.push(Effect {
                         kind: EffectKind::Boom,
                         value: 0,
@@ -405,7 +452,11 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
         return;
     }
     state.elapsed_ms += dt_ms;
-    state.tanks[0].move_dir = state.controls.dir;
+    for slot in 0..state.players.len() {
+        if let Some(idx) = player_tank_index(state, slot) {
+            state.tanks[idx].move_dir = state.players[slot].controls.dir;
+        }
+    }
 
     let spawned = {
         let GameState {
@@ -425,11 +476,13 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
         state.tanks.push(tank);
     }
 
-    let target_rect = if state.tanks[0].dead {
-        eagle_rect(state)
-    } else {
-        state.tanks[0].rect
-    };
+    let target_rect = (0..state.players.len())
+        .find_map(|slot| {
+            player_tank(state, slot)
+                .filter(|tank| !tank.dead)
+                .map(|tank| tank.rect)
+        })
+        .unwrap_or_else(|| eagle_rect(state));
     for index in 0..state.tanks.len() {
         if state.tanks[index].side != Side::Enemy {
             continue;
@@ -453,17 +506,26 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
         update_timers(tank, dt_ms);
     }
 
-    if state.tanks[0].dead && state.lives > 0 {
-        state.respawn_ms -= dt_ms;
-        if state.respawn_ms <= 0.0 {
-            respawn_player(state);
+    for slot in 0..state.players.len() {
+        let dead = player_tank(state, slot).map_or(false, |tank| tank.dead);
+        if dead && state.players[slot].lives > 0 {
+            state.players[slot].respawn_ms -= dt_ms;
+            if state.players[slot].respawn_ms <= 0.0 {
+                respawn_player(state, slot);
+            }
         }
     }
 
-    if state.controls.shoot && !state.tanks[0].dead {
-        shoot(state, 0);
+    for slot in 0..state.players.len() {
+        let wants = state.players[slot].controls.shoot;
+        let idx = player_tank_index(state, slot);
+        if let (true, Some(idx)) = (wants, idx) {
+            if !state.tanks[idx].dead {
+                shoot(state, idx);
+            }
+        }
+        state.players[slot].controls.shoot = false;
     }
-    state.controls.shoot = false;
 
     for bi in 0..state.bullets.len() {
         let events = {
@@ -506,8 +568,8 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
         let should_take = {
             let powerup = &state.powerups[index];
             !powerup.taken
-                && !state.tanks[0].dead
-                && rects_overlap(&powerup.rect, &state.tanks[0].rect)
+                && player_tank(state, 0)
+                    .is_some_and(|tank| !tank.dead && rects_overlap(&powerup.rect, &tank.rect))
         };
         if should_take {
             let powerup = &mut state.powerups[index];
@@ -537,5 +599,48 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
     } else if is_stage_cleared(state) {
         state.phase = Phase::Cleared;
         state.phase_ms = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solo_ma_dokladnie_jeden_slot_gracza() {
+        let state = create_game_state(0, 1);
+        assert_eq!(state.players.len(), 1);
+        assert_eq!(state.players[0].lives, crate::constants::PLAYER_LIVES);
+        assert_eq!(state.players[0].score, 0);
+        assert_eq!(state.players[0].tank_id, 1);
+        assert_eq!(state.players[0].spawn_x, crate::constants::PLAYER_SPAWN_X);
+        // Czołg gracza jest pierwszy na liście — kolejność decyduje o hashu replayów.
+        assert_eq!(player_tank_index(&state, 0), Some(0));
+    }
+
+    #[test]
+    fn total_kills_sumuje_sloty() {
+        let mut state = create_game_state(0, 1);
+        state.players[0].kills.basic = 3;
+        state.players.push(PlayerSlot {
+            tank_id: 2,
+            score: 0,
+            lives: 3,
+            kills: Kills {
+                basic: 1,
+                fast: 2,
+                power: 0,
+                armor: 0,
+            },
+            controls: Controls {
+                dir: None,
+                shoot: false,
+            },
+            respawn_ms: 0.0,
+            spawn_x: 0.0,
+            spawn_y: 0.0,
+        });
+        let total = total_kills(&state);
+        assert_eq!((total.basic, total.fast), (4, 2));
     }
 }

@@ -76,8 +76,8 @@ fn effect_kind_value(kind: EffectKind) -> u8 {
 pub fn state_hash(state: &GameState) -> u64 {
     let mut bytes = Vec::new();
 
-    push_u32(&mut bytes, state.score);
-    push_i32(&mut bytes, state.lives);
+    push_u32(&mut bytes, state.players[0].score);
+    push_i32(&mut bytes, state.players[0].lives);
     push_bool(&mut bytes, state.eagle_alive);
     bytes.push(phase_value(state.phase));
     push_f64(&mut bytes, state.elapsed_ms);
@@ -85,14 +85,15 @@ pub fn state_hash(state: &GameState) -> u64 {
     push_f64(&mut bytes, state.freeze_ms);
     push_f64(&mut bytes, state.shovel_ms);
     push_bool(&mut bytes, state.pending_powerup);
-    push_f64(&mut bytes, state.respawn_ms);
+    push_f64(&mut bytes, state.players[0].respawn_ms);
 
     bytes.extend_from_slice(&state.level.cells);
 
-    push_u32(&mut bytes, state.kills.basic);
-    push_u32(&mut bytes, state.kills.fast);
-    push_u32(&mut bytes, state.kills.power);
-    push_u32(&mut bytes, state.kills.armor);
+    let kills = crate::game::total_kills(state);
+    push_u32(&mut bytes, kills.basic);
+    push_u32(&mut bytes, kills.fast);
+    push_u32(&mut bytes, kills.power);
+    push_u32(&mut bytes, kills.armor);
 
     push_u32(&mut bytes, state.tanks.len() as u32);
     for tank in &state.tanks {
@@ -156,6 +157,13 @@ pub fn state_hash(state: &GameState) -> u64 {
     push_u32(&mut bytes, remaining_queue.len() as u32);
     for &kind in remaining_queue {
         bytes.push(tank_kind_value(kind));
+    }
+
+    // Rozszerzenie co-opowe: w solo pętla jest pusta, więc hash nie zmienia się.
+    for player in state.players.iter().skip(1) {
+        push_u32(&mut bytes, player.score);
+        push_i32(&mut bytes, player.lives);
+        push_f64(&mut bytes, player.respawn_ms);
     }
 
     let mut hash = 0xcbf29ce484222325_u64;

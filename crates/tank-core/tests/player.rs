@@ -67,13 +67,13 @@ fn shooting_has_no_cooldown_beyond_live_bullet_limit() {
 fn shoot_control_is_consumed_as_one_tick_event() {
     let mut state = create_game_state(0, 1);
     state.spawner.cooldown_ms = f64::MAX;
-    state.controls.shoot = true;
+    state.players[0].controls.shoot = true;
     tick(&mut state, TICK_MS);
     assert_eq!(
         state.bullets.iter().filter(|bullet| !bullet.dead).count(),
         1
     );
-    assert!(!state.controls.shoot);
+    assert!(!state.players[0].controls.shoot);
     tick(&mut state, TICK_MS);
     assert_eq!(
         state.bullets.iter().filter(|bullet| !bullet.dead).count(),
@@ -85,19 +85,19 @@ fn shoot_control_is_consumed_as_one_tick_event() {
 fn shielded_player_survives_hit() {
     let mut state = create_game_state(0, 1);
     give_shield(&mut state.tanks[0], SHIELD_MS);
-    assert!(!hit_tank(&mut state, 0));
+    assert!(!hit_tank(&mut state, 0, Some(0)));
     assert!(!state.tanks[0].dead);
-    assert_eq!(state.lives, PLAYER_LIVES);
+    assert_eq!(state.players[0].lives, PLAYER_LIVES);
 }
 
 #[test]
 fn unshielded_player_hit_costs_life_and_schedules_respawn() {
     let mut state = create_game_state(0, 1);
     state.tanks[0].shield_ms = 0.0;
-    assert!(hit_tank(&mut state, 0));
+    assert!(hit_tank(&mut state, 0, Some(0)));
     assert!(state.tanks[0].dead);
-    assert_eq!(state.lives, PLAYER_LIVES - 1);
-    assert!(state.respawn_ms > 0.0);
+    assert_eq!(state.players[0].lives, PLAYER_LIVES - 1);
+    assert!(state.players[0].respawn_ms > 0.0);
 }
 
 #[test]
@@ -105,8 +105,8 @@ fn respawn_resets_tier_places_player_and_grants_spawn_shield() {
     let mut state = create_game_state(0, 1);
     state.tanks[0].tier = 3;
     state.tanks[0].shield_ms = 0.0;
-    hit_tank(&mut state, 0);
-    respawn_player(&mut state);
+    hit_tank(&mut state, 0, Some(0));
+    respawn_player(&mut state, 0);
     assert!(!state.tanks[0].dead);
     assert_eq!(state.tanks[0].tier, 0);
     assert_eq!((state.tanks[0].rect.x, state.tanks[0].rect.y), PLAYER_SPAWN);
@@ -126,10 +126,10 @@ fn armor_enemy_requires_four_hits() {
         Dir::Down,
     ));
     for hit in 0..ARMOR_HITS - 1 {
-        assert!(!hit_tank(&mut state, 1), "hit {}", hit + 1);
+        assert!(!hit_tank(&mut state, 1, Some(0)), "hit {}", hit + 1);
         assert!(!state.tanks[1].dead);
     }
-    assert!(hit_tank(&mut state, 1));
+    assert!(hit_tank(&mut state, 1, Some(0)));
     assert!(state.tanks[1].dead);
 }
 
@@ -145,7 +145,7 @@ fn non_armor_enemies_die_from_one_hit() {
             4.0 * CELL,
             Dir::Down,
         ));
-        assert!(hit_tank(&mut state, 1), "{}", kind.as_str());
+        assert!(hit_tank(&mut state, 1, Some(0)), "{}", kind.as_str());
     }
 }
 
@@ -166,7 +166,7 @@ fn destroyed_enemy_emits_boom_then_score_popup_for_its_kind() {
             Dir::Down,
         ));
         let position = (state.tanks[1].rect.x, state.tanks[1].rect.y);
-        hit_tank(&mut state, 1);
+        hit_tank(&mut state, 1, Some(0));
         assert_eq!(state.effects[0].kind, EffectKind::Boom);
         let score = state
             .effects
@@ -183,7 +183,7 @@ fn destroyed_enemy_emits_boom_then_score_popup_for_its_kind() {
 fn destroyed_player_does_not_emit_score_popup() {
     let mut state = create_game_state(0, 1);
     state.tanks[0].shield_ms = 0.0;
-    hit_tank(&mut state, 0);
+    hit_tank(&mut state, 0, Some(0));
     assert!(!state
         .effects
         .iter()
@@ -193,11 +193,11 @@ fn destroyed_player_does_not_emit_score_popup() {
 #[test]
 fn player_with_no_lives_does_not_respawn() {
     let mut state = create_game_state(0, 1);
-    state.lives = 1;
+    state.players[0].lives = 1;
     state.tanks[0].shield_ms = 0.0;
-    hit_tank(&mut state, 0);
-    assert_eq!(state.lives, 0);
-    respawn_player(&mut state);
+    hit_tank(&mut state, 0, Some(0));
+    assert_eq!(state.players[0].lives, 0);
+    respawn_player(&mut state, 0);
     assert!(state.tanks[0].dead);
 }
 
@@ -216,12 +216,12 @@ fn respawn_on_occupied_spawn_can_drive_out_of_overlap() {
     blocker.frozen_ms = 10_000.0;
     state.tanks.push(blocker);
     state.tanks[0].shield_ms = 0.0;
-    hit_tank(&mut state, 0);
-    respawn_player(&mut state);
+    hit_tank(&mut state, 0, Some(0));
+    respawn_player(&mut state, 0);
 
     assert_eq!((state.tanks[0].rect.x, state.tanks[0].rect.y), PLAYER_SPAWN);
     assert!(rects_overlap(&state.tanks[0].rect, &state.tanks[1].rect));
-    state.controls.dir = Some(Dir::Left);
+    state.players[0].controls.dir = Some(Dir::Left);
     for _ in 0..30 {
         tick(&mut state, 16.0);
     }

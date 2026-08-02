@@ -59,8 +59,8 @@ fn golden_replays_produce_identical_hashes() {
                     Dir::from_u8(drawn)
                 };
             }
-            state.controls.dir = dir;
-            state.controls.shoot = ctrl.next() < 0.25;
+            state.players[0].controls.dir = dir;
+            state.players[0].controls.shoot = ctrl.next() < 0.25;
             tick(&mut state, TICK_MS);
             if state.phase == Phase::Cleared {
                 let next = state.stage_index + 1;

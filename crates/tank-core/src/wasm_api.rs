@@ -127,18 +127,21 @@ fn build_snapshot(state: &GameState) -> Snapshot {
     Snapshot {
         stage_index: state.stage_index,
         stage_number: game::stage_number(state),
-        score: state.score,
-        lives: state.lives,
+        score: state.players[0].score,
+        lives: state.players[0].lives,
         eagle_alive: state.eagle_alive,
         elapsed_ms: state.elapsed_ms,
         phase: state.phase.as_str(),
         remaining_enemies: enemy_ai::remaining_enemies(&state.spawner, &state.tanks),
         pending_powerup: state.pending_powerup,
-        kills: SnapshotKills {
-            basic: state.kills.basic,
-            fast: state.kills.fast,
-            power: state.kills.power,
-            armor: state.kills.armor,
+        kills: {
+            let kills = game::total_kills(state);
+            SnapshotKills {
+                basic: kills.basic,
+                fast: kills.fast,
+                power: kills.power,
+                armor: kills.armor,
+            }
         },
         level: SnapshotLevel {
             stage: state.level.stage,
@@ -209,12 +212,12 @@ impl GameCore {
     }
 
     pub fn set_controls(&mut self, dir: i32, shoot: bool) {
-        self.state.controls.dir = if dir < 0 {
+        self.state.players[0].controls.dir = if dir < 0 {
             None
         } else {
             Dir::from_u8(dir as u8)
         };
-        self.state.controls.shoot = shoot;
+        self.state.players[0].controls.shoot = shoot;
     }
 
     pub fn tick(&mut self, dt_ms: f64) {
@@ -242,13 +245,13 @@ mod tests {
     #[test]
     fn snapshot_maps_every_render_visible_field() {
         let mut state = game::create_game_state(35, 42);
-        state.score = 1_700;
-        state.lives = 2;
+        state.players[0].score = 1_700;
+        state.players[0].lives = 2;
         state.eagle_alive = false;
         state.elapsed_ms = 123.25;
         state.phase = Phase::Cleared;
         state.pending_powerup = true;
-        state.kills = Kills {
+        state.players[0].kills = Kills {
             basic: 1,
             fast: 2,
             power: 3,

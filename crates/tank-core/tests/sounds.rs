@@ -42,16 +42,16 @@ fn strzal_i_zniszczenie_czolgu_maja_dokladnie_jedno_zdarzenie_audio() {
 
     state.tanks.push(enemy(2, Kind::Basic, 4.0 * CELL));
     state.sounds.clear();
-    assert!(hit_tank(&mut state, 1));
+    assert!(hit_tank(&mut state, 1, Some(0)));
     assert_eq!(state.sounds, ["explode-enemy"]);
-    assert!(!hit_tank(&mut state, 1));
+    assert!(!hit_tank(&mut state, 1, Some(0)));
     assert_eq!(state.sounds, ["explode-enemy"]);
 
     state.sounds.clear();
     state.tanks[0].shield_ms = 0.0;
-    assert!(hit_tank(&mut state, 0));
+    assert!(hit_tank(&mut state, 0, Some(0)));
     assert_eq!(state.sounds, ["explode-player"]);
-    assert!(!hit_tank(&mut state, 0));
+    assert!(!hit_tank(&mut state, 0, Some(0)));
     assert_eq!(state.sounds, ["explode-player"]);
 }
 
@@ -61,7 +61,7 @@ fn trafienie_pancernego_bez_zniszczenia_nie_emituje_wybuchu() {
     state.tanks.push(enemy(2, Kind::Armor, 4.0 * CELL));
     state.sounds.clear();
 
-    assert!(!hit_tank(&mut state, 1));
+    assert!(!hit_tank(&mut state, 1, Some(0)));
     assert!(state.sounds.is_empty());
 }
 

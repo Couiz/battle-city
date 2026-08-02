@@ -11,7 +11,12 @@ pub const ENEMIES_PER_STAGE: usize = 20;
 pub const MAX_ENEMIES_ON_FIELD: usize = 4;
 pub const PLAYER_LIVES: i32 = 3;
 
-pub const PLAYER_SPAWN: (f64, f64) = (8.0 * CELL, 24.0 * CELL);
+// Pozycje startowe graczy: gracz 1 na lewo od orła (kolumna 8), gracz 2 na prawo
+// (kolumna 16) — układ z oryginalnego Battle City. Identyczne na każdej planszy.
+pub const PLAYER_SPAWN_X: f64 = 8.0 * CELL;
+pub const PLAYER_SPAWN_Y: f64 = 24.0 * CELL;
+pub const PLAYER_SPAWNS: [(f64, f64); 2] = [(8.0 * CELL, 24.0 * CELL), (16.0 * CELL, 24.0 * CELL)];
+pub const PLAYER_SPAWN: (f64, f64) = (PLAYER_SPAWN_X, PLAYER_SPAWN_Y);
 pub const ENEMY_SPAWNS: [(f64, f64); 3] = [(0.0, 0.0), (12.0 * CELL, 0.0), (24.0 * CELL, 0.0)];
 
 pub const KILL_POINTS_BASIC: u32 = 100;
