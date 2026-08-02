@@ -5,6 +5,8 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:core": "cargo test --manifest-path crates/tank-core/Cargo.toml",
+    "build:wasm": "wasm-pack build crates/tank-core --target web --out-dir ../../pkg --features wasm"
   }
 }

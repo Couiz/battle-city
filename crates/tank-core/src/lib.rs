@@ -14,6 +14,9 @@ pub mod powerup;
 pub mod rng;
 pub mod tank;
 
+#[cfg(feature = "wasm")]
+pub mod wasm_api;
+
 #[cfg(test)]
 mod smoke {
     #[test]
