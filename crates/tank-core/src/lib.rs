@@ -11,6 +11,7 @@ pub mod level;
 pub mod levels_data;
 pub mod math;
 pub mod powerup;
+pub mod proto;
 pub mod rng;
 pub mod tank;
 
