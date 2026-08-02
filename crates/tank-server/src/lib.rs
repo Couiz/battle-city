@@ -1,0 +1,116 @@
+//! Serwer co-opu Tank 1990. Biblioteczny bootstrap pozwala testom podnieść
+//! prawdziwy endpoint WebTransport w tym samym procesie co klienci.
+
+pub mod config;
+pub mod hub;
+pub mod room;
+pub mod rooms;
+pub mod session;
+
+use anyhow::{Context, Result};
+use config::ServerOptions;
+use hub::HUB_QUEUE_CAPACITY;
+use std::net::SocketAddr;
+use std::path::Path;
+use tokio::task::{JoinHandle, JoinSet};
+use wtransport::{Endpoint, Identity, ServerConfig};
+
+/// Działający serwer. Uchwyt utrzymuje endpoint oraz zadania huba i sesji;
+/// jego upuszczenie kończy cały serwer uruchomiony przez [`serve`].
+pub struct Running {
+    pub addr: SocketAddr,
+    /// SHA-256 certyfikatu przekazywane klientowi jako `serverCertificateHashes`.
+    pub cert_hash: Vec<u8>,
+    accept_task: JoinHandle<()>,
+    hub_task: JoinHandle<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+        self.hub_task.abort();
+    }
+}
+
+/// Uruchamia endpoint, bounded ingress huba i pętlę przyjmującą sesje.
+/// Funkcja wraca po zbindowaniu gniazda; [`Running`] kontroluje lifetime serwera.
+pub fn serve(opts: ServerOptions) -> Result<Running> {
+    let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"])
+        .context("nie udało się wygenerować certyfikatu self-signed")?;
+    let cert_hash = identity
+        .certificate_chain()
+        .as_slice()
+        .first()
+        .context("pusty łańcuch certyfikatów")?
+        .hash()
+        .as_ref()
+        .to_vec();
+
+    let server_config = ServerConfig::builder()
+        .with_bind_address(opts.bind)
+        .with_identity(identity)
+        .build();
+    let endpoint = Endpoint::server(server_config).context("nasłuch QUIC")?;
+    let addr = endpoint.local_addr().context("adres endpointu")?;
+
+    // Task 10 ustanowił bounded ingress. Datagramy mogą być tracone przy
+    // przepełnieniu w `session`, a komendy reliable zachowują backpressure.
+    let (hub_tx, hub_rx) = tokio::sync::mpsc::channel(HUB_QUEUE_CAPACITY);
+    let hub_task = tokio::spawn(hub::Hub::run(opts, hub_rx));
+    let accept_task = tokio::spawn(async move {
+        let mut next_id: u64 = 1;
+        let mut sessions = JoinSet::new();
+        loop {
+            tokio::select! {
+                incoming = endpoint.accept() => {
+                    let hub_tx = hub_tx.clone();
+                    let id = next_id;
+                    next_id = next_id.wrapping_add(1);
+                    sessions.spawn(async move {
+                        match incoming.await {
+                            Ok(request) => match request.accept().await {
+                                Ok(connection) => session::run_session(id, connection, hub_tx).await,
+                                Err(error) => tracing::warn!(id, error = %error, "odrzucona sesja"),
+                            },
+                            Err(error) => tracing::warn!(id, error = %error, "błędne żądanie sesji"),
+                        }
+                    });
+                }
+                result = sessions.join_next(), if !sessions.is_empty() => {
+                    if let Some(Err(error)) = result {
+                        tracing::warn!(error = %error, "zadanie sesji zakończyło się błędem");
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(Running {
+        addr,
+        cert_hash,
+        accept_task,
+        hub_task,
+    })
+}
+
+/// Zapisuje konfigurację hasha akceptowaną przez klienta przeglądarkowego.
+pub fn write_cert_hash(running: &Running, path: &Path) -> Result<()> {
+    let hex: String = running
+        .cert_hash
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let values: Vec<String> = running.cert_hash.iter().map(ToString::to_string).collect();
+    let json = format!(
+        "{{\"algorithm\":\"sha-256\",\"value\":[{}],\"hex\":\"{hex}\",\"url\":\"{}\"}}\n",
+        values.join(","),
+        cert_hash_url(running.addr.port()),
+    );
+    std::fs::write(path, json)
+        .with_context(|| format!("zapis hasha certyfikatu do {}", path.display()))?;
+    Ok(())
+}
+
+fn cert_hash_url(port: u16) -> String {
+    format!("https://localhost:{port}")
+}

@@ -105,7 +105,8 @@ impl Registry {
         }
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.rooms.len()
     }
 

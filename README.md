@@ -8,8 +8,9 @@ a dźwięki są syntezowane przez Web Audio. Repozytorium nie zawiera plików bi
 
 ## Uruchomienie
 
-Do zbudowania rdzenia są potrzebne stabilny toolchain Rust i `wasm-pack`. Przed pierwszym
-uruchomieniem oraz po każdej zmianie kodu Rust wykonaj:
+Do zbudowania rdzenia WASM są potrzebne stabilny toolchain Rust i `wasm-pack`; ten sam
+toolchain Rust jest także wymagany do uruchomienia opcjonalnego serwera multiplayer. Przed
+pierwszym uruchomieniem oraz po każdej zmianie kodu Rust wykonaj:
 
 ```bash
 npm run build:wasm
@@ -31,6 +32,34 @@ tylko w przeglądarce, która na to pozwala (np. Safari po włączeniu w menu De
 wyłączającej ograniczenia dla plików lokalnych). Nie jest potrzebny żaden konkretny serwer —
 wystarczy taki, który poda pliki `.js` z typem `text/javascript` i pliki `.wasm` z typem
 `application/wasm`.
+
+### Serwer multiplayer (opcjonalny)
+
+Gra solo działa z samego serwera plików statycznych. Tryb kooperacji wymaga dodatkowo
+uruchomionego serwera gry:
+
+```bash
+npm run server
+```
+
+Serwer nasłuchuje domyślnie na `127.0.0.1:4433` przez QUIC/UDP. Przy każdym starcie generuje
+nowy certyfikat self-signed i zapisuje jego odcisk SHA-256 do `dev-cert-hash.json` w katalogu
+projektu. Klient pobiera ten plik i przekazuje odcisk do `serverCertificateHashes`; bez niego
+przeglądarka odrzuci certyfikat bez zaufanego wystawcy. Po restarcie serwera trzeba odświeżyć
+stronę, aby klient wczytał hash nowego certyfikatu.
+
+Konfigurację można zmienić przez zmienne środowiskowe:
+
+- `TANK_BIND` — adres UDP, domyślnie `127.0.0.1:4433`;
+- `TANK_ROOM_TTL_MS` — czas sprzątania pustych pokoi, domyślnie 10 minut;
+- `TANK_RECONNECT_GRACE_MS` — czas na powrót rozłączonego gracza, domyślnie 60 sekund;
+- `TANK_CERT_HASH_PATH` — ścieżka pliku z hashem, domyślnie `dev-cert-hash.json`.
+
+WebTransport jest dostępny w najnowszych wersjach głównych przeglądarek (MDN klasyfikuje go
+jako Baseline 2026 od marca 2026, a Safari obsługuje go od wersji 26.4). Starsze wersje mogą
+wymagać wykrywania funkcji i pozostawienia użytkownikowi trybu solo.
+
+Testy Rust uruchamia `npm run test:rust` albo bezpośrednio `cargo test --workspace`.
 
 ## Sterowanie
 
