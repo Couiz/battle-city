@@ -65,11 +65,26 @@ fn write_cert_hash(identity: &Identity, opts: &ServerOptions) -> Result<()> {
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     let values: Vec<String> = bytes.iter().map(|byte| byte.to_string()).collect();
     let json = format!(
-        "{{\"algorithm\":\"sha-256\",\"value\":[{}],\"hex\":\"{hex}\",\"url\":\"https://{}\"}}\n",
+        "{{\"algorithm\":\"sha-256\",\"value\":[{}],\"hex\":\"{hex}\",\"url\":\"{}\"}}\n",
         values.join(","),
-        opts.bind,
+        cert_hash_url(opts.bind.port()),
     );
     std::fs::write(&opts.cert_hash_path, json)?;
     tracing::info!(path = %opts.cert_hash_path.display(), hex = %hex, "hash certyfikatu zapisany");
     Ok(())
+}
+
+fn cert_hash_url(port: u16) -> String {
+    format!("https://localhost:{port}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adres_klienta_uzywa_localhost_i_portu_nasluchu() {
+        assert_eq!(cert_hash_url(4433), "https://localhost:4433");
+        assert_eq!(cert_hash_url(5000), "https://localhost:5000");
+    }
 }
