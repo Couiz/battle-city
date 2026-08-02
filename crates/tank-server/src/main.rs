@@ -1,6 +1,7 @@
 //! Serwer co-opu Tank 1990: WebTransport (QUIC) + autorytatywna pętla pokoi.
 
 mod config;
+mod rooms;
 
 use anyhow::{Context, Result};
 use config::ServerOptions;
