@@ -23,13 +23,14 @@ async fn main() -> Result<()> {
     // klient pobiera ze statycznego serwera plików.
     let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"])
         .context("nie udało się wygenerować certyfikatu self-signed")?;
-    write_cert_hash(&identity, &opts).context("zapis hasha certyfikatu")?;
+    let (cert_hash_json, cert_hash_hex) = cert_hash_json(&identity, &opts)?;
 
     let server_config = ServerConfig::builder()
         .with_bind_address(opts.bind)
         .with_identity(identity)
         .build();
     let endpoint = Endpoint::server(server_config).context("nasłuch QUIC")?;
+    write_cert_hash(&cert_hash_json, &cert_hash_hex, &opts).context("zapis hasha certyfikatu")?;
 
     tracing::info!(
         bind = %opts.bind,
@@ -54,7 +55,7 @@ async fn main() -> Result<()> {
     }
 }
 
-fn write_cert_hash(identity: &Identity, opts: &ServerOptions) -> Result<()> {
+fn cert_hash_json(identity: &Identity, opts: &ServerOptions) -> Result<(String, String)> {
     let chain = identity.certificate_chain();
     let cert = chain
         .as_slice()
@@ -69,6 +70,10 @@ fn write_cert_hash(identity: &Identity, opts: &ServerOptions) -> Result<()> {
         values.join(","),
         cert_hash_url(opts.bind.port()),
     );
+    Ok((json, hex))
+}
+
+fn write_cert_hash(json: &str, hex: &str, opts: &ServerOptions) -> Result<()> {
     std::fs::write(&opts.cert_hash_path, json)?;
     tracing::info!(path = %opts.cert_hash_path.display(), hex = %hex, "hash certyfikatu zapisany");
     Ok(())
