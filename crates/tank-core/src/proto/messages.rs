@@ -136,6 +136,10 @@ pub enum ServerMessage {
 }
 
 pub fn frame(payload: &[u8]) -> Vec<u8> {
+    assert!(
+        payload.len() <= MAX_FRAME_BYTES,
+        "ładunek ramki przekracza limit {MAX_FRAME_BYTES} bajtów"
+    );
     let mut out = Vec::with_capacity(payload.len() + 2);
     out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
     out.extend_from_slice(payload);
@@ -321,6 +325,11 @@ pub fn encode_server(msg: &ServerMessage) -> Vec<u8> {
             w.write(*tick, 32);
         }
         ServerMessage::Full(f) => {
+            assert!(
+                f.cells.len() == CELL_COUNT,
+                "pełny stan musi zawierać dokładnie {CELL_COUNT} komórek, otrzymano {}",
+                f.cells.len()
+            );
             w.write(u32::from(S_FULL_STATE), 8);
             w.write(f.tick, 32);
             w.write(u32::from(f.stage_index), 8);
@@ -540,6 +549,26 @@ mod tests {
         t
     }
 
+    fn full_state_with_cell_count(cell_count: usize) -> ServerMessage {
+        ServerMessage::Full(FullState {
+            tick: 0,
+            stage_index: 0,
+            cells: vec![0; cell_count],
+            eagle_alive: true,
+            freeze_ms: 0,
+            shovel_ms: 0,
+            pending_powerup: false,
+            spawned_count: 0,
+            remaining_kinds: Vec::new(),
+            stats: Vec::new(),
+            dynamic: Dynamic {
+                tanks: Vec::new(),
+                bullets: Vec::new(),
+                powerups: Vec::new(),
+            },
+        })
+    }
+
     #[test]
     fn roundtrip_wszystkich_wiadomosci_klienta() {
         let msgs = vec![
@@ -708,6 +737,18 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "pełny stan musi zawierać dokładnie 676 komórek")]
+    fn pelny_stan_z_675_komorkami_jest_odrzucany_przez_koder() {
+        encode_server(&full_state_with_cell_count(CELL_COUNT - 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "pełny stan musi zawierać dokładnie 676 komórek")]
+    fn pelny_stan_z_677_komorkami_jest_odrzucany_przez_koder() {
+        encode_server(&full_state_with_cell_count(CELL_COUNT + 1));
+    }
+
+    #[test]
     fn nieznany_tag_jest_odrzucany() {
         assert_eq!(decode_client(&[0x99]), Err(ProtoError::BadTag(0x99)));
         assert_eq!(decode_server(&[0x00]), Err(ProtoError::BadTag(0x00)));
@@ -756,5 +797,17 @@ mod tests {
 
         let mut fr = FrameReader::new();
         assert_eq!(fr.push(&chunk), Err(ProtoError::BadValue("długość ramki")));
+    }
+
+    #[test]
+    #[should_panic(expected = "ładunek ramki przekracza limit 2048 bajtów")]
+    fn ramkowanie_2049_bajtow_jest_odrzucane() {
+        frame(&vec![0; MAX_FRAME_BYTES + 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "ładunek ramki przekracza limit 2048 bajtów")]
+    fn ramkowanie_65536_bajtow_nie_zawija_prefiksu() {
+        frame(&vec![0; usize::from(u16::MAX) + 1]);
     }
 }
