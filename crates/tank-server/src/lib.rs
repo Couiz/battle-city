@@ -10,9 +10,11 @@ pub mod session;
 use anyhow::{Context, Result};
 use config::ServerOptions;
 use hub::HUB_QUEUE_CAPACITY;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use wtransport::{Endpoint, Identity, ServerConfig};
@@ -30,6 +32,17 @@ async fn acquire_session_permit(limiter: &Arc<Semaphore>) -> OwnedSemaphorePermi
         .acquire_owned()
         .await
         .expect("limiter sesji nie jest zamykany")
+}
+
+/// Górna granica czasu na dokończenie handshake'u QUIC/WebTransport. Permit
+/// limitu sesji jest brany przed handshakiem, a `CONTROL_STREAM_TIMEOUT`
+/// pilnuje dopiero zaakceptowanego połączenia — bez tego deadline'u
+/// [`MAX_ACTIVE_CONNECTIONS`] wiszących handshake'ów zablokowałoby serwer.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Zwraca `None`, gdy operacja nie zmieściła się w [`HANDSHAKE_TIMEOUT`].
+async fn accept_with_timeout<F: Future>(op: F) -> Option<F::Output> {
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, op).await.ok()
 }
 
 /// Działający serwer. Uchwyt utrzymuje endpoint oraz zadania huba i sesji;
@@ -95,12 +108,26 @@ pub fn serve(opts: ServerOptions) -> Result<Running> {
             next_id = next_id.wrapping_add(1);
             sessions.spawn(async move {
                 let _permit = permit;
-                match incoming.await {
-                    Ok(request) => match request.accept().await {
-                        Ok(connection) => session::run_session(id, connection, hub_tx).await,
-                        Err(error) => tracing::warn!(id, error = %error, "odrzucona sesja"),
-                    },
-                    Err(error) => tracing::warn!(id, error = %error, "błędne żądanie sesji"),
+                let handshake = accept_with_timeout(async move {
+                    match incoming.await {
+                        Ok(request) => match request.accept().await {
+                            Ok(connection) => Some(connection),
+                            Err(error) => {
+                                tracing::warn!(id, error = %error, "odrzucona sesja");
+                                None
+                            }
+                        },
+                        Err(error) => {
+                            tracing::warn!(id, error = %error, "błędne żądanie sesji");
+                            None
+                        }
+                    }
+                })
+                .await;
+                match handshake {
+                    Some(Some(connection)) => session::run_session(id, connection, hub_tx).await,
+                    Some(None) => {}
+                    None => tracing::warn!(id, "handshake przekroczył limit czasu"),
                 }
             });
         }
@@ -159,5 +186,33 @@ mod tests {
 
         let third = waiting.await.unwrap();
         drop((second, third));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wiszacy_handshake_zwalnia_permit_po_timeoucie() {
+        let limiter = session_limiter(1);
+        let permit = acquire_session_permit(&limiter).await;
+        let hanging = tokio::spawn(async move {
+            let _permit = permit;
+            accept_with_timeout(std::future::pending::<()>()).await
+        });
+
+        let waiting_limiter = limiter.clone();
+        let waiting = tokio::spawn(async move { acquire_session_permit(&waiting_limiter).await });
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "wiszący handshake oddał permit przed czasem"
+        );
+
+        let recovered = tokio::time::timeout(HANDSHAKE_TIMEOUT * 2, waiting).await;
+        assert!(
+            recovered.is_ok(),
+            "permit nie wrócił po timeoucie handshake'u"
+        );
+        assert!(
+            hanging.await.unwrap().is_none(),
+            "wiszący handshake powinien zgłosić przekroczenie czasu"
+        );
     }
 }
