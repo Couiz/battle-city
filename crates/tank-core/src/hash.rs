@@ -159,11 +159,24 @@ pub fn state_hash(state: &GameState) -> u64 {
         bytes.push(tank_kind_value(kind));
     }
 
-    // Rozszerzenie co-opowe: w solo pętla jest pusta, więc hash nie zmienia się.
-    for player in state.players.iter().skip(1) {
-        push_u32(&mut bytes, player.score);
-        push_i32(&mut bytes, player.lives);
-        push_f64(&mut bytes, player.respawn_ms);
+    // Rozszerzenie co-opowe. Warunek jest tu po to, żeby w solo (dokładnie
+    // jeden gracz) nie dołożyć ani jednego bajtu — złote replaye solo są
+    // wyrocznią i ich strumień musi zostać bitowo identyczny.
+    if state.players.len() > 1 {
+        for player in state.players.iter().skip(1) {
+            push_u32(&mut bytes, player.score);
+            push_i32(&mut bytes, player.lives);
+            push_f64(&mut bytes, player.respawn_ms);
+        }
+        // Hashowane wyżej sumy zestrzeleń nie mówią, komu trafienie przypisano,
+        // a tally na `StageCleared` jest per gracz. Dlatego przydział idzie do
+        // strumienia jawnie, razem ze slotem 0.
+        for player in &state.players {
+            push_u32(&mut bytes, player.kills.basic);
+            push_u32(&mut bytes, player.kills.fast);
+            push_u32(&mut bytes, player.kills.power);
+            push_u32(&mut bytes, player.kills.armor);
+        }
     }
 
     let mut hash = 0xcbf29ce484222325_u64;
@@ -177,6 +190,40 @@ pub fn state_hash(state: &GameState) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::push_f64;
+
+    use super::state_hash;
+    use crate::game::{create_coop_game_state, create_game_state};
+
+    /// Wartość policzona z kodu sprzed dopisania per-graczowych zestrzeleń.
+    /// Złote replaye solo są wyrocznią, więc ta stała nie ma prawa się ruszyć.
+    const SOLO_GOLDEN_HASH: u64 = 8075373808404330341;
+
+    #[test]
+    fn coop_hash_distinguishes_kill_allocation() {
+        // Obie sumy per rodzaj są identyczne (1 basic, 1 power) i oba wyniki
+        // punktowe zostają zerowe — różni się wyłącznie to, komu przypisano
+        // które zestrzelenie.
+        let mut a = create_coop_game_state(0, 1, 2);
+        a.players[0].kills.basic = 1;
+        a.players[1].kills.power = 1;
+
+        let mut b = create_coop_game_state(0, 1, 2);
+        b.players[0].kills.power = 1;
+        b.players[1].kills.basic = 1;
+
+        assert_eq!(
+            crate::game::total_kills(&a),
+            crate::game::total_kills(&b),
+            "kontrprzykład wymaga identycznych sum per rodzaj",
+        );
+        assert_ne!(state_hash(&a), state_hash(&b));
+    }
+
+    #[test]
+    fn solo_hash_stays_bitwise_stable() {
+        let state = create_game_state(0, 1);
+        assert_eq!(state_hash(&state), SOLO_GOLDEN_HASH);
+    }
 
     #[test]
     fn canonical_f64_normalizes_both_zero_signs() {
