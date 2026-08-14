@@ -7,7 +7,9 @@ use tank_core::constants::{CLEARED_HOLD_MS, TICK_MS};
 use tank_core::game::{self, GameState, Phase};
 use tank_core::proto::input::{InputDatagram, InputFrame};
 use tank_core::proto::messages::*;
-use tank_core::proto::snapshot::{dynamic_from_state, encode_snapshot, quantize_pos, Snapshot};
+use tank_core::proto::snapshot::{
+    dynamic_from_state, encode_snapshot, powerup_id, quantize_pos, Snapshot, MAX_POWERUPS,
+};
 use tank_core::proto::ErrorCode;
 use tank_core::tank::Kind;
 
@@ -913,11 +915,21 @@ impl Room {
     }
 }
 
+/// Klucze bonusów tak, jak widzi je migawka — ten sam filtr i ten sam limit,
+/// ale bez budowania całego `Dynamic` co tick.
 fn powerup_keys(state: &GameState) -> Vec<(u8, u16, u16)> {
-    dynamic_from_state(state)
+    state
         .powerups
         .iter()
-        .map(|p| (p.kind, quantize_pos(p.x), quantize_pos(p.y)))
+        .filter(|powerup| !powerup.taken)
+        .take(MAX_POWERUPS)
+        .map(|powerup| {
+            (
+                powerup_id(powerup.kind),
+                quantize_pos(powerup.rect.x),
+                quantize_pos(powerup.rect.y),
+            )
+        })
         .collect()
 }
 
@@ -1261,6 +1273,49 @@ mod tests {
         assert!(glosny
             .iter()
             .any(|o| o.bytes[0] == tank_core::proto::S_STATS));
+    }
+
+    #[test]
+    fn bonus_zglasza_pojawienie_i_zniknicie_z_rodzajem_i_pozycja() {
+        use tank_core::geom::Rect;
+        use tank_core::powerup::{Powerup, PowerupKind};
+
+        let mut r = pokoj_w_grze();
+        r.step(0);
+        // Daleko od obu spawnów, żeby nikt go nie podniósł w tym samym ticku.
+        let (x, y) = (40.0, 72.0);
+        r.state_mut().unwrap().powerups.push(Powerup {
+            kind: PowerupKind::Grenade,
+            rect: Rect {
+                x,
+                y,
+                w: tank_core::constants::TANK_PX,
+                h: tank_core::constants::TANK_PX,
+            },
+            taken: false,
+        });
+
+        let pojawienie = r.step(0);
+        assert!(pojawienie.iter().any(|o| matches!(
+            decode_server(&o.bytes),
+            Ok(ServerMessage::Powerup {
+                spawned: true,
+                kind: 1,
+                x: qx,
+                y: qy,
+            }) if qx == quantize_pos(x) && qy == quantize_pos(y)
+        )));
+
+        r.state_mut().unwrap().powerups.clear();
+        let zniknicie = r.step(0);
+        assert!(zniknicie.iter().any(|o| matches!(
+            decode_server(&o.bytes),
+            Ok(ServerMessage::Powerup {
+                spawned: false,
+                kind: 1,
+                ..
+            })
+        )));
     }
 
     #[test]

@@ -121,7 +121,9 @@ fn kind_id(k: Kind) -> u8 {
     }
 }
 
-fn powerup_id(k: PowerupKind) -> u8 {
+/// Identyfikator bonusu w protokole. Publiczny, bo różnicowanie po stronie
+/// serwera musi nazywać bonusy tak samo jak migawka.
+pub fn powerup_id(k: PowerupKind) -> u8 {
     match k {
         PowerupKind::Star => 0,
         PowerupKind::Grenade => 1,
