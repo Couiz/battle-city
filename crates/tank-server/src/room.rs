@@ -573,7 +573,9 @@ impl Room {
 
     pub fn step(&mut self, now_ms: u64) -> Vec<Outbound> {
         let mut out = Vec::new();
-        if self.phase == RoomPhase::Playing {
+        // W holdzie po zaliczeniu planszy klient nie ma czego wysyłać, a hold
+        // trwa dokładnie tyle co granica ciszy — kontrola milczy do StageStart.
+        if self.phase == RoomPhase::Playing && !self.in_cleared_hold() {
             for slot in 0..MAX_SLOTS as u8 {
                 let index = usize::from(slot);
                 if self.attached[index]
@@ -646,6 +648,12 @@ impl Room {
             });
         }
         out
+    }
+
+    fn in_cleared_hold(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.phase == Phase::Cleared)
     }
 
     fn cleared_hold_reached(&self) -> bool {
@@ -1394,6 +1402,33 @@ mod tests {
             })
         )));
         assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_PAUSE));
+    }
+
+    #[test]
+    fn cisza_w_holdzie_po_zaliczeniu_planszy_nikogo_nie_rozlacza() {
+        let mut r = pokoj_w_grze();
+        r.mark_input(0, 0);
+        r.mark_input(1, 0);
+        // Plansza zaliczona — w holdzie klienci nie mają czego wysyłać.
+        {
+            let st = r.state_mut().unwrap();
+            st.spawner.spawned_count = st.spawner.queue.len();
+            st.tanks.retain(|t| t.side == tank_core::tank::Side::Player);
+        }
+
+        let potrzebne = (CLEARED_HOLD_MS / TICK_MS).ceil() as u32;
+        let mut wystartowala = false;
+        for krok in 0..=potrzebne {
+            // Zegar ścienny przekracza granicę ciszy w połowie holdu.
+            let out = r.step(u64::from(krok) * 20);
+            wystartowala |= out
+                .iter()
+                .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START);
+        }
+
+        assert!(wystartowala, "kolejna plansza nie wystartowała po holdzie");
+        assert_eq!(r.phase(), RoomPhase::Playing);
+        assert!(r.is_attached(0) && r.is_attached(1), "hold rozłączył gracza");
     }
 
     #[test]
