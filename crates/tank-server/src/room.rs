@@ -441,6 +441,17 @@ impl Room {
                 delivery: Delivery::Reliable,
                 bytes: encode_server(&self.full_state_for(slot)),
             });
+            // `FullState` nie niesie fazy pokoju, a rozłączenie właśnie tego
+            // gracza wstrzymało grę — bez tego wracający myśli, że gra trwa.
+            if self.phase == RoomPhase::Paused {
+                out.push(Outbound::reliable(
+                    Target::Slot(slot),
+                    &ServerMessage::Pause {
+                        paused: true,
+                        by_slot: slot,
+                    },
+                ));
+            }
             if let Some(stats) = self.emit_stats_if_changed() {
                 out.push(stats);
             }
@@ -1543,6 +1554,30 @@ mod tests {
             o.target == Target::Slot(1)
                 && matches!(decode_server(&o.bytes), Ok(ServerMessage::Full(_)))
         }));
+    }
+
+    #[test]
+    fn reconnect_odtwarza_pauze_wracajacemu_graczowi() {
+        let mut r = pokoj_w_grze();
+        r.mark_disconnected(1, 0);
+
+        let out = r.mark_reconnected(1, 1_000);
+
+        let pelny = out
+            .iter()
+            .position(|o| matches!(decode_server(&o.bytes), Ok(ServerMessage::Full(_))))
+            .expect("brak pełnego stanu");
+        let pauza = out
+            .iter()
+            .position(|o| {
+                o.target == Target::Slot(1)
+                    && matches!(
+                        decode_server(&o.bytes),
+                        Ok(ServerMessage::Pause { paused: true, .. })
+                    )
+            })
+            .expect("wracający gracz nie dostał pauzy");
+        assert!(pauza > pelny, "pauza musi iść po pełnym stanie");
     }
 
     #[test]
