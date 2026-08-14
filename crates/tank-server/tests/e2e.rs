@@ -20,19 +20,19 @@ use wtransport::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, Var
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(5);
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 
-async fn ogranicz<T>(opis: &str, future: impl Future<Output = T>) -> T {
+async fn with_timeout<T>(label: &str, future: impl Future<Output = T>) -> T {
     tokio::time::timeout(NETWORK_TIMEOUT, future)
         .await
-        .unwrap_or_else(|_| panic!("timeout: {opis}"))
+        .unwrap_or_else(|_| panic!("timeout: {label}"))
 }
 
-struct SerwerTestowy {
+struct TestServer {
     running: Running,
     cert_path: PathBuf,
 }
 
-impl SerwerTestowy {
-    fn wstan() -> Self {
+impl TestServer {
+    fn start() -> Self {
         let opts =
             ServerOptions::from_map(|key| (key == "TANK_BIND").then(|| "127.0.0.1:0".to_owned()))
                 .expect("opcje testowego serwera");
@@ -69,13 +69,13 @@ impl SerwerTestowy {
     }
 }
 
-impl Drop for SerwerTestowy {
+impl Drop for TestServer {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.cert_path);
     }
 }
 
-struct Klient {
+struct Client {
     // Endpoint musi żyć co najmniej tak długo jak utworzone przez niego połączenie.
     _endpoint: Endpoint<ClientSide>,
     conn: Connection,
@@ -87,8 +87,8 @@ struct Klient {
     slot: u8,
 }
 
-impl Klient {
-    async fn polacz(addr: SocketAddr, hash: &[u8], token: Option<SessionToken>) -> Klient {
+impl Client {
+    async fn connect(addr: SocketAddr, hash: &[u8], token: Option<SessionToken>) -> Client {
         let digest = wtransport::tls::Sha256Digest::new(
             hash.try_into().expect("hash certyfikatu ma 32 bajty"),
         );
@@ -97,19 +97,19 @@ impl Klient {
             .with_server_certificate_hashes([digest])
             .build();
         let endpoint = Endpoint::client(config).expect("endpoint klienta");
-        let conn = ogranicz(
+        let conn = with_timeout(
             "połączenie WebTransport",
             endpoint.connect(format!("https://{addr}")),
         )
         .await
         .expect("połączenie z serwerem");
-        let opening = ogranicz("otwarcie strumienia dwukierunkowego", conn.open_bi())
+        let opening = with_timeout("otwarcie strumienia dwukierunkowego", conn.open_bi())
             .await
             .expect("utworzenie strumienia dwukierunkowego");
-        let (send, recv) = ogranicz("inicjalizacja strumienia dwukierunkowego", opening)
+        let (send, recv) = with_timeout("inicjalizacja strumienia dwukierunkowego", opening)
             .await
             .expect("inicjalizacja strumienia dwukierunkowego");
-        let mut klient = Klient {
+        let mut client = Client {
             _endpoint: endpoint,
             conn,
             send,
@@ -119,35 +119,35 @@ impl Klient {
             token: [0; 16],
             slot: 0,
         };
-        klient
-            .wyslij(&ClientMessage::Hello {
+        client
+            .send_message(&ClientMessage::Hello {
                 version: PROTOCOL_VERSION,
                 token,
             })
             .await;
-        match klient
-            .czekaj_na("Welcome", |msg| {
+        match client
+            .wait_for("Welcome", |msg| {
                 matches!(msg, ServerMessage::Welcome { .. })
             })
             .await
         {
             ServerMessage::Welcome { token, slot, .. } => {
-                klient.token = token;
-                klient.slot = slot;
+                client.token = token;
+                client.slot = slot;
             }
             _ => unreachable!(),
         }
-        klient
+        client
     }
 
-    async fn wyslij(&mut self, msg: &ClientMessage) {
+    async fn send_message(&mut self, msg: &ClientMessage) {
         let bytes = frame(&encode_client(msg));
-        ogranicz("zapis wiadomości reliable", self.send.write_all(&bytes))
+        with_timeout("zapis wiadomości reliable", self.send.write_all(&bytes))
             .await
             .expect("zapis wiadomości reliable");
     }
 
-    fn wejscie(&self, tick: u32, dir: Option<Dir>, shoot: bool) {
+    fn send_input(&self, tick: u32, dir: Option<Dir>, shoot: bool) {
         let frames = [
             InputFrame { dir, shoot },
             InputFrame { dir, shoot: false },
@@ -158,7 +158,7 @@ impl Klient {
             .expect("wysłanie datagramu wejścia");
     }
 
-    async fn nastepna_bez_timeoutu(&mut self) -> ServerMessage {
+    async fn next_message_untimed(&mut self) -> ServerMessage {
         loop {
             if let Some(payload) = self.reader.next() {
                 return decode_server(&payload).expect("dekodowanie wiadomości serwera");
@@ -175,32 +175,32 @@ impl Klient {
         }
     }
 
-    async fn nastepna(&mut self, opis: &str) -> ServerMessage {
-        ogranicz(opis, self.nastepna_bez_timeoutu()).await
+    async fn next_message(&mut self, label: &str) -> ServerMessage {
+        with_timeout(label, self.next_message_untimed()).await
     }
 
-    async fn czekaj_na(
+    async fn wait_for(
         &mut self,
-        opis: &str,
+        label: &str,
         pred: impl Fn(&ServerMessage) -> bool,
     ) -> ServerMessage {
-        ogranicz(opis, async {
+        with_timeout(label, async {
             for _ in 0..256 {
-                let msg = self.nastepna_bez_timeoutu().await;
+                let msg = self.next_message_untimed().await;
                 if pred(&msg) {
                     return msg;
                 }
                 if let ServerMessage::Error { code } = msg {
-                    panic!("błąd serwera {code} podczas oczekiwania na {opis}");
+                    panic!("błąd serwera {code} podczas oczekiwania na {label}");
                 }
             }
-            panic!("za dużo wiadomości pośrednich podczas oczekiwania na {opis}");
+            panic!("za dużo wiadomości pośrednich podczas oczekiwania na {label}");
         })
         .await
     }
 
-    async fn czekaj_na_migawke(&self, opis: &str, pred: impl Fn(&Snapshot) -> bool) -> Snapshot {
-        ogranicz(opis, async {
+    async fn wait_for_snapshot(&self, label: &str, pred: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        with_timeout(label, async {
             for _ in 0..256 {
                 let datagram = self
                     .conn
@@ -221,23 +221,23 @@ impl Klient {
                     return snapshot;
                 }
             }
-            panic!("za dużo datagramów podczas oczekiwania na {opis}");
+            panic!("za dużo datagramów podczas oczekiwania na {label}");
         })
         .await
     }
 
-    fn rozlacz(self) {
+    fn disconnect(self) {
         self.conn
             .close(VarInt::from_u32(0), b"test rozlaczenia klienta");
     }
 }
 
-async fn zaloz_pokoj(server: &SerwerTestowy) -> (Klient, Klient, RoomCodeBytes) {
-    let mut a = Klient::polacz(server.addr(), server.hash(), None).await;
-    a.wyslij(&ClientMessage::CreateRoom { stage_index: 0 })
+async fn open_room(server: &TestServer) -> (Client, Client, RoomCodeBytes) {
+    let mut a = Client::connect(server.addr(), server.hash(), None).await;
+    a.send_message(&ClientMessage::CreateRoom { stage_index: 0 })
         .await;
     let code = match a
-        .czekaj_na("utworzenie pokoju", |msg| {
+        .wait_for("utworzenie pokoju", |msg| {
             matches!(msg, ServerMessage::Room { peers: 1, .. })
         })
         .await
@@ -246,10 +246,10 @@ async fn zaloz_pokoj(server: &SerwerTestowy) -> (Klient, Klient, RoomCodeBytes) 
         other => panic!("niepoprawna odpowiedź CreateRoom: {other:?}"),
     };
 
-    let mut b = Klient::polacz(server.addr(), server.hash(), None).await;
-    b.wyslij(&ClientMessage::JoinRoom { code }).await;
+    let mut b = Client::connect(server.addr(), server.hash(), None).await;
+    b.send_message(&ClientMessage::JoinRoom { code }).await;
     let room_b = b
-        .czekaj_na("dołączenie drugiego gracza", |msg| {
+        .wait_for("dołączenie drugiego gracza", |msg| {
             matches!(msg, ServerMessage::Room { peers: 2, .. })
         })
         .await;
@@ -262,7 +262,7 @@ async fn zaloz_pokoj(server: &SerwerTestowy) -> (Klient, Klient, RoomCodeBytes) 
             ..
         } if joined == code
     ));
-    let room_a = a.nastepna("aktualizacja pokoju założyciela").await;
+    let room_a = a.next_message("aktualizacja pokoju założyciela").await;
     assert!(matches!(
         room_a,
         ServerMessage::Room {
@@ -272,7 +272,7 @@ async fn zaloz_pokoj(server: &SerwerTestowy) -> (Klient, Klient, RoomCodeBytes) 
             ..
         } if joined == code
     ));
-    let joined_a = a.nastepna("powiadomienie założyciela o peerze").await;
+    let joined_a = a.next_message("powiadomienie założyciela o peerze").await;
     assert!(matches!(
         joined_a,
         ServerMessage::Peer {
@@ -281,9 +281,9 @@ async fn zaloz_pokoj(server: &SerwerTestowy) -> (Klient, Klient, RoomCodeBytes) 
         }
     ));
 
-    a.wyslij(&ClientMessage::SetStage { stage_index: 0 }).await;
+    a.send_message(&ClientMessage::SetStage { stage_index: 0 }).await;
     for (client, expected_slot) in [(&mut a, 0), (&mut b, 1)] {
-        let room = client.nastepna("Room po SetStage").await;
+        let room = client.next_message("Room po SetStage").await;
         assert!(matches!(
             room,
             ServerMessage::Room {
@@ -297,11 +297,11 @@ async fn zaloz_pokoj(server: &SerwerTestowy) -> (Klient, Klient, RoomCodeBytes) 
     (a, b, code)
 }
 
-async fn wystartuj(a: &mut Klient, b: &mut Klient) {
-    a.wyslij(&ClientMessage::Start).await;
-    for klient in [a, b] {
-        let start = klient
-            .czekaj_na("StageStart", |msg| {
+async fn start_stage(a: &mut Client, b: &mut Client) {
+    a.send_message(&ClientMessage::Start).await;
+    for client in [a, b] {
+        let start = client
+            .wait_for("StageStart", |msg| {
                 matches!(msg, ServerMessage::StageStart { .. })
             })
             .await;
@@ -312,8 +312,8 @@ async fn wystartuj(a: &mut Klient, b: &mut Klient) {
                 tick: 0
             }
         ));
-        let full = klient
-            .czekaj_na("pełny stan po starcie", |msg| {
+        let full = client
+            .wait_for("pełny stan po starcie", |msg| {
                 matches!(msg, ServerMessage::Full(_))
             })
             .await;
@@ -337,7 +337,7 @@ async fn wystartuj(a: &mut Klient, b: &mut Klient) {
     }
 }
 
-async fn w_ramach_testu(future: impl Future<Output = ()>) {
+async fn within_test_timeout(future: impl Future<Output = ()>) {
     tokio::time::timeout(TEST_TIMEOUT, future)
         .await
         .expect("test e2e przekroczył 20 s");
@@ -345,15 +345,15 @@ async fn w_ramach_testu(future: impl Future<Output = ()>) {
 
 #[tokio::test]
 async fn dwoje_graczy_gra_razem_przez_prawdziwy_webtransport() {
-    w_ramach_testu(async {
-        let server = SerwerTestowy::wstan();
-        let (mut a, mut b, _) = zaloz_pokoj(&server).await;
-        wystartuj(&mut a, &mut b).await;
+    within_test_timeout(async {
+        let server = TestServer::start();
+        let (mut a, mut b, _) = open_room(&server).await;
+        start_stage(&mut a, &mut b).await;
 
         for tick in 0..60 {
-            a.wejscie(tick, Some(Dir::Up), tick == 10);
-            b.wejscie(tick, Some(Dir::Up), false);
-            ogranicz(
+            a.send_input(tick, Some(Dir::Up), tick == 10);
+            b.send_input(tick, Some(Dir::Up), false);
+            with_timeout(
                 "krok wejścia",
                 tokio::time::sleep(Duration::from_millis(16)),
             )
@@ -361,7 +361,7 @@ async fn dwoje_graczy_gra_razem_przez_prawdziwy_webtransport() {
         }
 
         let snapshot = a
-            .czekaj_na_migawke("ruch obu graczy w migawce", |snapshot| {
+            .wait_for_snapshot("ruch obu graczy w migawce", |snapshot| {
                 let players: Vec<_> = snapshot
                     .dynamic
                     .tanks
@@ -386,15 +386,15 @@ async fn dwoje_graczy_gra_razem_przez_prawdziwy_webtransport() {
 
 #[tokio::test]
 async fn pauza_dociera_do_obu_graczy() {
-    w_ramach_testu(async {
-        let server = SerwerTestowy::wstan();
-        let (mut a, mut b, _) = zaloz_pokoj(&server).await;
-        wystartuj(&mut a, &mut b).await;
+    within_test_timeout(async {
+        let server = TestServer::start();
+        let (mut a, mut b, _) = open_room(&server).await;
+        start_stage(&mut a, &mut b).await;
 
-        b.wyslij(&ClientMessage::TogglePause).await;
-        for klient in [&mut a, &mut b] {
-            let pause = klient
-                .czekaj_na("pauza gracza 2", |msg| {
+        b.send_message(&ClientMessage::TogglePause).await;
+        for client in [&mut a, &mut b] {
+            let pause = client
+                .wait_for("pauza gracza 2", |msg| {
                     matches!(
                         msg,
                         ServerMessage::Pause {
@@ -418,15 +418,15 @@ async fn pauza_dociera_do_obu_graczy() {
 
 #[tokio::test]
 async fn powrot_z_tokenem_przywraca_miejsce_i_pelny_stan() {
-    w_ramach_testu(async {
-        let server = SerwerTestowy::wstan();
-        let (mut a, mut b, _) = zaloz_pokoj(&server).await;
-        wystartuj(&mut a, &mut b).await;
+    within_test_timeout(async {
+        let server = TestServer::start();
+        let (mut a, mut b, _) = open_room(&server).await;
+        start_stage(&mut a, &mut b).await;
 
         let token = b.token;
-        b.rozlacz();
+        b.disconnect();
         let disconnected = a
-            .czekaj_na("rozłączenie gracza 2", |msg| {
+            .wait_for("rozłączenie gracza 2", |msg| {
                 matches!(
                     msg,
                     ServerMessage::Peer {
@@ -444,11 +444,11 @@ async fn powrot_z_tokenem_przywraca_miejsce_i_pelny_stan() {
             }
         ));
 
-        let mut b2 = Klient::polacz(server.addr(), server.hash(), Some(token)).await;
+        let mut b2 = Client::connect(server.addr(), server.hash(), Some(token)).await;
         assert_eq!(b2.slot, 1);
         assert_eq!(b2.token, token);
         let full = b2
-            .czekaj_na("pełny stan po reconnect", |msg| {
+            .wait_for("pełny stan po reconnect", |msg| {
                 matches!(msg, ServerMessage::Full(_))
             })
             .await;
@@ -458,7 +458,7 @@ async fn powrot_z_tokenem_przywraca_miejsce_i_pelny_stan() {
                 if state.stats.len() == 2 && state.stats.iter().all(|stats| stats.connected)
         ));
         let reconnected = a
-            .czekaj_na("powiadomienie o reconnect", |msg| {
+            .wait_for("powiadomienie o reconnect", |msg| {
                 matches!(
                     msg,
                     ServerMessage::Peer {
@@ -481,8 +481,8 @@ async fn powrot_z_tokenem_przywraca_miejsce_i_pelny_stan() {
 
 #[tokio::test]
 async fn niezgodna_wersja_protokolu_jest_odrzucana() {
-    w_ramach_testu(async {
-        let server = SerwerTestowy::wstan();
+    within_test_timeout(async {
+        let server = TestServer::start();
         let digest = wtransport::tls::Sha256Digest::new(
             server
                 .hash()
@@ -494,19 +494,19 @@ async fn niezgodna_wersja_protokolu_jest_odrzucana() {
             .with_server_certificate_hashes([digest])
             .build();
         let endpoint = Endpoint::client(config).expect("endpoint klienta");
-        let conn = ogranicz(
+        let conn = with_timeout(
             "połączenie klienta ze złą wersją",
             endpoint.connect(format!("https://{}", server.addr())),
         )
         .await
         .expect("połączenie klienta ze złą wersją");
-        let opening = ogranicz("otwarcie strumienia", conn.open_bi())
+        let opening = with_timeout("otwarcie strumienia", conn.open_bi())
             .await
             .expect("utworzenie strumienia");
-        let (mut send, recv) = ogranicz("inicjalizacja strumienia", opening)
+        let (mut send, recv) = with_timeout("inicjalizacja strumienia", opening)
             .await
             .expect("inicjalizacja strumienia");
-        ogranicz(
+        with_timeout(
             "wysłanie Hello ze złą wersją",
             send.write_all(&frame(&encode_client(&ClientMessage::Hello {
                 version: PROTOCOL_VERSION + 1,
@@ -516,7 +516,7 @@ async fn niezgodna_wersja_protokolu_jest_odrzucana() {
         .await
         .expect("wysłanie Hello ze złą wersją");
 
-        let mut klient = Klient {
+        let mut client = Client {
             _endpoint: endpoint,
             conn,
             send,
@@ -527,7 +527,7 @@ async fn niezgodna_wersja_protokolu_jest_odrzucana() {
             slot: 0,
         };
         assert!(matches!(
-            klient.nastepna("VersionMismatch").await,
+            client.next_message("VersionMismatch").await,
             ServerMessage::Error { code } if code == ErrorCode::VersionMismatch.as_u8()
         ));
     })

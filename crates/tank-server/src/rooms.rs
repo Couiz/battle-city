@@ -341,13 +341,13 @@ mod tests {
     #[test]
     fn sweep_usuwa_pokoj_bez_drugiego_gracza_po_ttl() {
         let mut reg = Registry::new(1);
-        let osamotniony = reg.create(0, 0);
-        let pelny = reg.create(0, 0);
-        reg.join(pelny, 0);
-        let usuniete = reg.sweep(600_001, 600_000);
-        assert_eq!(usuniete, vec![osamotniony]);
+        let solo = reg.create(0, 0);
+        let full = reg.create(0, 0);
+        reg.join(full, 0);
+        let removed = reg.sweep(600_001, 600_000);
+        assert_eq!(removed, vec![solo]);
         assert_eq!(reg.len(), 1);
-        assert!(reg.get_mut(pelny).is_some());
+        assert!(reg.get_mut(full).is_some());
     }
 
     #[test]

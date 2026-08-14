@@ -582,11 +582,11 @@ mod tests {
     use tank_core::proto::{ErrorCode, PROTOCOL_VERSION};
     use tokio::sync::mpsc;
 
-    struct Klient {
+    struct Client {
         rx: mpsc::Receiver<Egress>,
     }
 
-    fn podlacz(hub: &mut Hub, id: u64, now_ms: u64) -> Klient {
+    fn connect(hub: &mut Hub, id: u64, now_ms: u64) -> Client {
         let (tx, rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
         hub.handle(HubCommand::Connect { id, egress: tx }, now_ms);
         hub.handle(
@@ -599,10 +599,10 @@ mod tests {
             },
             now_ms,
         );
-        Klient { rx }
+        Client { rx }
     }
 
-    fn podlacz_z_tokenem(hub: &mut Hub, id: u64, token: SessionToken, now_ms: u64) -> Klient {
+    fn connect_with_token(hub: &mut Hub, id: u64, token: SessionToken, now_ms: u64) -> Client {
         let (tx, rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
         hub.handle(HubCommand::Connect { id, egress: tx }, now_ms);
         hub.handle(
@@ -615,12 +615,12 @@ mod tests {
             },
             now_ms,
         );
-        Klient { rx }
+        Client { rx }
     }
 
     // `Egress::Reliable` zawiera pełną ramkę strumienia; fixture zdejmuje
     // prefiks długości, zanim przekaże ładunek do dekodera wiadomości.
-    fn dekoduj_pewna(bytes: &[u8]) -> Option<ServerMessage> {
+    fn decode_reliable(bytes: &[u8]) -> Option<ServerMessage> {
         let [hi, lo, payload @ ..] = bytes else {
             return None;
         };
@@ -630,12 +630,12 @@ mod tests {
             .flatten()
     }
 
-    fn odbierz(k: &mut Klient) -> Vec<ServerMessage> {
+    fn receive(k: &mut Client) -> Vec<ServerMessage> {
         let mut out = Vec::new();
         while let Ok(e) = k.rx.try_recv() {
             match e {
                 Egress::Reliable(bytes) => {
-                    if let Some(msg) = dekoduj_pewna(&bytes) {
+                    if let Some(msg) = decode_reliable(&bytes) {
                         out.push(msg);
                     }
                 }
@@ -650,7 +650,7 @@ mod tests {
         out
     }
 
-    fn kod_z(msgs: &[ServerMessage]) -> RoomCodeBytes {
+    fn room_code_from(msgs: &[ServerMessage]) -> RoomCodeBytes {
         msgs.iter()
             .find_map(|m| match m {
                 ServerMessage::Room { code, .. } => Some(*code),
@@ -659,7 +659,7 @@ mod tests {
             .expect("brak wiadomości Room")
     }
 
-    fn welcome_z(msgs: &[ServerMessage]) -> (SessionToken, u8) {
+    fn welcome_from(msgs: &[ServerMessage]) -> (SessionToken, u8) {
         msgs.iter()
             .find_map(|m| match m {
                 ServerMessage::Welcome { token, slot, .. } => Some((*token, *slot)),
@@ -668,9 +668,9 @@ mod tests {
             .expect("brak wiadomości Welcome")
     }
 
-    fn rozpocznij_pokoj(hub: &mut Hub) -> (Klient, Klient, RoomCode, SessionToken) {
-        let mut a = podlacz(hub, 1, 0);
-        let _ = odbierz(&mut a);
+    fn start_room(hub: &mut Hub) -> (Client, Client, RoomCode, SessionToken) {
+        let mut a = connect(hub, 1, 0);
+        let _ = receive(&mut a);
         hub.handle(
             HubCommand::Reliable {
                 id: 1,
@@ -678,10 +678,10 @@ mod tests {
             },
             0,
         );
-        let code_bytes = kod_z(&odbierz(&mut a));
+        let code_bytes = room_code_from(&receive(&mut a));
         let code = RoomCode::parse(&code_bytes).unwrap();
-        let mut b = podlacz(hub, 2, 0);
-        let (token_b, _) = welcome_z(&odbierz(&mut b));
+        let mut b = connect(hub, 2, 0);
+        let (token_b, _) = welcome_from(&receive(&mut b));
         hub.handle(
             HubCommand::Reliable {
                 id: 2,
@@ -696,15 +696,15 @@ mod tests {
             },
             0,
         );
-        let _ = (odbierz(&mut a), odbierz(&mut b));
+        let _ = (receive(&mut a), receive(&mut b));
         (a, b, code, token_b)
     }
 
     #[test]
     fn handshake_daje_welcome_z_tokenem() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let mut a = podlacz(&mut hub, 1, 0);
-        let msgs = odbierz(&mut a);
+        let mut a = connect(&mut hub, 1, 0);
+        let msgs = receive(&mut a);
         assert!(
             matches!(msgs.first(), Some(ServerMessage::Welcome { version, .. }) if *version == PROTOCOL_VERSION)
         );
@@ -725,20 +725,20 @@ mod tests {
             },
             0,
         );
-        let mut widziano_blad = false;
-        let mut widziano_close = false;
+        let mut saw_error = false;
+        let mut saw_close = false;
         while let Ok(e) = rx.try_recv() {
             match e {
                 Egress::Reliable(b) => {
-                    if let Some(ServerMessage::Error { code }) = dekoduj_pewna(&b) {
-                        widziano_blad = code == ErrorCode::VersionMismatch.as_u8();
+                    if let Some(ServerMessage::Error { code }) = decode_reliable(&b) {
+                        saw_error = code == ErrorCode::VersionMismatch.as_u8();
                     }
                 }
-                Egress::Close => widziano_close = true,
+                Egress::Close => saw_close = true,
                 _ => {}
             }
         }
-        assert!(widziano_blad && widziano_close);
+        assert!(saw_error && saw_close);
     }
 
     #[test]
@@ -768,8 +768,8 @@ mod tests {
         }
 
         assert_eq!(hub.rooms_len(), 0);
-        let mut klient = Klient { rx };
-        let msgs = odbierz(&mut klient);
+        let mut client = Client { rx };
+        let msgs = receive(&mut client);
         assert!(!msgs.iter().any(|msg| matches!(
             msg,
             ServerMessage::Welcome { .. } | ServerMessage::Room { .. }
@@ -800,8 +800,8 @@ mod tests {
         }
 
         assert_eq!(hub.rooms_len(), 0);
-        let mut klient = Klient { rx };
-        let msgs = odbierz(&mut klient);
+        let mut client = Client { rx };
+        let msgs = receive(&mut client);
         assert!(!msgs.iter().any(|msg| matches!(
             msg,
             ServerMessage::Welcome { .. } | ServerMessage::Room { .. }
@@ -811,8 +811,8 @@ mod tests {
     #[test]
     fn create_room_waliduje_gorna_granice_stage_index() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let mut klient = podlacz(&mut hub, 1, 0);
-        let _ = odbierz(&mut klient);
+        let mut client = connect(&mut hub, 1, 0);
+        let _ = receive(&mut client);
 
         hub.handle(
             HubCommand::Reliable {
@@ -824,7 +824,7 @@ mod tests {
             0,
         );
         assert_eq!(hub.rooms_len(), 0);
-        assert!(odbierz(&mut klient).iter().any(
+        assert!(receive(&mut client).iter().any(
             |msg| matches!(msg, ServerMessage::Error { code } if *code == ErrorCode::BadRequest.as_u8())
         ));
 
@@ -843,8 +843,8 @@ mod tests {
     #[test]
     fn set_stage_z_nadmiarowym_bajtem_jest_terminalny_i_bez_skutkow() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let mut client = podlacz(&mut hub, 1, 0);
-        let _ = odbierz(&mut client);
+        let mut client = connect(&mut hub, 1, 0);
+        let _ = receive(&mut client);
         hub.handle(
             HubCommand::Reliable {
                 id: 1,
@@ -852,7 +852,7 @@ mod tests {
             },
             0,
         );
-        let code = RoomCode::parse(&kod_z(&odbierz(&mut client))).unwrap();
+        let code = RoomCode::parse(&room_code_from(&receive(&mut client))).unwrap();
         let mut malformed = encode_client(&ClientMessage::SetStage { stage_index: 7 });
         malformed.push(0);
 
@@ -871,7 +871,7 @@ mod tests {
             match egress {
                 Egress::Reliable(bytes) => {
                     saw_bad_request |= matches!(
-                        dekoduj_pewna(&bytes),
+                        decode_reliable(&bytes),
                         Some(ServerMessage::Error { code })
                             if code == ErrorCode::BadRequest.as_u8()
                     );
@@ -922,11 +922,11 @@ mod tests {
             0,
         );
 
-        let mut widziano_close = false;
+        let mut saw_close = false;
         while let Ok(egress) = rx.try_recv() {
-            widziano_close |= matches!(egress, Egress::Close);
+            saw_close |= matches!(egress, Egress::Close);
         }
-        assert!(widziano_close, "kolejka musi zachować miejsce na Close");
+        assert!(saw_close, "kolejka musi zachować miejsce na Close");
 
         hub.handle(
             HubCommand::Reliable {
@@ -941,7 +941,7 @@ mod tests {
     #[test]
     fn dwoje_graczy_trafia_do_jednego_pokoju() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let mut a = podlacz(&mut hub, 1, 0);
+        let mut a = connect(&mut hub, 1, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 1,
@@ -949,9 +949,9 @@ mod tests {
             },
             0,
         );
-        let code = kod_z(&odbierz(&mut a));
+        let code = room_code_from(&receive(&mut a));
 
-        let mut b = podlacz(&mut hub, 2, 0);
+        let mut b = connect(&mut hub, 2, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 2,
@@ -959,12 +959,12 @@ mod tests {
             },
             0,
         );
-        let msgs = odbierz(&mut b);
+        let msgs = receive(&mut b);
         assert!(msgs
             .iter()
             .any(|m| matches!(m, ServerMessage::Room { peers: 2, .. })));
         // Założyciel dostaje informację o dołączeniu.
-        assert!(odbierz(&mut a).iter().any(|m| matches!(
+        assert!(receive(&mut a).iter().any(|m| matches!(
             m,
             ServerMessage::Peer {
                 event: PeerEvent::Joined,
@@ -976,8 +976,8 @@ mod tests {
     #[test]
     fn room_po_joinie_i_set_stage_zawsze_niesie_slot_odbiorcy() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let mut host = podlacz(&mut hub, 1, 0);
-        let _ = odbierz(&mut host);
+        let mut host = connect(&mut hub, 1, 0);
+        let _ = receive(&mut host);
         hub.handle(
             HubCommand::Reliable {
                 id: 1,
@@ -985,8 +985,8 @@ mod tests {
             },
             0,
         );
-        let created = odbierz(&mut host);
-        let code = kod_z(&created);
+        let created = receive(&mut host);
+        let code = room_code_from(&created);
         assert!(created.iter().any(|msg| matches!(
             msg,
             ServerMessage::Room {
@@ -996,8 +996,8 @@ mod tests {
             }
         )));
 
-        let mut guest = podlacz(&mut hub, 2, 0);
-        let _ = odbierz(&mut guest);
+        let mut guest = connect(&mut hub, 2, 0);
+        let _ = receive(&mut guest);
         hub.handle(
             HubCommand::Reliable {
                 id: 2,
@@ -1005,8 +1005,8 @@ mod tests {
             },
             0,
         );
-        let host_after_join = odbierz(&mut host);
-        let guest_after_join = odbierz(&mut guest);
+        let host_after_join = receive(&mut host);
+        let guest_after_join = receive(&mut guest);
         assert!(host_after_join.iter().any(|msg| matches!(
             msg,
             ServerMessage::Room {
@@ -1032,7 +1032,7 @@ mod tests {
             1,
         );
         for (recipient, expected_slot) in [(&mut host, 0), (&mut guest, 1)] {
-            let messages = odbierz(recipient);
+            let messages = receive(recipient);
             assert!(messages.iter().any(|msg| matches!(
                 msg,
                 ServerMessage::Room {
@@ -1048,7 +1048,7 @@ mod tests {
     #[test]
     fn dolaczenie_do_nieistniejacego_pokoju_zwraca_blad() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let mut a = podlacz(&mut hub, 1, 0);
+        let mut a = connect(&mut hub, 1, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 1,
@@ -1056,7 +1056,7 @@ mod tests {
             },
             0,
         );
-        assert!(odbierz(&mut a).iter().any(
+        assert!(receive(&mut a).iter().any(
             |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomNotFound.as_u8())
         ));
     }
@@ -1064,7 +1064,7 @@ mod tests {
     #[test]
     fn trzeci_gracz_dostaje_room_full() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let mut a = podlacz(&mut hub, 1, 0);
+        let mut a = connect(&mut hub, 1, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 1,
@@ -1072,8 +1072,8 @@ mod tests {
             },
             0,
         );
-        let code = kod_z(&odbierz(&mut a));
-        let mut b = podlacz(&mut hub, 2, 0);
+        let code = room_code_from(&receive(&mut a));
+        let mut b = connect(&mut hub, 2, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 2,
@@ -1081,9 +1081,9 @@ mod tests {
             },
             0,
         );
-        let _ = odbierz(&mut b);
+        let _ = receive(&mut b);
         // Trzeci klient trafia na komplet.
-        let mut c = podlacz(&mut hub, 3, 0);
+        let mut c = connect(&mut hub, 3, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 3,
@@ -1091,7 +1091,7 @@ mod tests {
             },
             0,
         );
-        assert!(odbierz(&mut c).iter().any(
+        assert!(receive(&mut c).iter().any(
             |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomFull.as_u8())
         ));
     }
@@ -1099,7 +1099,7 @@ mod tests {
     #[test]
     fn step_rozsyla_migawki_obu_graczom() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let mut a = podlacz(&mut hub, 1, 0);
+        let mut a = connect(&mut hub, 1, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 1,
@@ -1107,8 +1107,8 @@ mod tests {
             },
             0,
         );
-        let code = kod_z(&odbierz(&mut a));
-        let mut b = podlacz(&mut hub, 2, 0);
+        let code = room_code_from(&receive(&mut a));
+        let mut b = connect(&mut hub, 2, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 2,
@@ -1123,12 +1123,12 @@ mod tests {
             },
             0,
         );
-        let _ = (odbierz(&mut a), odbierz(&mut b));
+        let _ = (receive(&mut a), receive(&mut b));
 
         for _ in 0..4 {
             hub.step(0);
         }
-        let liczba = |k: &mut Klient| {
+        let count_snapshots = |k: &mut Client| {
             let mut n = 0;
             while let Ok(e) = k.rx.try_recv() {
                 if let Egress::Datagram(b) = e {
@@ -1139,14 +1139,14 @@ mod tests {
             }
             n
         };
-        assert_eq!(liczba(&mut a), 2);
-        assert_eq!(liczba(&mut b), 2);
+        assert_eq!(count_snapshots(&mut a), 2);
+        assert_eq!(count_snapshots(&mut b), 2);
     }
 
     #[test]
     fn limit_tempa_odrzuca_powodz_datagramow() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let _a = podlacz(&mut hub, 1, 0);
+        let _a = connect(&mut hub, 1, 0);
         let dg = tank_core::proto::input::encode_input(&tank_core::proto::input::InputDatagram {
             tick: 0,
             frames: [tank_core::proto::input::InputFrame::default();
@@ -1170,7 +1170,7 @@ mod tests {
     #[test]
     fn znieksztalcony_datagram_nie_wywraca_huba() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let _a = podlacz(&mut hub, 1, 0);
+        let _a = connect(&mut hub, 1, 0);
         hub.handle(
             HubCommand::Datagram {
                 id: 1,
@@ -1194,7 +1194,7 @@ mod tests {
         let opts =
             ServerOptions::from_map(|k| (k == "TANK_ROOM_TTL_MS").then(|| "1000".into())).unwrap();
         let mut hub = Hub::new(opts, 1);
-        let mut a = podlacz(&mut hub, 1, 0);
+        let mut a = connect(&mut hub, 1, 0);
         hub.handle(
             HubCommand::Reliable {
                 id: 1,
@@ -1202,11 +1202,11 @@ mod tests {
             },
             0,
         );
-        let _ = odbierz(&mut a);
+        let _ = receive(&mut a);
         assert_eq!(hub.rooms_len(), 1);
         hub.step(2000);
         assert_eq!(hub.rooms_len(), 0);
-        assert!(odbierz(&mut a).iter().any(
+        assert!(receive(&mut a).iter().any(
             |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomClosed.as_u8())
         ));
     }
@@ -1214,10 +1214,10 @@ mod tests {
     #[test]
     fn disconnect_zachowuje_token_a_reconnect_wraca_na_dokladny_slot() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let (mut a, _b, code, token_b) = rozpocznij_pokoj(&mut hub);
+        let (mut a, _b, code, token_b) = start_room(&mut hub);
         hub.handle(HubCommand::Disconnect { id: 2 }, 10);
         assert_eq!(hub.registry.reconnect(token_b), Some((code, 1)));
-        let disconnected = odbierz(&mut a);
+        let disconnected = receive(&mut a);
         assert!(disconnected.iter().any(|m| matches!(
             m,
             ServerMessage::Peer {
@@ -1226,8 +1226,8 @@ mod tests {
             }
         )));
 
-        let mut returned = podlacz_z_tokenem(&mut hub, 22, token_b, 59_999);
-        let msgs = odbierz(&mut returned);
+        let mut returned = connect_with_token(&mut hub, 22, token_b, 59_999);
+        let msgs = receive(&mut returned);
         assert!(msgs.iter().any(|m| matches!(
             m,
             ServerMessage::Welcome { token, slot: 1, .. } if *token == token_b
@@ -1249,15 +1249,15 @@ mod tests {
     #[test]
     fn ten_sam_token_terminalnie_zastepuje_aktywna_sesje() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let (_a, mut old, code, token_b) = rozpocznij_pokoj(&mut hub);
-        let mut replacement = podlacz_z_tokenem(&mut hub, 22, token_b, 100);
+        let (_a, mut old, code, token_b) = start_room(&mut hub);
+        let mut replacement = connect_with_token(&mut hub, 22, token_b, 100);
         let mut old_closed = false;
         while let Ok(egress) = old.rx.try_recv() {
             old_closed |= matches!(egress, Egress::Close);
         }
         assert!(old_closed);
-        let msgs = odbierz(&mut replacement);
-        assert_eq!(welcome_z(&msgs), (token_b, 1));
+        let msgs = receive(&mut replacement);
+        assert_eq!(welcome_from(&msgs), (token_b, 1));
         assert_eq!(hub.seats.get(&code).unwrap()[1], Some(22));
         assert!(hub
             .sessions
@@ -1272,11 +1272,11 @@ mod tests {
     #[test]
     fn gone_na_granicy_blokuje_pozny_reconnect() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let (mut a, _b, code, token_b) = rozpocznij_pokoj(&mut hub);
+        let (mut a, _b, code, token_b) = start_room(&mut hub);
         hub.handle(HubCommand::Disconnect { id: 2 }, 0);
-        let _ = odbierz(&mut a);
+        let _ = receive(&mut a);
         hub.step(60_000);
-        assert!(odbierz(&mut a).iter().any(|m| matches!(
+        assert!(receive(&mut a).iter().any(|m| matches!(
             m,
             ServerMessage::Peer {
                 slot: 1,
@@ -1284,8 +1284,8 @@ mod tests {
             }
         )));
 
-        let mut late = podlacz_z_tokenem(&mut hub, 22, token_b, 60_000);
-        let (_, slot) = welcome_z(&odbierz(&mut late));
+        let mut late = connect_with_token(&mut hub, 22, token_b, 60_000);
+        let (_, slot) = welcome_from(&receive(&mut late));
         assert_eq!(slot, 0, "późny token nie może odzyskać slotu 1");
         assert_eq!(hub.seats.get(&code).unwrap()[1], None);
     }
@@ -1301,7 +1301,7 @@ mod tests {
             });
 
         let mut hub = Hub::new(opts.clone(), 1);
-        let (mut a, _b, _code, _) = rozpocznij_pokoj(&mut hub);
+        let (mut a, _b, _code, _) = start_room(&mut hub);
         hub.handle(
             HubCommand::Datagram {
                 id: 1,
@@ -1317,7 +1317,7 @@ mod tests {
             3_001,
         );
         hub.step(3_001);
-        assert!(odbierz(&mut a).iter().any(|m| matches!(
+        assert!(receive(&mut a).iter().any(|m| matches!(
             m,
             ServerMessage::Peer {
                 slot: 1,
@@ -1326,7 +1326,7 @@ mod tests {
         )));
 
         let mut hub = Hub::new(opts, 2);
-        let (_a, _b, code, _) = rozpocznij_pokoj(&mut hub);
+        let (_a, _b, code, _) = start_room(&mut hub);
         hub.handle(
             HubCommand::Datagram {
                 id: 1,
@@ -1351,7 +1351,7 @@ mod tests {
     #[test]
     fn osierocony_pokoj_jest_sprzatany_dokladnie_po_grace() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let (_a, _b, _code, _) = rozpocznij_pokoj(&mut hub);
+        let (_a, _b, _code, _) = start_room(&mut hub);
         hub.handle(HubCommand::Disconnect { id: 1 }, 10);
         hub.handle(HubCommand::Disconnect { id: 2 }, 20);
         hub.step(60_019);
@@ -1364,7 +1364,7 @@ mod tests {
     #[test]
     fn continue_solo_uniewaznia_token_nieobecnego_i_wznawia_pokoj() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
-        let (_a, _b, code, token_b) = rozpocznij_pokoj(&mut hub);
+        let (_a, _b, code, token_b) = start_room(&mut hub);
         hub.handle(HubCommand::Disconnect { id: 2 }, 0);
         hub.step(60_000);
         hub.handle(

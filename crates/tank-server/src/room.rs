@@ -85,28 +85,28 @@ impl InputBuffer {
             let tick = dg.tick.wrapping_sub(i as u32);
             // Numery ticków są numerami seryjnymi modulo 2^32. Rzutowanie
             // różnicy na i32 daje porządek w uzgodnionym półzakresie.
-            let od_serwera = tick.wrapping_sub(server_tick) as i32;
-            let z_przyszlosci = od_serwera > INPUT_LEAD as i32;
-            let za_stare = od_serwera <= -(INPUT_RING as i32);
-            let juz_uzyte = self
+            let offset_from_server = tick.wrapping_sub(server_tick) as i32;
+            let too_far_ahead = offset_from_server > INPUT_LEAD as i32;
+            let too_old = offset_from_server <= -(INPUT_RING as i32);
+            let already_applied = self
                 .last_applied
                 .is_some_and(|last| tick.wrapping_sub(last) as i32 <= 0);
-            if z_przyszlosci || za_stare || juz_uzyte {
+            if too_far_ahead || too_old || already_applied {
                 continue;
             }
 
-            let kandydat = BufferedInput {
+            let candidate = BufferedInput {
                 tick,
                 rank: i as u8,
                 frame: *frame,
             };
             let cell = &mut self.ring[(tick as usize) % INPUT_RING];
-            let zastapic = match *cell {
-                Some(obecne) if obecne.tick == tick => kandydat.rank < obecne.rank,
+            let replace = match *cell {
+                Some(current) if current.tick == tick => candidate.rank < current.rank,
                 _ => true,
             };
-            if zastapic {
-                *cell = Some(kandydat);
+            if replace {
+                *cell = Some(candidate);
             }
         }
     }
@@ -257,7 +257,7 @@ impl Room {
     }
 
     pub fn on_client(&mut self, slot: u8, msg: ClientMessage, now_ms: u64) -> Vec<Outbound> {
-        let blad = |code: ErrorCode| {
+        let error_reply = |code: ErrorCode| {
             vec![Outbound::reliable(
                 Target::Slot(slot),
                 &ServerMessage::Error { code: code.as_u8() },
@@ -266,23 +266,23 @@ impl Room {
         match msg {
             ClientMessage::SetStage { stage_index } => {
                 if slot != 0 {
-                    return blad(ErrorCode::NotHost);
+                    return error_reply(ErrorCode::NotHost);
                 }
                 if self.phase != RoomPhase::Lobby {
-                    return blad(ErrorCode::BadRequest);
+                    return error_reply(ErrorCode::BadRequest);
                 }
                 if u32::from(stage_index) >= tank_core::constants::STAGE_COUNT {
-                    return blad(ErrorCode::BadRequest);
+                    return error_reply(ErrorCode::BadRequest);
                 }
                 self.stage_index = stage_index;
                 self.room_updates()
             }
             ClientMessage::Start => {
                 if slot != 0 {
-                    return blad(ErrorCode::NotHost);
+                    return error_reply(ErrorCode::NotHost);
                 }
                 if self.phase != RoomPhase::Lobby || self.occupied() < MAX_SLOTS {
-                    return blad(ErrorCode::BadRequest);
+                    return error_reply(ErrorCode::BadRequest);
                 }
                 self.start_stage_fresh(now_ms)
             }
@@ -293,7 +293,7 @@ impl Room {
                     .copied()
                     .unwrap_or(false) =>
             {
-                blad(ErrorCode::BadRequest)
+                error_reply(ErrorCode::BadRequest)
             }
             ClientMessage::TogglePause => match self.phase {
                 RoomPhase::Playing => {
@@ -313,7 +313,7 @@ impl Room {
                         .enumerate()
                         .any(|(index, since)| since.is_some() && !self.abandoned[index])
                     {
-                        return blad(ErrorCode::BadRequest);
+                        return error_reply(ErrorCode::BadRequest);
                     }
                     self.phase = RoomPhase::Playing;
                     self.rearm_playing(now_ms);
@@ -325,13 +325,13 @@ impl Room {
                         },
                     )]
                 }
-                _ => blad(ErrorCode::BadRequest),
+                _ => error_reply(ErrorCode::BadRequest),
             },
             // Hello, CreateRoom, JoinRoom i Leave obsługuje hub — do pokoju nie docierają.
             ClientMessage::Hello { .. }
             | ClientMessage::CreateRoom { .. }
             | ClientMessage::JoinRoom { .. }
-            | ClientMessage::Leave => blad(ErrorCode::BadRequest),
+            | ClientMessage::Leave => error_reply(ErrorCode::BadRequest),
             ClientMessage::ContinueSolo => {
                 if self.phase != RoomPhase::Paused
                     || self.state.is_none()
@@ -341,7 +341,7 @@ impl Room {
                         .copied()
                         .unwrap_or(false)
                 {
-                    return blad(ErrorCode::BadRequest);
+                    return error_reply(ErrorCode::BadRequest);
                 }
                 let absent = (0..MAX_SLOTS as u8).find(|candidate| {
                     self.gone_sent[usize::from(*candidate)]
@@ -349,7 +349,7 @@ impl Room {
                         && *candidate != slot
                 });
                 let Some(absent) = absent else {
-                    return blad(ErrorCode::BadRequest);
+                    return error_reply(ErrorCode::BadRequest);
                 };
                 let mut out = self.abandon(absent);
                 if self.phase == RoomPhase::Paused {
@@ -687,9 +687,9 @@ impl Room {
         }
         // `phase_ms` rośnie wyłącznie o TICK_MS. Porównanie liczby kroków
         // usuwa błąd akumulacji f64 na dokładnej granicy 3000 ms.
-        let uplynelo = (state.phase_ms / TICK_MS).round() as u64;
-        let potrzebne = (CLEARED_HOLD_MS / TICK_MS).ceil() as u64;
-        uplynelo >= potrzebne
+        let elapsed_ticks = (state.phase_ms / TICK_MS).round() as u64;
+        let required_ticks = (CLEARED_HOLD_MS / TICK_MS).ceil() as u64;
+        elapsed_ticks >= required_ticks
     }
 
     fn start_next_stage(&mut self, now_ms: u64) -> Vec<Outbound> {
@@ -724,15 +724,15 @@ impl Room {
 
         // Teren
         let mut changes = Vec::new();
-        for (i, (nowy, stary)) in state
+        for (i, (cell, shadow)) in state
             .level
             .cells
             .iter()
             .zip(self.shadow_cells.iter())
             .enumerate()
         {
-            if nowy != stary {
-                changes.push((i as u16, *nowy));
+            if cell != shadow {
+                changes.push((i as u16, *cell));
             }
         }
         if !changes.is_empty() {
@@ -750,8 +750,8 @@ impl Room {
         }
 
         // Bonusy: pojawienie się i zniknięcie
-        let biezace = powerup_keys(state);
-        for k in &biezace {
+        let current = powerup_keys(state);
+        for k in &current {
             if !self.shadow_powerups.contains(k) {
                 out.push(Outbound::reliable(
                     Target::All,
@@ -765,7 +765,7 @@ impl Room {
             }
         }
         for k in &self.shadow_powerups {
-            if !biezace.contains(k) {
+            if !current.contains(k) {
                 out.push(Outbound::reliable(
                     Target::All,
                     &ServerMessage::Powerup {
@@ -777,31 +777,31 @@ impl Room {
                 ));
             }
         }
-        self.shadow_powerups = biezace;
+        self.shadow_powerups = current;
 
         // Efekty (różnica multizbiorów) i dźwięki (rdzeń czyści je co tick)
-        let biezace_fx = fx_keys(state);
-        let mut pozostale = self.shadow_fx.clone();
-        let mut nowe = Vec::new();
-        for k in &biezace_fx {
-            match pozostale.iter().position(|p| p == k) {
+        let current_fx = fx_keys(state);
+        let mut remaining = self.shadow_fx.clone();
+        let mut added = Vec::new();
+        for k in &current_fx {
+            match remaining.iter().position(|p| p == k) {
                 Some(i) => {
-                    pozostale.remove(i);
+                    remaining.remove(i);
                 }
-                None => nowe.push(*k),
+                None => added.push(*k),
             }
         }
-        self.shadow_fx = biezace_fx;
+        self.shadow_fx = current_fx;
         let sounds: Vec<u8> = state
             .sounds
             .iter()
             .filter_map(|name| tank_core::proto::sound_id(name))
             .collect();
-        if !nowe.is_empty() || !sounds.is_empty() {
+        if !added.is_empty() || !sounds.is_empty() {
             out.push(Outbound::reliable(
                 Target::All,
                 &ServerMessage::Fx {
-                    effects: nowe,
+                    effects: added,
                     sounds,
                 },
             ));
@@ -842,20 +842,20 @@ impl Room {
     }
 
     fn emit_stats_if_changed(&mut self) -> Option<Outbound> {
-        let biezace = self.stats_now();
-        let zmienione = biezace
+        let current = self.stats_now();
+        let changed = current
             .iter()
             .enumerate()
             .any(|(i, stats)| self.sent_stats[i] != Some(*stats));
-        if !zmienione {
+        if !changed {
             return None;
         }
-        for (i, stats) in biezace.iter().enumerate() {
+        for (i, stats) in current.iter().enumerate() {
             self.sent_stats[i] = Some(*stats);
         }
         Some(Outbound::reliable(
             Target::All,
-            &ServerMessage::Stats(biezace),
+            &ServerMessage::Stats(current),
         ))
     }
 
@@ -946,7 +946,7 @@ mod tests {
     use super::*;
     use tank_core::geom::Dir;
 
-    fn pokoj_w_grze() -> Room {
+    fn room_in_play() -> Room {
         let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
         let mut r = Room::new(code, 0, 12345, 0, 60_000);
         r.attach(0, 0);
@@ -966,7 +966,7 @@ mod tests {
         }
     }
 
-    fn input_z_ranga(tick: u32, rank: usize, frame: InputFrame) -> InputDatagram {
+    fn input_with_rank(tick: u32, rank: usize, frame: InputFrame) -> InputDatagram {
         let mut frames = [InputFrame::default(); tank_core::proto::input::REDUNDANCY];
         frames[rank] = frame;
         InputDatagram {
@@ -975,7 +975,7 @@ mod tests {
         }
     }
 
-    fn polaczenie_w_statystykach(out: &[Outbound], slot: u8) -> Option<bool> {
+    fn connected_in_stats(out: &[Outbound], slot: u8) -> Option<bool> {
         out.iter().find_map(|outbound| {
             let ServerMessage::Stats(stats) = decode_server(&outbound.bytes).ok()? else {
                 return None;
@@ -1014,21 +1014,21 @@ mod tests {
 
     #[test]
     fn okno_wejsc_i_last_applied_dzialaja_przez_wrap() {
-        let mut po_wrapie = InputBuffer::new();
-        po_wrapie.take(u32::MAX);
-        let po_max = InputFrame {
+        let mut wrapped = InputBuffer::new();
+        wrapped.take(u32::MAX);
+        let after_max = InputFrame {
             dir: Some(Dir::Right),
             shoot: true,
         };
-        po_wrapie.accept(&input_z_ranga(0, 0, po_max), 0);
-        assert_eq!(po_wrapie.take(0), po_max, "MAX zablokował tick 0");
+        wrapped.accept(&input_with_rank(0, 0, after_max), 0);
+        assert_eq!(wrapped.take(0), after_max, "MAX zablokował tick 0");
 
         let server_tick = u32::MAX - 3;
-        let mut za_stare = InputBuffer::new();
-        let stary_tick = server_tick.wrapping_sub(INPUT_RING as u32);
-        za_stare.accept(
-            &input_z_ranga(
-                stary_tick,
+        let mut too_old = InputBuffer::new();
+        let old_tick = server_tick.wrapping_sub(INPUT_RING as u32);
+        too_old.accept(
+            &input_with_rank(
+                old_tick,
                 0,
                 InputFrame {
                     dir: Some(Dir::Left),
@@ -1037,13 +1037,13 @@ mod tests {
             ),
             server_tick,
         );
-        assert_eq!(za_stare.take(stary_tick), InputFrame::default());
+        assert_eq!(too_old.take(old_tick), InputFrame::default());
 
-        let mut za_daleko = InputBuffer::new();
-        let przyszly_tick = server_tick.wrapping_add(INPUT_LEAD + 1);
-        za_daleko.accept(
-            &input_z_ranga(
-                przyszly_tick,
+        let mut too_far = InputBuffer::new();
+        let future_tick = server_tick.wrapping_add(INPUT_LEAD + 1);
+        too_far.accept(
+            &input_with_rank(
+                future_tick,
                 0,
                 InputFrame {
                     dir: Some(Dir::Down),
@@ -1052,12 +1052,12 @@ mod tests {
             ),
             server_tick,
         );
-        assert_eq!(za_daleko.take(przyszly_tick), InputFrame::default());
+        assert_eq!(too_far.take(future_tick), InputFrame::default());
     }
 
     #[test]
     fn tick_pokoju_i_wejscie_przechodza_przez_u32_max() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.tick = u32::MAX;
         r.on_input(0, input(u32::MAX, Some(Dir::Right), false));
         r.step(0);
@@ -1085,30 +1085,30 @@ mod tests {
             shoot: false,
         };
 
-        for odwrotnie in [false, true] {
+        for reversed in [false, true] {
             let mut buffer = InputBuffer::new();
-            let mut pakiety = [
-                input_z_ranga(0, 2, rank_2),
-                input_z_ranga(0, 1, rank_1),
-                input_z_ranga(0, 0, rank_0),
+            let mut packets = [
+                input_with_rank(0, 2, rank_2),
+                input_with_rank(0, 1, rank_1),
+                input_with_rank(0, 0, rank_0),
             ];
-            if odwrotnie {
-                pakiety.reverse();
+            if reversed {
+                packets.reverse();
             }
-            for pakiet in &pakiety {
-                buffer.accept(pakiet, 0);
+            for packet in &packets {
+                buffer.accept(packet, 0);
             }
             assert_eq!(buffer.take(0), rank_0);
         }
 
-        for odwrotnie in [false, true] {
+        for reversed in [false, true] {
             let mut buffer = InputBuffer::new();
-            let mut pakiety = [input_z_ranga(0, 2, rank_2), input_z_ranga(0, 1, rank_1)];
-            if odwrotnie {
-                pakiety.reverse();
+            let mut packets = [input_with_rank(0, 2, rank_2), input_with_rank(0, 1, rank_1)];
+            if reversed {
+                packets.reverse();
             }
-            for pakiet in &pakiety {
-                buffer.accept(pakiet, 0);
+            for packet in &packets {
+                buffer.accept(packet, 0);
             }
             assert_eq!(buffer.take(0), rank_1);
         }
@@ -1145,8 +1145,8 @@ mod tests {
         r.attach(0, 0);
         r.attach(1, 0);
         let out = r.on_client(0, ClientMessage::Start, 0);
-        let tagi: Vec<u8> = out.iter().map(|o| o.bytes[0]).collect();
-        assert!(tagi.contains(&tank_core::proto::S_STAGE_START));
+        let tags: Vec<u8> = out.iter().map(|o| o.bytes[0]).collect();
+        assert!(tags.contains(&tank_core::proto::S_STAGE_START));
         assert_eq!(
             out.iter()
                 .filter(|o| o.bytes[0] == tank_core::proto::S_FULL_STATE)
@@ -1158,23 +1158,23 @@ mod tests {
 
     #[test]
     fn migawka_leci_co_drugi_tick() {
-        let mut r = pokoj_w_grze();
-        let mut migawki = 0;
+        let mut r = room_in_play();
+        let mut snapshots = 0;
         for _ in 0..10 {
             let out = r.step(0);
-            migawki += out
+            snapshots += out
                 .iter()
                 .filter(|o| {
                     o.delivery == Delivery::Datagram && o.bytes[0] == tank_core::proto::DG_SNAPSHOT
                 })
                 .count();
         }
-        assert_eq!(migawki, 5);
+        assert_eq!(snapshots, 5);
     }
 
     #[test]
     fn wejscie_rusza_czolgiem_gracza() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         let start_x = r.state().unwrap().tanks[0].rect.x;
         for t in 0..60 {
             r.on_input(0, input(t, Some(Dir::Right), false));
@@ -1191,7 +1191,7 @@ mod tests {
 
     #[test]
     fn redundancja_nie_powiela_strzalu() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         // Ta sama ramka ze strzałem dla ticku 0 przychodzi trzy razy.
         for _ in 0..3 {
             r.on_input(0, input(0, None, true));
@@ -1203,14 +1203,14 @@ mod tests {
 
     #[test]
     fn zgubione_wejscie_kontynuuje_kierunek_bez_strzalu() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.on_input(0, input(0, Some(Dir::Right), true));
         r.step(0);
         // Ticki 1..30 bez ani jednego datagramu.
-        let mut kolejne_strzaly = 0;
+        let mut extra_shots = 0;
         for _ in 0..30 {
             r.step(0);
-            kolejne_strzaly += r
+            extra_shots += r
                 .state()
                 .unwrap()
                 .sounds
@@ -1219,7 +1219,7 @@ mod tests {
                 .count();
         }
         let st = r.state().unwrap();
-        assert_eq!(kolejne_strzaly, 0, "brak wejścia wystrzelił pocisk");
+        assert_eq!(extra_shots, 0, "brak wejścia wystrzelił pocisk");
         assert_eq!(
             st.players[0].controls.dir,
             Some(Dir::Right),
@@ -1229,20 +1229,20 @@ mod tests {
 
     #[test]
     fn wejscie_z_przyszlosci_i_przeszlosci_jest_odrzucane() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         for _ in 0..100 {
             r.step(0);
         }
-        let przed = r.state().unwrap().tanks[0].rect.x;
+        let before = r.state().unwrap().tanks[0].rect.x;
         r.on_input(0, input(100 + INPUT_LEAD + 5, Some(Dir::Right), false));
         r.on_input(0, input(1, Some(Dir::Right), false));
         r.step(0);
-        assert_eq!(r.state().unwrap().tanks[0].rect.x, przed);
+        assert_eq!(r.state().unwrap().tanks[0].rect.x, before);
     }
 
     #[test]
     fn zmiana_terenu_leci_strumieniem_niezawodnym() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         // Ręczne zburzenie cegły — różnicowanie musi to zauważyć.
         tank_core::level::set_tile(&mut r.state_mut().unwrap().level, 2, 2, 0);
         let out = r.step(0);
@@ -1262,15 +1262,15 @@ mod tests {
 
     #[test]
     fn statystyki_leca_tylko_przy_zmianie() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.step(0); // pierwszy tick rozsyła stan wyjściowy
-        let cichy = r.step(0);
-        assert!(!cichy
+        let silent = r.step(0);
+        assert!(!silent
             .iter()
             .any(|o| o.bytes[0] == tank_core::proto::S_STATS));
         r.state_mut().unwrap().players[1].score += 400;
-        let glosny = r.step(0);
-        assert!(glosny
+        let noisy = r.step(0);
+        assert!(noisy
             .iter()
             .any(|o| o.bytes[0] == tank_core::proto::S_STATS));
     }
@@ -1280,7 +1280,7 @@ mod tests {
         use tank_core::geom::Rect;
         use tank_core::powerup::{Powerup, PowerupKind};
 
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.step(0);
         // Daleko od obu spawnów, żeby nikt go nie podniósł w tym samym ticku.
         let (x, y) = (40.0, 72.0);
@@ -1295,8 +1295,8 @@ mod tests {
             taken: false,
         });
 
-        let pojawienie = r.step(0);
-        assert!(pojawienie.iter().any(|o| matches!(
+        let spawned = r.step(0);
+        assert!(spawned.iter().any(|o| matches!(
             decode_server(&o.bytes),
             Ok(ServerMessage::Powerup {
                 spawned: true,
@@ -1307,8 +1307,8 @@ mod tests {
         )));
 
         r.state_mut().unwrap().powerups.clear();
-        let zniknicie = r.step(0);
-        assert!(zniknicie.iter().any(|o| matches!(
+        let despawned = r.step(0);
+        assert!(despawned.iter().any(|o| matches!(
             decode_server(&o.bytes),
             Ok(ServerMessage::Powerup {
                 spawned: false,
@@ -1320,18 +1320,18 @@ mod tests {
 
     #[test]
     fn efekty_i_dzwieki_nie_powtarzaja_sie_w_kolejnych_tickach() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.on_input(0, input(0, None, true));
-        let pierwszy = r.step(0);
-        let fx_pierwszy = pierwszy
+        let first = r.step(0);
+        let fx_first = first
             .iter()
             .filter(|o| o.bytes[0] == tank_core::proto::S_FX)
             .count();
-        assert_eq!(fx_pierwszy, 1, "strzał musi dać jeden pakiet Fx");
+        assert_eq!(fx_first, 1, "strzał musi dać jeden pakiet Fx");
         // Pocisk leci dalej, ale dźwięk strzału już był.
-        let drugi = r.step(0);
+        let second = r.step(0);
         assert_eq!(
-            drugi
+            second
                 .iter()
                 .filter(|o| o.bytes[0] == tank_core::proto::S_FX)
                 .count(),
@@ -1341,7 +1341,7 @@ mod tests {
 
     #[test]
     fn pauza_zatrzymuje_tick_i_kazdy_moze_wznowic() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         for t in 0..30 {
             r.on_input(0, input(t, Some(Dir::Right), false));
             r.step(0);
@@ -1350,43 +1350,43 @@ mod tests {
         assert!(matches!(r.phase(), RoomPhase::Paused));
         assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_PAUSE));
 
-        let zamrozony = r.state().unwrap().elapsed_ms;
+        let frozen_ms = r.state().unwrap().elapsed_ms;
         for _ in 0..30 {
             r.step(0);
         }
         assert_eq!(
             r.state().unwrap().elapsed_ms,
-            zamrozony,
+            frozen_ms,
             "tick nie stanął na pauzie"
         );
 
         r.on_client(0, ClientMessage::TogglePause, 0);
         assert!(matches!(r.phase(), RoomPhase::Playing));
         r.step(0);
-        assert!(r.state().unwrap().elapsed_ms > zamrozony);
+        assert!(r.state().unwrap().elapsed_ms > frozen_ms);
     }
 
     #[test]
     fn zmiana_polaczenia_na_pauzie_od_razu_wysyla_statystyki() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.step(0);
         r.on_client(0, ClientMessage::TogglePause, 0);
 
-        let odlaczenie = r.detach(1, 0);
-        assert_eq!(polaczenie_w_statystykach(&odlaczenie, 1), Some(false));
+        let detached = r.detach(1, 0);
+        assert_eq!(connected_in_stats(&detached, 1), Some(false));
 
-        let powrot = r.attach(1, 0);
-        assert_eq!(polaczenie_w_statystykach(&powrot, 1), Some(true));
+        let reattached = r.attach(1, 0);
+        assert_eq!(connected_in_stats(&reattached, 1), Some(true));
     }
 
     #[test]
     fn jawne_wyjscie_w_trakcie_gry_usuwa_czolg_i_zycia() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.step(0);
 
         let out = r.detach(1, 0);
 
-        assert_eq!(polaczenie_w_statystykach(&out, 1), Some(false));
+        assert_eq!(connected_in_stats(&out, 1), Some(false));
         let state = r.state().unwrap();
         assert_eq!(state.players[1].lives, 0);
         assert!(
@@ -1404,7 +1404,7 @@ mod tests {
 
     #[test]
     fn zniszczenie_orla_konczy_gre_jednym_komunikatem() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.state_mut().unwrap().eagle_alive = false;
         let out = r.step(0);
         assert!(out.iter().any(|o| o.bytes[0] == tank_core::proto::S_EAGLE));
@@ -1418,20 +1418,20 @@ mod tests {
 
     #[test]
     fn zmiana_polaczenia_po_game_over_od_razu_wysyla_statystyki() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.state_mut().unwrap().eagle_alive = false;
         r.step(0);
 
-        let odlaczenie = r.detach(1, 0);
-        assert_eq!(polaczenie_w_statystykach(&odlaczenie, 1), Some(false));
+        let detached = r.detach(1, 0);
+        assert_eq!(connected_in_stats(&detached, 1), Some(false));
 
-        let powrot = r.attach(1, 0);
-        assert_eq!(polaczenie_w_statystykach(&powrot, 1), Some(true));
+        let reattached = r.attach(1, 0);
+        assert_eq!(connected_in_stats(&reattached, 1), Some(true));
     }
 
     #[test]
     fn wyczyszczona_plansza_startuje_kolejna_po_odczekaniu() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         // Kolejka spawnera pusta i brak wrogów na planszy → warunek zaliczenia.
         {
             let st = r.state_mut().unwrap();
@@ -1447,9 +1447,9 @@ mod tests {
             .filter(|o| o.bytes[0] == tank_core::proto::S_STAGE_CLEARED)
             .count();
 
-        let potrzebne =
+        let required_ticks =
             (tank_core::constants::CLEARED_HOLD_MS / tank_core::constants::TICK_MS).ceil() as u32;
-        for _ in 0..potrzebne - 1 {
+        for _ in 0..required_ticks - 1 {
             let out = r.step(0);
             cleared_messages += out
                 .iter()
@@ -1461,16 +1461,16 @@ mod tests {
                 "kolejna plansza wystartowała za wcześnie"
             );
         }
-        let granica = r.step(0);
-        cleared_messages += granica
+        let boundary = r.step(0);
+        cleared_messages += boundary
             .iter()
             .filter(|o| o.bytes[0] == tank_core::proto::S_STAGE_CLEARED)
             .count();
-        assert!(granica
+        assert!(boundary
             .iter()
             .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START));
         assert_eq!(
-            granica
+            boundary
                 .iter()
                 .filter(|o| o.bytes[0] == tank_core::proto::S_FULL_STATE)
                 .count(),
@@ -1482,7 +1482,7 @@ mod tests {
 
     #[test]
     fn cisza_ma_otwarta_granice_trzech_sekund() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.mark_input(0, 0);
         r.mark_input(1, 0);
 
@@ -1506,7 +1506,7 @@ mod tests {
 
     #[test]
     fn cisza_w_holdzie_po_zaliczeniu_planszy_nikogo_nie_rozlacza() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.mark_input(0, 0);
         r.mark_input(1, 0);
         // Plansza zaliczona — w holdzie klienci nie mają czego wysyłać.
@@ -1516,17 +1516,17 @@ mod tests {
             st.tanks.retain(|t| t.side == tank_core::tank::Side::Player);
         }
 
-        let potrzebne = (CLEARED_HOLD_MS / TICK_MS).ceil() as u32;
-        let mut wystartowala = false;
-        for krok in 0..=potrzebne {
+        let required_ticks = (CLEARED_HOLD_MS / TICK_MS).ceil() as u32;
+        let mut started = false;
+        for step in 0..=required_ticks {
             // Zegar ścienny przekracza granicę ciszy w połowie holdu.
-            let out = r.step(u64::from(krok) * 20);
-            wystartowala |= out
+            let out = r.step(u64::from(step) * 20);
+            started |= out
                 .iter()
                 .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START);
         }
 
-        assert!(wystartowala, "kolejna plansza nie wystartowała po holdzie");
+        assert!(started, "kolejna plansza nie wystartowała po holdzie");
         assert_eq!(r.phase(), RoomPhase::Playing);
         assert!(r.is_attached(0) && r.is_attached(1), "hold rozłączył gracza");
     }
@@ -1549,7 +1549,7 @@ mod tests {
 
     #[test]
     fn wznowienie_po_dlugiej_pauzie_odswieza_liveness_i_czysci_wejscia() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.on_client(0, ClientMessage::TogglePause, 100);
         r.on_input(0, input(0, Some(Dir::Right), true));
 
@@ -1563,7 +1563,7 @@ mod tests {
 
     #[test]
     fn continue_solo_po_dlugiej_pauzie_odswieza_liveness_obecnego_gracza() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.mark_disconnected(1, 0);
         r.step(60_000);
         r.on_input(0, input(0, Some(Dir::Right), true));
@@ -1578,7 +1578,7 @@ mod tests {
 
     #[test]
     fn automatyczna_nastepna_plansza_odswieza_liveness_na_otwartej_granicy() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.mark_input(0, 1_000);
         r.mark_input(1, 1_000);
         {
@@ -1598,7 +1598,7 @@ mod tests {
 
     #[test]
     fn disconnect_jest_idempotentny_a_gone_leci_raz_na_granicy() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         let first = r.mark_disconnected(1, 10);
         assert!(matches!(r.phase(), RoomPhase::Paused));
         assert!(first
@@ -1625,7 +1625,7 @@ mod tests {
 
     #[test]
     fn reconnect_w_karencji_przywraca_slot_i_pelny_stan_bez_wznowienia() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.mark_disconnected(1, 0);
         assert!(r.can_reconnect(1, 59_999));
 
@@ -1647,16 +1647,16 @@ mod tests {
 
     #[test]
     fn reconnect_odtwarza_pauze_wracajacemu_graczowi() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.mark_disconnected(1, 0);
 
         let out = r.mark_reconnected(1, 1_000);
 
-        let pelny = out
+        let full_state = out
             .iter()
             .position(|o| matches!(decode_server(&o.bytes), Ok(ServerMessage::Full(_))))
             .expect("brak pełnego stanu");
-        let pauza = out
+        let pause = out
             .iter()
             .position(|o| {
                 o.target == Target::Slot(1)
@@ -1666,12 +1666,12 @@ mod tests {
                     )
             })
             .expect("wracający gracz nie dostał pauzy");
-        assert!(pauza > pelny, "pauza musi iść po pełnym stanie");
+        assert!(pause > full_state, "pauza musi iść po pełnym stanie");
     }
 
     #[test]
     fn reconnect_po_gone_jest_zabroniony() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.mark_disconnected(1, 0);
         r.step(60_000);
         assert!(!r.can_reconnect(1, 60_000));
@@ -1680,7 +1680,7 @@ mod tests {
 
     #[test]
     fn nie_mozna_wznowic_toggle_pause_dopoki_peer_jest_nieobecny() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         r.mark_disconnected(1, 0);
         let out = r.on_client(0, ClientMessage::TogglePause, 1);
         assert!(matches!(r.phase(), RoomPhase::Paused));
@@ -1693,7 +1693,7 @@ mod tests {
 
     #[test]
     fn continue_solo_dziala_tylko_dla_obecnego_gracza_po_gone() {
-        let mut r = pokoj_w_grze();
+        let mut r = room_in_play();
         let player0_lives = r.state().unwrap().players[0].lives;
         let player0_tank_id = r.state().unwrap().players[0].tank_id;
         r.mark_disconnected(1, 0);
