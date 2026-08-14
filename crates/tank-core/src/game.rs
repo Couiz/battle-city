@@ -394,9 +394,16 @@ pub fn start_stage(state: &mut GameState, stage_index: u32) {
         let (spawn_x, spawn_y) = (state.players[slot].spawn_x, state.players[slot].spawn_y);
         state.players[slot].respawn_ms = 0.0;
         state.players[slot].kills = Kills::default();
-        if let Some(idx) = player_tank_index(state, slot) {
-            place_player_at_spawn(&mut state.tanks[idx], spawn_x, spawn_y);
+        let Some(idx) = player_tank_index(state, slot) else {
+            continue;
+        };
+        // `place_player_at_spawn` bezwarunkowo ożywia czołg, więc gracz bez żyć
+        // musi zniknąć z planszy, zanim zdąży zmartwychwstać.
+        if state.players[slot].lives <= 0 {
+            state.tanks.remove(idx);
+            continue;
         }
+        place_player_at_spawn(&mut state.tanks[idx], spawn_x, spawn_y);
     }
 }
 
@@ -722,6 +729,22 @@ mod tests {
         let idx = player_tank_index(&state, 1).unwrap();
         state.tanks[idx].dead = true;
         assert!(is_game_over(&state));
+    }
+
+    #[test]
+    fn wyeliminowany_gracz_nie_wraca_na_kolejnej_planszy() {
+        let mut state = create_coop_game_state(0, 1, 2);
+        state.players[1].lives = 0;
+        let idx = player_tank_index(&state, 1).unwrap();
+        state.tanks[idx].dead = true;
+
+        start_stage(&mut state, 1);
+
+        assert!(
+            player_tank(&state, 1).is_none(),
+            "gracz bez żyć dostał czołg na nowej planszy"
+        );
+        assert!(player_tank(&state, 0).is_some_and(|tank| !tank.dead));
     }
 
     #[test]
