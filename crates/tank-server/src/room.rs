@@ -236,6 +236,9 @@ impl Room {
         self.disconnected_at[index] = None;
         self.gone_sent[index] = false;
         self.abandoned[index] = true;
+        // Jawne wyjście jest nieodwracalne jak porzucenie: czołg zostawiony
+        // w symulacji byłby duchem respawnującym się bez końca.
+        self.remove_from_simulation(index);
         let mut out = vec![Outbound::reliable(
             Target::Except(slot),
             &ServerMessage::Peer {
@@ -464,14 +467,10 @@ impl Room {
         if index >= MAX_SLOTS || !self.gone_sent[index] || self.abandoned[index] {
             return Vec::new();
         }
-        let Some(state) = self.state.as_mut() else {
+        if self.state.is_none() {
             return Vec::new();
-        };
-        state.players[index].lives = 0;
-        state.players[index].respawn_ms = 0.0;
-        if let Some(tank_index) = game::player_tank_index(state, index) {
-            state.tanks.remove(tank_index);
         }
+        self.remove_from_simulation(index);
         self.attached[index] = false;
         self.abandoned[index] = true;
         let stats = self.stats_now();
@@ -482,6 +481,18 @@ impl Room {
             Target::All,
             &ServerMessage::Stats(stats),
         )]
+    }
+
+    /// Wypisuje slot z trwającej rozgrywki: bez żyć i bez czołgu na planszy.
+    fn remove_from_simulation(&mut self, index: usize) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        state.players[index].lives = 0;
+        state.players[index].respawn_ms = 0.0;
+        if let Some(tank_index) = game::player_tank_index(state, index) {
+            state.tanks.remove(tank_index);
+        }
     }
 
     pub fn everyone_gone(&self, now_ms: u64, grace_ms: u64) -> bool {
@@ -1311,6 +1322,29 @@ mod tests {
 
         let powrot = r.attach(1, 0);
         assert_eq!(polaczenie_w_statystykach(&powrot, 1), Some(true));
+    }
+
+    #[test]
+    fn jawne_wyjscie_w_trakcie_gry_usuwa_czolg_i_zycia() {
+        let mut r = pokoj_w_grze();
+        r.step(0);
+
+        let out = r.detach(1, 0);
+
+        assert_eq!(polaczenie_w_statystykach(&out, 1), Some(false));
+        let state = r.state().unwrap();
+        assert_eq!(state.players[1].lives, 0);
+        assert!(
+            game::player_tank(state, 1).is_none(),
+            "czołg został w symulacji po wyjściu"
+        );
+
+        // Duch nie może wrócić przez respawn.
+        for _ in 0..200 {
+            r.step(0);
+        }
+        assert!(game::player_tank(r.state().unwrap(), 1).is_none());
+        assert!(!game::is_game_over(r.state().unwrap()));
     }
 
     #[test]
