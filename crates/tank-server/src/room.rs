@@ -759,10 +759,13 @@ impl Room {
             players[slot].controls.shoot = frame.shoot;
         }
 
+        // Rdzeń przeliczy logikę tylko w fazie Playing — poza nią `game::tick`
+        // wraca zaraz po naliczeniu `phase_ms`, nie ruszając efektów.
+        let core_ticked = self.state.as_ref().expect("stan istnieje").phase == Phase::Playing;
         game::tick(self.state.as_mut().expect("stan istnieje"), TICK_MS);
         self.tick = self.tick.wrapping_add(1);
 
-        out.extend(self.emit_diffs());
+        out.extend(self.emit_diffs(core_ticked));
 
         // `game::tick` mógł właśnie doprowadzić licznik fazy do granicy.
         // Przejście wykonujemy w tym samym kroku pokoju, bez dodatkowego ticku.
@@ -817,7 +820,8 @@ impl Room {
         )];
         self.cleared_sent = false;
         self.rearm_playing(now_ms);
-        out.extend(self.emit_diffs());
+        // Od `sync_shadows` nie było kroku rdzenia, więc nic się nie postarzało.
+        out.extend(self.emit_diffs(false));
         for slot in 0..MAX_SLOTS as u8 {
             out.push(Outbound {
                 target: Target::Slot(slot),
@@ -830,7 +834,11 @@ impl Room {
 
     /// Wszystko, co zmieniło się od poprzedniego ticku, w postaci wiadomości
     /// strumienia niezawodnego. Nic się nie zmieniło → pusta lista.
-    fn emit_diffs(&mut self) -> Vec<Outbound> {
+    ///
+    /// `core_ticked` mówi, czy `game::tick` naprawdę przeliczył logikę fazy
+    /// Playing. Poza nią rdzeń wraca przed dekrementem `ms_left`, więc efekty
+    /// stoją w miejscu i cienia nie wolno postarzać.
+    fn emit_diffs(&mut self, core_ticked: bool) -> Vec<Outbound> {
         let mut out = Vec::new();
         let state = self.state.as_ref().expect("stan istnieje");
 
@@ -897,11 +905,12 @@ impl Room {
         // się nie zmienia. Rdzeń skraca każdy efekt o TICK_MS na krok, więc
         // stan sprzed ticku przeliczamy na ten tick i dopiero wtedy parujemy.
         let current_fx = fx_keys(state);
+        let aging = if core_ticked { TICK_MS } else { 0.0 };
         let mut remaining: Vec<FxKey> = self
             .shadow_fx
             .iter()
             .map(|key| FxKey {
-                ms_left: key.ms_left - TICK_MS,
+                ms_left: key.ms_left - aging,
                 ..*key
             })
             .filter(|key| key.ms_left > 0.0)
@@ -1528,6 +1537,42 @@ mod tests {
         }
 
         assert_eq!(hits, rounds, "różnicowanie zgubiło świeże wybuchy");
+    }
+
+    /// Poza fazą Playing `game::tick` wraca przed dekrementem `ms_left`, więc
+    /// efekty stoją w miejscu. Postarzanie cienia o TICK_MS rozjeżdżało go z
+    /// nieruchomym stanem i ten sam wybuch leciał co tick przez cały hold.
+    #[test]
+    fn hold_po_zaliczeniu_planszy_nie_powtarza_efektow() {
+        let mut r = room_in_play();
+        {
+            let st = r.state_mut().unwrap();
+            st.spawner.spawned_count = st.spawner.queue.len();
+            st.tanks.retain(|t| t.side == tank_core::tank::Side::Player);
+        }
+        r.step(0);
+        assert_eq!(
+            r.state().unwrap().phase,
+            Phase::Cleared,
+            "fixture nie wszedł w hold"
+        );
+
+        let (x, y) = (40.0, 40.0);
+        let wanted = (0u8, 0u32, quantize_pos(x), quantize_pos(y));
+        r.state_mut().unwrap().effects.push(game::Effect {
+            kind: game::EffectKind::Boom,
+            value: 0,
+            x,
+            y,
+            ms_left: 150.0,
+        });
+
+        let mut hits = 0;
+        for _ in 0..60 {
+            hits += fx_hits(&r.step(0), wanted);
+        }
+
+        assert_eq!(hits, 1, "hold zgłosił ten sam wybuch {hits} razy");
     }
 
     #[test]
