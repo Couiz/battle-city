@@ -30,6 +30,13 @@ export function scaleCanvas(canvas, viewport = window) {
   return scale;
 }
 
+/**
+ * Ile dźwięków trybu online wolno odtworzyć w jednej klatce. Karta w tle nie
+ * dostaje `requestAnimationFrame`, ale datagramy i reliable lecą dalej, więc
+ * bufor dźwięków modelu rośnie przez cały czas nieaktywności.
+ */
+const MAX_SOUNDS_PER_FRAME = 4;
+
 // Pętla ze stałym krokiem logiki. Limit nadrabiania chroni przed skokiem
 // encji po powrocie do karty, która była w tle.
 export function startLoop(step, draw) {
@@ -245,10 +252,17 @@ startLoop(
 
     if (coop) {
       // Widok jest jedynym nośnikiem dźwięków online; czyścimy po odtworzeniu
-      // tak samo jak solo, żeby pauza ich nie powtarzała.
-      for (const name of state.sounds) safeAudio(() => audio.play(name));
+      // tak samo jak solo, żeby pauza ich nie powtarzała. Po powrocie karty
+      // z tła bufor potrafi mieć zdarzenia z wielu sekund — odtwarzamy tylko
+      // kilka NAJNOWSZYCH, a resztę porzucamy razem z buforem: kaskada
+      // wybuchów sprzed chwili to hałas, nie informacja o bieżącej klatce.
+      for (const name of state.sounds.slice(-MAX_SOUNDS_PER_FRAME)) safeAudio(() => audio.play(name));
       state.sounds.length = 0;
-      const moving = state.tanks.find((tank) => tank.slot === state.localSlot)?.moving;
+      // Wrogie czołgi mają `slot === null`, więc przy nieznanym własnym slocie
+      // `find` łapałby pierwszego wroga i buczał jego silnikiem.
+      const moving = state.localSlot == null
+        ? undefined
+        : state.tanks.find((tank) => tank.slot === state.localSlot)?.moving;
       safeAudio(() => audio.setEngine(
         view.screen === 'coop-playing' && moving !== undefined
           ? (moving ? 'move' : 'idle')
