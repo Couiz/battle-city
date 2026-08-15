@@ -9,6 +9,7 @@
     "test:core": "cargo test --manifest-path crates/tank-core/Cargo.toml",
     "server": "cargo run --release --manifest-path crates/tank-server/Cargo.toml",
     "test:rust": "cargo test --workspace",
+    "test:wasm": "cargo test -p tank-core --features wasm",
     "build:wasm": "wasm-pack build crates/tank-core --target web --out-dir ../../pkg --features wasm --locked"
   }
 }
