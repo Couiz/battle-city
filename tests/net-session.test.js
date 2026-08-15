@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMultiplayerSession, TOKEN_KEY, INPUT_LEAD_TICKS } from '../js/net/session.js';
+import {
+  createMultiplayerSession, TOKEN_KEY, INPUT_LEAD_MARGIN_TICKS, MAX_INPUT_LEAD_TICKS,
+  leadTicksForRtt,
+} from '../js/net/session.js';
 
 const TOKEN = Uint8Array.of(1, 2, 3, 4);
 
@@ -191,8 +194,12 @@ test('każdy tick wysyła bieżące i dwa poprzednie wejścia', async () => {
   assert.equal(transport.inputWrites.length, 3);
 });
 
-test('licznik ticków dogania migawki z wyprzedzeniem INPUT_LEAD_TICKS', async () => {
+test('licznik ticków dogania migawki z wyprzedzeniem liczonym z RTT', async () => {
   const { session, codec, transport, states } = await playingFixture();
+  // Handshake w tej atrapie jest natychmiastowy, więc RTT wychodzi zero i
+  // wyprzedzenie schodzi do samego marginesu.
+  const INPUT_LEAD_TICKS = leadTicksForRtt(0);
+  assert.equal(INPUT_LEAD_TICKS, INPUT_LEAD_MARGIN_TICKS);
   session.tick({ dir: 0, shoot: false }, 1000);
   assert.equal(codec.inputCalls.at(-1).tick, 41);
   transport.emit('snapshot', { tick: 100, dynamic: { tanks: [], bullets: [], powerups: [] } });
@@ -205,6 +212,50 @@ test('licznik ticków dogania migawki z wyprzedzeniem INPUT_LEAD_TICKS', async (
   transport.emit('snapshot', { tick: 90, dynamic: { tanks: [], bullets: [], powerups: [] } });
   session.tick({ dir: 0, shoot: false }, 1051);
   assert.equal(codec.inputCalls.at(-1).tick, 100 + INPUT_LEAD_TICKS + 2);
+});
+
+// Serwer przyjmuje wejście tylko w oknie `[tick, tick + 8]` swojego licznika i
+// odrzuca spóźnione BEZ SŁOWA. Migawka, od której odbijamy licznik, jest w
+// locie pół obrotu, a wejście leci kolejne pół — stałe wyprzedzenie czterech
+// ticków wystarczało więc tylko do RTT około 67 ms, a wyżej gracz tracił
+// sterowanie w ciszy.
+test('wyprzedzenie wejść liczy się z RTT zmierzonego na handshake\'u', async () => {
+  const { session, codec, transport, clock } = fixture();
+  await session.connect();
+  // Welcome wraca po pełnym obrocie — tyle właśnie ma zmierzyć fasada.
+  await clock.advance(150);
+  transport.emit('reliable', welcome());
+  transport.emit('reliable', fullState({ tick: 40 }));
+
+  session.tick({ dir: 1, shoot: false }, clock.now());
+  transport.emit('snapshot', { tick: 100, dynamic: { tanks: [], bullets: [], powerups: [] } });
+  session.tick({ dir: 1, shoot: false }, clock.now());
+  assert.equal(leadTicksForRtt(150), 12);
+  assert.equal(codec.inputCalls.at(-1).tick, 100 + leadTicksForRtt(150));
+});
+
+test('reconnect mierzy RTT od nowa', async () => {
+  const { session, codec, transport, clock } = await playingFixture();
+  transport.emit('closed');
+  await clock.advance(250);
+  assert.equal(session.status().kind, 'reconnecting');
+  // Powrót po sieci wolniejszej niż poprzednia: welcome idzie 300 ms.
+  await clock.advance(300);
+  transport.emit('reliable', welcome());
+  transport.emit('reliable', fullState({ tick: 500 }));
+  transport.emit('snapshot', { tick: 700, dynamic: { tanks: [], bullets: [], powerups: [] } });
+  session.tick({ dir: 1, shoot: false }, clock.now());
+  // Surowe 18 + 3 przekracza zacisk, więc zostaje jego wartość.
+  assert.equal(leadTicksForRtt(300), MAX_INPUT_LEAD_TICKS);
+  assert.equal(codec.inputCalls.at(-1).tick, 700 + MAX_INPUT_LEAD_TICKS);
+});
+
+test('wyprzedzenie ma dolny margines i górny zacisk', () => {
+  assert.equal(leadTicksForRtt(0), INPUT_LEAD_MARGIN_TICKS);
+  assert.equal(leadTicksForRtt(-5), INPUT_LEAD_MARGIN_TICKS);
+  assert.equal(leadTicksForRtt(Number.NaN), INPUT_LEAD_MARGIN_TICKS);
+  assert.equal(leadTicksForRtt(50), 6);
+  assert.equal(leadTicksForRtt(10_000), MAX_INPUT_LEAD_TICKS);
 });
 
 test('kierunek spoza -1..3 jest normalizowany, nie przepuszczany do kodeka', async () => {

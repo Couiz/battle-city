@@ -20,7 +20,7 @@ const MAX_INPUT_BYTES = 16;
 
 /** Okno wejść serwera — kopia stałych z `crates/tank-server/src/room.rs`. */
 const INPUT_RING = 64;
-const INPUT_LEAD = 8;
+export const INPUT_LEAD = 8;
 
 /** Migawki idą 30 Hz, czyli co drugi tick serwera. */
 const SNAPSHOT_EVERY = 2;
@@ -107,7 +107,7 @@ export class SimulatedLink {
  * różnica to kolejność testów odrzucenia: powtórkę sprawdzamy pierwszą, żeby
  * dało się ją policzyć osobno.
  */
-class InputBuffer {
+export class InputBuffer {
   constructor() {
     this.ring = new Array(INPUT_RING).fill(null);
     this.lastApplied = null;
@@ -116,21 +116,29 @@ class InputBuffer {
     this.missingFrames = 0;
   }
 
+  /**
+   * Przyjmuje datagram i oddaje los każdej ramki po kolei: `accepted`,
+   * `duplicate` (tick już wykonany), `ahead` (poza oknem `INPUT_LEAD`) albo
+   * `old` (starsze niż pierścień). Wynik jest po to, żeby test numeracji
+   * ticków mógł sprawdzić los ramki PODSTAWOWEJ, a nie tylko efekt końcowy.
+   */
   accept(datagram, serverTick) {
-    datagram.frames.forEach((frame, rank) => {
+    return datagram.frames.map((frame, rank) => {
       const tick = (datagram.tick - rank) >>> 0;
       const offset = serialDiff(tick, serverTick);
       const alreadyApplied = this.lastApplied !== null
         && serialDiff(tick, this.lastApplied) <= 0;
       if (alreadyApplied) {
         this.duplicatesSkipped += 1;
-        return;
+        return 'duplicate';
       }
-      if (offset > INPUT_LEAD || offset <= -INPUT_RING) return;
+      if (offset > INPUT_LEAD) return 'ahead';
+      if (offset <= -INPUT_RING) return 'old';
       const slot = tick % INPUT_RING;
       const current = this.ring[slot];
       const replace = current?.tick === tick ? rank < current.rank : true;
       if (replace) this.ring[slot] = { tick, rank, frame };
+      return 'accepted';
     });
   }
 
@@ -255,7 +263,13 @@ export function createPredictionHarness({ link, seed = 0 }) {
       for (const datagram of link.deliver('input', dueAtMs)) {
         buffer.accept(datagram, serverTick);
       }
-      const frame = buffer.take(next);
+      // Kolejność z `room.rs`: ramka na tick, który pokój WŁAŚNIE zaczyna,
+      // potem krok rdzenia, dopiero potem inkrementacja licznika. Migawka
+      // niesie licznik PO inkrementacji, czyli tick, który pójdzie następny.
+      // Klient znakuje tę samą ramkę numerem o jeden wyższym, więc serwer
+      // wykonuje ją tick później niż przewidział klient — stąd stała korekta
+      // przy każdej zmianie kierunku (patrz raport zadania 9).
+      const frame = buffer.take(serverTick);
       serverCore.step(frame.dir, frame.shoot, []);
       serverTick = next;
       if (serialDiff(serverTick, startTick) % SNAPSHOT_EVERY === 0) {
@@ -302,6 +316,10 @@ export function createPredictionHarness({ link, seed = 0 }) {
       }
 
       // 4. Jedno `view()` na klatkę — zużywa krok wygładzania.
+      // Krok mierzymy hipotenuzą, czyli ostrzej, niż liczy go sam kontroler:
+      // `prediction.js` dzieli korektę na klatki po większej ze współrzędnych
+      // (metryka Czebyszewa), więc korekta ukośna mogłaby przesunąć obraz o
+      // √2 px przy progu 1 px. Ten pomiar taką sytuację złapie.
       const { visualCorrection } = controller.view();
       const stepPx = Math.hypot(
         visualCorrection.x - previousCorrection.x,

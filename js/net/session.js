@@ -3,12 +3,41 @@
 // na polskie copy, pilnuje tokenu w sessionStorage i wraca do swojego slotu
 // do 60 sekund po zerwaniu połączenia. Wszystkie zależności są wstrzykiwane,
 // więc całość testuje się bez WASM i bez WebTransportu.
+import { TICK_MS } from '../constants.js';
 
 /** Klucz tokenu rejoin — wyłącznie sessionStorage, nigdy localStorage. */
 export const TOKEN_KEY = 'tank1990.multiplayer.token';
 
-/** O tyle ticków wyprzedzamy ostatnią migawkę; okno serwera ma 8 ticków. */
-export const INPUT_LEAD_TICKS = 4;
+/**
+ * Zapas wyprzedzenia ponad sam obrót po sieci. Trzy ticki mieszczą jitter
+ * dostarczenia i granulację zaokrąglenia, a i tak zostawiają połowę
+ * ośmiotickowego okna serwera na zapas z drugiej strony.
+ */
+export const INPUT_LEAD_MARGIN_TICKS = 3;
+
+/**
+ * Górny zacisk wyprzedzenia. Dwadzieścia ticków pokrywa RTT do mniej więcej
+ * 340 ms; przy wyższym opóźnieniu wejścia znów zaczynają się spóźniać, ale
+ * co-op w takiej sieci i tak nie nadaje się do grania.
+ */
+export const MAX_INPUT_LEAD_TICKS = 20;
+
+/**
+ * O ile ticków wyprzedzać ostatnią migawkę przy danym RTT.
+ *
+ * Pokój bierze ramkę na tick `T` w chwili, gdy zaczyna go wykonywać, i
+ * przyjmuje wyłącznie ticki z okna `[T, T + 8]` — spóźnione odrzuca CICHO, bez
+ * jednego bajtu odpowiedzi. Licznik odbijamy od migawki, która jest w locie pół
+ * obrotu, a wysłane wejście leci kolejne pół, więc wyprzedzenie musi pokryć
+ * PEŁNY obrót. Stała czwórka pokrywała go tylko do RTT około 67 ms; przy 150 ms
+ * wszystkie ramki (razem z redundancją) lądowały pięć ticków po czasie, czyli
+ * gracz tracił sterowanie bez żadnego komunikatu.
+ */
+export function leadTicksForRtt(rttMs) {
+  const rtt = Number.isFinite(rttMs) && rttMs > 0 ? rttMs : 0;
+  const ticks = Math.round(rtt / TICK_MS) + INPUT_LEAD_MARGIN_TICKS;
+  return Math.min(MAX_INPUT_LEAD_TICKS, Math.max(INPUT_LEAD_MARGIN_TICKS, ticks));
+}
 
 /** Ile czasu serwer trzyma slot — po tym oknie reconnect nie ma sensu. */
 export const RECONNECT_WINDOW_MS = 60_000;
@@ -64,6 +93,8 @@ export function createMultiplayerSession({
   let token = null;
   let inputTick = 0;
   let lastSnapshotTick = 0;
+  let inputLeadTicks = INPUT_LEAD_MARGIN_TICKS;
+  let helloSentAtMs = null;
   let inputHistory = [];
   let reconnectAttempt = 0;
   let reconnectTimer = null;
@@ -114,6 +145,9 @@ export function createMultiplayerSession({
     try {
       // Kolejne `connect()` samo domyka poprzednią epokę transportu.
       await transport.connect(token);
+      // Każdy reconnect to nowy handshake, czyli świeży pomiar RTT: sieć po
+      // zerwaniu bywa zupełnie inna niż ta sprzed minuty.
+      helloSentAtMs = now();
       // Sukces transportu to jeszcze nie powrót do gry — na to czeka handler
       // `full`; jeśli serwer nas nie wpuści, deadline i tak zamknie sprawę.
     } catch {
@@ -152,6 +186,14 @@ export function createMultiplayerSession({
   function onReliable(message) {
     switch (message.type) {
       case 'welcome':
+        // Jedyny darmowy pomiar RTT w tym protokole: Hello poszło w chwili, gdy
+        // `transport.connect()` się rozwiązał, a Welcome jest pierwszą
+        // odpowiedzią serwera. Wejść nikt nie potwierdza, więc adaptacja w
+        // trakcie gry wymagałaby zmiany protokołu.
+        if (helloSentAtMs !== null) {
+          inputLeadTicks = leadTicksForRtt(now() - helloSentAtMs);
+          helloSentAtMs = null;
+        }
         if (message.version !== codec.protocolVersion) {
           // Token starego protokołu jest bezużyteczny: rejoin skończyłby się
           // kolejnym VersionMismatch, a gracz i tak musi odświeżyć stronę.
@@ -267,7 +309,7 @@ export function createMultiplayerSession({
     // Resync z migawek: serwer przyjmuje wejścia tylko w oknie ośmiu ticków i
     // po stallu pomija zaległe, więc licznik dogania rzeczywisty tick serwera
     // zamiast dryfować w nieskończoność.
-    inputTick = Math.max((inputTick + 1) >>> 0, (lastSnapshotTick + INPUT_LEAD_TICKS) >>> 0);
+    inputTick = Math.max((inputTick + 1) >>> 0, (lastSnapshotTick + inputLeadTicks) >>> 0);
     // Kodek rzuca przy kierunku spoza -1..3 — normalizujemy tutaj, żeby żadne
     // wejście z UI nie ubiło pętli gry.
     const dir = Number.isInteger(frame.dir) && frame.dir >= -1 && frame.dir <= 3 ? frame.dir : -1;
@@ -309,6 +351,8 @@ export function createMultiplayerSession({
       inputTick = 0;
       lastSnapshotTick = 0;
       inputHistory = [];
+      inputLeadTicks = INPUT_LEAD_MARGIN_TICKS;
+      helloSentAtMs = null;
       const saved = readToken(sessionStore);
       // Token sprzed odświeżenia strony liczy się jak własny — gdyby serwer
       // zamknął nas przed Welcome, wciąż mamy o co walczyć w reconnekcie.
@@ -316,6 +360,9 @@ export function createMultiplayerSession({
       publish({ kind: 'connecting' });
       try {
         await transport.connect(saved);
+        // `connect()` rozwiązuje się zaraz po zapisaniu Hello do strumienia,
+        // więc to najbliższy moment nadania, jaki fasada widzi.
+        helloSentAtMs = now();
       } catch (error) {
         // `leave()` w trakcie łączenia zdążył już opublikować `idle` — wtedy
         // jawne odrzucenie transportu nie jest błędem do pokazania graczowi.
@@ -359,6 +406,8 @@ export function createMultiplayerSession({
       inputTick = 0;
       lastSnapshotTick = 0;
       inputHistory = [];
+      inputLeadTicks = INPUT_LEAD_MARGIN_TICKS;
+      helloSentAtMs = null;
       prediction?.clear();
       prediction = null;
       state = null;
