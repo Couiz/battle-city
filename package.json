@@ -12,6 +12,8 @@
     "server": "cargo run --release --manifest-path crates/tank-server/Cargo.toml",
     "test:rust": "cargo test --workspace",
     "test:wasm": "cargo test -p tank-core --features wasm",
-    "build:wasm": "wasm-pack build crates/tank-core --target web --out-dir ../../pkg --features wasm --locked"
+    "build:wasm": "wasm-pack build crates/tank-core --target web --out-dir ../../pkg --features wasm --locked",
+    "test:replays": "cargo test --manifest-path crates/tank-core/Cargo.toml --test replays",
+    "test:all": "npm run build:wasm && npm test && npm run test:netcode && npm run test:wasm && npm run test:rust && npm run test:replays"
   }
 }

@@ -234,13 +234,23 @@ debiutują na tych samych planszach co w oryginale (las na 2, woda na 4, lód na
 
 ## Testy
 
+Całą macierz jednym poleceniem:
+
 ```bash
-npm run build:wasm
-npm test
-npm run test:netcode
-npm run test:core
-npm run test:rust
+npm run test:all
 ```
+
+Skrót odpala po kolei to samo, co można wywołać osobno — od najtańszego:
+
+| Polecenie | Zakres |
+|---|---|
+| `npm run build:wasm` | budowa `pkg/`, bez której testy JS nie mają czego ładować |
+| `npm test` | wszystkie testy JS (`tests/*.test.js`) |
+| `npm run test:netcode` | sam netcode klienta (`tests/net-*.test.js`) |
+| `npm run test:wasm` | rdzeń Rust z włączoną cechą `wasm`, czyli kontrakt eksportu do przeglądarki |
+| `npm run test:rust` | cały workspace Rust: rdzeń, serwer i testy E2E po WebTransporcie |
+| `npm run test:replays` | deterministyczne replaye rdzenia, w tym replay co-opu |
+| `npm run test:core` | sam crate `tank-core`, przydatny przy pracy nad logiką gry |
 
 Projekt nie ma zależności npm, więc `npm install` nie jest potrzebne. Testy JS wymagają
 wcześniej wygenerowanego `pkg/` i Node.js z wbudowanym runnerem `node --test`; testy natywnego
@@ -250,10 +260,11 @@ Testy Rust pokrywają logikę gry, deterministyczne replaye, kontrakt snapshotu 
 do WASM oraz serwer pokoi razem z testem E2E po prawdziwym WebTransporcie. Testy JS pokrywają
 adapter rdzenia, maszynę stanów ekranów, rekord w `localStorage` oraz — na atrapach kontekstu
 2D i `AudioContext` — to, co rysują renderer, HUD i ekrany oraz jakie węzły buduje warstwa
-dźwięku. Osobny zestaw `npm run test:netcode` (pliki `tests/net-*.test.js`) sprawdza kodek,
-transport, predykcję, interpolację i fasadę sesji, a `tests/net-latency.test.js` przepuszcza
-dwa prawdziwe rdzenie predykcji przez łącze z RTT 150 ms i utratą co dziesiątej migawki:
-pilnuje progów planu — surowej korekty do 4 px i kroku wygładzania do 1 px.
+dźwięku. Zestaw netcode sprawdza kodek, transport, predykcję, interpolację i fasadę sesji,
+a `tests/net-latency.test.js` przepuszcza dwa prawdziwe rdzenie predykcji przez łącze z RTT
+150 ms i utratą co dziesiątej migawki: pilnuje progów planu (surowa korekta do 4 px, krok
+wygładzania do 1 px) oraz tego, że numery ticków wejścia trafiają w okno akceptacji serwera
+przy RTT od 0 do 300 ms.
 
 Poza zasięgiem automatycznych testów pozostają wygląd, brzmienie i płynność oceniane
 w przeglądarce, a w kooperacji także smoke test w dwóch oknach opisany wyżej.
