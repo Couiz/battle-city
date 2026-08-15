@@ -223,6 +223,30 @@ test('close w trakcie connect daje kontrolowany błąd, nie TypeError', async ()
   assert.equal(fake.closeCalls.length, 1);
 });
 
+test('close trafiający w okno write(hello) też odrzuca connect', async () => {
+  const { fake, transport } = setup();
+  // Zawieszamy sink kanału niezawodnego, żeby `close()` trafił dokładnie
+  // w `await write(hello)` — ostatni await w `connect()`.
+  let releaseWrite;
+  const gate = new Promise((resolve) => { releaseWrite = resolve; });
+  const openBi = fake.createBidirectionalStream.bind(fake);
+  fake.createBidirectionalStream = async () => {
+    const stream = await openBi();
+    return {
+      readable: stream.readable,
+      writable: new WritableStream({
+        write: async (value) => { fake.reliableWrites.push(value); await gate; },
+      }),
+    };
+  };
+  const pending = transport.connect(null);
+  await fake.flush();
+  assert.equal(fake.reliableWrites.length, 1, 'connect ma wisieć na write(hello)');
+  transport.close();
+  releaseWrite();
+  await assert.rejects(pending, /transport zamknięty w trakcie łączenia/);
+});
+
 test('wyjątek słuchacza reliable nie ubija pompy ani nie udaje błędu protokołu', async () => {
   const { fake, transport } = setup();
   const seen = [];

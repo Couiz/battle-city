@@ -113,6 +113,10 @@ export function createTransport({ url, certificateHash, createWebTransport, code
         .then(() => { if (epoch === sessionEpoch) emit('closed'); })
         .catch((error) => { if (epoch === sessionEpoch) emit('error', error); });
       await reliableWriter.write(codec.hello(token));
+      // Także tutaj: `close()` trafiony w okno powyższego await nie może
+      // skończyć się spełnioną obietnicą — konsument zawisłby na Welcome
+      // zamiast wejść w backoff.
+      abortIfStale();
     },
 
     /** Wysyła gotową ramkę kanałem niezawodnym. */
