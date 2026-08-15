@@ -61,6 +61,11 @@ export function createNetworkState({ slot, prediction }) {
   let stageIndex = 0;
   let phase = 'lobby';
   let lastSnapshotTick = -1;
+  // Czy predykcja prowadzi w tej chwili nasz czołg. Rdzeń pamięta gracza aż do
+  // kolejnego `start`, więc bez tej bramki po pełnym stanie bez naszego czołgu
+  // (śmierć, respawn, dołączenie do trwającej gry) widok rysowałby ducha na
+  // ostatniej przewidzianej pozycji przez całe okno do następnego `full`.
+  let predictionStarted = false;
 
   /** Identyfikator naszego czołgu znamy wyłącznie ze statystyk serwera. */
   const localTankId = () => stats.find((item) => item.slot === slot)?.tankId;
@@ -82,6 +87,7 @@ export function createNetworkState({ slot, prediction }) {
         prediction.applyTerrain(level.cells);
         {
           const localTank = dynamic.tanks.find((tank) => tank.id === localTankId());
+          predictionStarted = Boolean(localTank);
           if (localTank) prediction.start(message.state.tick, localTank);
         }
         break;
@@ -154,7 +160,7 @@ export function createNetworkState({ slot, prediction }) {
     const remoteTanks = sampled.tanks.filter((tank) => tank.id !== localId);
     // Własny czołg rysujemy z predykcji; korekta dojeżdża jako przesunięcie
     // obrazu, żeby uzgodnienie nie było widocznym skokiem.
-    const localTank = localId !== undefined && predicted.tank
+    const localTank = predictionStarted && localId !== undefined && predicted.tank
       ? [{
         ...predicted.tank,
         renderOffsetX: predicted.visualCorrection.x,
@@ -164,9 +170,9 @@ export function createNetworkState({ slot, prediction }) {
     // Po pierwszej migawce z własnym pociskiem rządzi serwer — inaczej przez
     // czas RTT rysowalibyśmy ten sam pocisk dwa razy.
     // Bez znanego id własnego czołgu nie odróżnimy swoich pocisków od obcych,
-    // więc nie dokładamy wtedy niczego z predykcji.
+    // a bez wystartowanej predykcji jej pociski są równie nieaktualne jak czołg.
     const serverOwnBullets = sampled.bullets.filter((bullet) => bullet.ownerId === localId);
-    const ownBullets = localId === undefined || serverOwnBullets.length
+    const ownBullets = !predictionStarted || localId === undefined || serverOwnBullets.length
       ? serverOwnBullets
       : predicted.bullets;
     effects = effects
@@ -218,6 +224,7 @@ export function createNetworkState({ slot, prediction }) {
     stageIndex = 0;
     phase = 'lobby';
     lastSnapshotTick = -1;
+    predictionStarted = false;
   }
 
   return { applyReliable, applySnapshot, tick, view, reset };

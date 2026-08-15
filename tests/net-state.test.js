@@ -113,6 +113,29 @@ test('full bez lokalnego czołgu nie startuje predykcji', () => {
   assert.deepEqual(state.view(1000).tanks.map((item) => item.id), [1, 2]);
 });
 
+test('full bez naszego czołgu nie zostawia ducha z predykcji', () => {
+  const { state, prediction } = stateFixture();
+  prediction.viewResult.bullets = [bullet(30, 1)];
+  assert.ok(state.view(1000).tanks.some((item) => item.id === 1));
+
+  // Śmierć, respawn albo dołączenie do trwającej gry: statystyki wciąż znają
+  // nasz `tankId`, ale czołgu nie ma na planszy, więc predykcja nie startuje.
+  state.applyReliable(fullMessage({ tanks: [tank(2, 40)] }), 1010);
+  const view = state.view(1010);
+  assert.deepEqual(view.tanks.map((item) => item.id), [2]);
+  assert.deepEqual(view.bullets, []);
+});
+
+test('kolejny full z naszym czołgiem wraca do predykcji', () => {
+  const { state, prediction } = stateFixture();
+  state.applyReliable(fullMessage({ tanks: [tank(2, 40)] }), 1010);
+  state.applyReliable(fullMessage(), 1020);
+  prediction.viewResult.bullets = [bullet(30, 1)];
+  const view = state.view(1020);
+  assert.equal(view.tanks.find((item) => item.id === 1).rect.x, 0);
+  assert.deepEqual(view.bullets.map((item) => item.x), [30]);
+});
+
 for (const [name, message, assertState] of [
   ['teren', { type: 'terrain', changes: [{ index: 9, tile: 2 }] },
     (view) => assert.equal(view.level.cells[9], 2)],
