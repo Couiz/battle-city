@@ -299,6 +299,12 @@ export function createMultiplayerSession({
       prediction?.clear();
       prediction = null;
       state = null;
+      // Liczniki resynca też są własnością starej gry: migawka tick ~5000
+      // z poprzedniej sesji dociągałaby wejścia nowej (full tick ~12) daleko
+      // poza okno [tick, tick+8] serwera — cicho odrzucane, gracz stoi.
+      inputTick = 0;
+      lastSnapshotTick = 0;
+      inputHistory = [];
       const saved = readToken(sessionStore);
       // Token sprzed odświeżenia strony liczy się jak własny — gdyby serwer
       // zamknął nas przed Welcome, wciąż mamy o co walczyć w reconnekcie.
