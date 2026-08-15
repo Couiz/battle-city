@@ -808,9 +808,15 @@ impl Room {
         }
 
         if self.tick % SNAPSHOT_EVERY == 0 {
+            let state = self.state.as_ref().expect("stan istnieje");
             let snap = Snapshot {
                 tick: self.tick,
-                dynamic: dynamic_from_state(self.state.as_ref().expect("stan istnieje")),
+                remaining_enemies: tank_core::enemy_ai::remaining_enemies(
+                    &state.spawner,
+                    &state.tanks,
+                )
+                .min(255) as u8,
+                dynamic: dynamic_from_state(state),
             };
             out.push(Outbound {
                 target: Target::All,
@@ -999,6 +1005,7 @@ impl Room {
         (0..state.players.len())
             .map(|slot| PlayerStats {
                 slot: slot as u8,
+                tank_id: state.players[slot].tank_id as u16,
                 score: state.players[slot].score,
                 lives: state.players[slot].lives.clamp(-128, 127) as i8,
                 tier: game::player_tank(state, slot).map_or(0, |t| t.tier.min(3)),
@@ -1513,6 +1520,50 @@ mod tests {
         assert!(noisy
             .iter()
             .any(|o| o.bytes[0] == tank_core::proto::S_STATS));
+    }
+
+    #[test]
+    fn respawn_utrzymuje_ten_sam_czolg_slotu() {
+        let mut r = room_in_play();
+        r.step(0);
+        let przed = r.state().unwrap().players[0].tank_id;
+
+        // Czołg slotu 0 ginie i wraca bez karencji.
+        let idx = game::player_tank_index(r.state().unwrap(), 0).expect("czołg gracza istnieje");
+        r.state_mut().unwrap().tanks[idx].dead = true;
+        r.state_mut().unwrap().players[0].respawn_ms = 0.0;
+        r.step(0);
+
+        // Rdzeń ożywia tę samą jednostkę, więc `tank_id` jest stałe przez całą
+        // grę. Klient i tak potrzebuje go w statystykach: bez niego nie wie,
+        // który czołg z migawki jest jego, a `id` czołgu nie równa się slotowi.
+        assert!(!r.state().unwrap().tanks[idx].dead);
+        assert_eq!(r.state().unwrap().players[0].tank_id, przed);
+    }
+
+    #[test]
+    fn zmiana_czolgu_slotu_rozsyla_nowe_statystyki() {
+        let mut r = room_in_play();
+        r.step(0); // pierwszy tick rozsyła stan wyjściowy
+        assert!(!r
+            .step(0)
+            .iter()
+            .any(|o| o.bytes[0] == tank_core::proto::S_STATS));
+
+        // Samo `tank_id` musi wystarczyć do ponownej wysyłki — gdyby rdzeń
+        // kiedyś zaczął nadawać nową jednostkę po respawnie, klient nie może
+        // zostać z nieaktualnym przypisaniem slot → czołg.
+        r.state_mut().unwrap().players[0].tank_id = 77;
+        let out = r.step(0);
+
+        let stats = out
+            .iter()
+            .find_map(|o| match decode_server(&o.bytes) {
+                Ok(ServerMessage::Stats(stats)) => Some(stats),
+                _ => None,
+            })
+            .expect("zmiana tank_id musi wyprodukować S_STATS");
+        assert_eq!(stats[0].tank_id, 77);
     }
 
     #[test]

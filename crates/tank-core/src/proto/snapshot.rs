@@ -40,6 +40,8 @@ pub struct SnapTank {
     pub dir: u8,
     pub moving: bool,
     pub tier: u8,
+    /// Ile trafień jeszcze wytrzyma — renderer maluje po tym pancerz wroga.
+    pub armor_hits: u8,
     pub shielded: bool,
     pub frozen: bool,
     pub blinking: bool,
@@ -53,6 +55,9 @@ pub struct SnapBullet {
     pub dir: u8,
     pub power: u8,
     pub enemy: bool,
+    /// Identyfikator czołgu, który oddał strzał — klient po nim rozpoznaje
+    /// własne pociski przy predykcji.
+    pub owner_id: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +113,9 @@ impl Dynamic {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub tick: u32,
+    /// Wrogowie aktywni plus jeszcze niewypuszczeni z kolejki — nasycone do 31,
+    /// bo pole ma 5 bitów, a etap wystawia najwyżej 20.
+    pub remaining_enemies: u8,
     pub dynamic: Dynamic,
 }
 
@@ -149,6 +157,7 @@ pub fn dynamic_from_state(state: &GameState) -> Dynamic {
                 dir: t.dir as u8,
                 moving: t.moving,
                 tier: t.tier.min(3),
+                armor_hits: t.armor_hits.clamp(0, 4) as u8,
                 shielded: t.shield_ms > 0.0,
                 frozen: t.frozen_ms > 0.0,
                 blinking: t.spawn_blink_ms > 0.0,
@@ -166,6 +175,7 @@ pub fn dynamic_from_state(state: &GameState) -> Dynamic {
                 dir: b.dir as u8,
                 power: b.power.min(3),
                 enemy: b.side == Side::Enemy,
+                owner_id: b.owner_id as u16,
             })
             .collect(),
         powerups: state
@@ -194,6 +204,7 @@ pub fn write_dynamic(w: &mut BitWriter, d: &Dynamic) {
         w.write(u32::from(t.dir), 2);
         w.write_bool(t.moving);
         w.write(u32::from(t.tier), 2);
+        w.write(u32::from(t.armor_hits.min(4)), 3);
         w.write_bool(t.shielded);
         w.write_bool(t.frozen);
         w.write_bool(t.blinking);
@@ -205,6 +216,7 @@ pub fn write_dynamic(w: &mut BitWriter, d: &Dynamic) {
         w.write(u32::from(b.dir), 2);
         w.write(u32::from(b.power), 2);
         w.write_bool(b.enemy);
+        w.write(u32::from(b.owner_id), 16);
     }
     for p in d.powerups.iter().take(MAX_POWERUPS) {
         w.write(u32::from(quantize_pos(p.x)), 16);
@@ -235,6 +247,7 @@ pub fn read_dynamic(r: &mut BitReader<'_>) -> Result<Dynamic, ProtoError> {
             dir: r.read(2)? as u8,
             moving: r.read_bool()?,
             tier: r.read(2)? as u8,
+            armor_hits: r.read(3)? as u8,
             shielded: r.read_bool()?,
             frozen: r.read_bool()?,
             blinking: r.read_bool()?,
@@ -250,6 +263,7 @@ pub fn read_dynamic(r: &mut BitReader<'_>) -> Result<Dynamic, ProtoError> {
             dir: r.read(2)? as u8,
             power: r.read(2)? as u8,
             enemy: r.read_bool()?,
+            owner_id: r.read(16)? as u16,
         });
     }
 
@@ -274,6 +288,7 @@ pub fn encode_snapshot(snap: &Snapshot) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.write(u32::from(DG_SNAPSHOT), 8);
     w.write(snap.tick, 32);
+    w.write(u32::from(snap.remaining_enemies.min(31)), 5);
     write_dynamic(&mut w, &snap.dynamic);
     w.finish()
 }
@@ -285,8 +300,13 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, ProtoError> {
         return Err(ProtoError::BadTag(tag));
     }
     let tick = r.read(32)?;
+    let remaining_enemies = r.read(5)? as u8;
     let dynamic = read_dynamic(&mut r)?;
-    Ok(Snapshot { tick, dynamic })
+    Ok(Snapshot {
+        tick,
+        remaining_enemies,
+        dynamic,
+    })
 }
 
 #[cfg(test)]
@@ -304,6 +324,7 @@ mod tests {
                     dir: 0,
                     moving: true,
                     tier: 2,
+                    armor_hits: 1,
                     shielded: true,
                     frozen: false,
                     blinking: false,
@@ -317,6 +338,7 @@ mod tests {
                     dir: 2,
                     moving: false,
                     tier: 0,
+                    armor_hits: 1,
                     shielded: false,
                     frozen: false,
                     blinking: false,
@@ -330,6 +352,7 @@ mod tests {
                     dir: 2,
                     moving: true,
                     tier: 0,
+                    armor_hits: 4,
                     shielded: false,
                     frozen: true,
                     blinking: true,
@@ -343,6 +366,7 @@ mod tests {
                     dir: 0,
                     power: 1,
                     enemy: false,
+                    owner_id: 1,
                 },
                 SnapBullet {
                     x: 100.0,
@@ -350,6 +374,7 @@ mod tests {
                     dir: 2,
                     power: 0,
                     enemy: true,
+                    owner_id: 7,
                 },
             ],
             powerups: vec![SnapPowerup {
@@ -360,22 +385,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn roundtrip_migawki() {
-        let snap = Snapshot {
-            tick: 4242,
-            dynamic: przykladowy_dynamic(),
-        };
-        let bytes = encode_snapshot(&snap);
-        let out = decode_snapshot(&bytes).unwrap();
-        assert_eq!(out.tick, 4242);
-        assert_eq!(out.dynamic, snap.dynamic.quantized());
-    }
-
-    #[test]
-    fn pelna_migawka_miesci_sie_w_budzecie() {
+    /// Migawka o zadanej liczności — bierze `przykladowy_dynamic` jako zalążek
+    /// i dopycha resztę wypełniaczem, żeby testy budżetu mówiły wprost, ile
+    /// obiektów mieszczą.
+    fn fixture_dynamic(tanks: usize, bullets: usize, powerups: usize) -> Dynamic {
         let mut d = przykladowy_dynamic();
-        while d.tanks.len() < 6 {
+        while d.tanks.len() < tanks {
             let n = d.tanks.len() as u16;
             d.tanks.push(SnapTank {
                 id: 10 + n,
@@ -385,27 +400,131 @@ mod tests {
                 dir: 1,
                 moving: true,
                 tier: 0,
+                armor_hits: 1,
                 shielded: false,
                 frozen: false,
                 blinking: false,
                 flashing: false,
             });
         }
-        while d.bullets.len() < 6 {
+        d.tanks.truncate(tanks);
+        while d.bullets.len() < bullets {
+            let n = d.bullets.len() as u16;
             d.bullets.push(SnapBullet {
                 x: 5.0,
                 y: 5.0,
                 dir: 3,
                 power: 0,
                 enemy: true,
+                owner_id: 10 + n,
             });
         }
+        d.bullets.truncate(bullets);
+        while d.powerups.len() < powerups {
+            d.powerups.push(SnapPowerup {
+                x: 48.0,
+                y: 48.0,
+                kind: 0,
+            });
+        }
+        d.powerups.truncate(powerups);
+        d
+    }
+
+    #[test]
+    fn roundtrip_migawki() {
+        let snap = Snapshot {
+            tick: 4242,
+            remaining_enemies: 13,
+            dynamic: przykladowy_dynamic(),
+        };
+        let bytes = encode_snapshot(&snap);
+        let out = decode_snapshot(&bytes).unwrap();
+        assert_eq!(out.tick, 4242);
+        assert_eq!(out.remaining_enemies, 13);
+        assert_eq!(out.dynamic, snap.dynamic.quantized());
+    }
+
+    #[test]
+    fn pelna_migawka_miesci_sie_w_budzecie() {
         let bytes = encode_snapshot(&Snapshot {
             tick: u32::MAX,
-            dynamic: d,
+            remaining_enemies: 20,
+            dynamic: fixture_dynamic(6, 6, 1),
         });
-        assert_eq!(bytes.len(), 84, "układ bitów zmienił rozmiar migawki");
+        assert_eq!(bytes.len(), 99, "układ bitów zmienił rozmiar migawki");
         assert!(bytes.len() <= MAX_SNAPSHOT_BYTES);
+    }
+
+    #[test]
+    fn snapshot_zachowuje_pancerz_i_wlasciciela_pocisku() {
+        let dynamic = Dynamic {
+            tanks: vec![SnapTank {
+                id: 9,
+                x: 10.0,
+                y: 20.0,
+                kind: 4,
+                dir: 0,
+                moving: true,
+                tier: 0,
+                armor_hits: 3,
+                shielded: false,
+                frozen: false,
+                blinking: false,
+                flashing: false,
+            }],
+            bullets: vec![SnapBullet {
+                x: 12.0,
+                y: 16.0,
+                dir: 0,
+                power: 2,
+                enemy: false,
+                owner_id: 9,
+            }],
+            powerups: vec![],
+        };
+        let out = decode_snapshot(&encode_snapshot(&Snapshot {
+            tick: 7,
+            remaining_enemies: 20,
+            dynamic,
+        }))
+        .unwrap();
+        assert_eq!(out.dynamic.tanks[0].armor_hits, 3);
+        assert_eq!(out.dynamic.bullets[0].owner_id, 9);
+    }
+
+    #[test]
+    fn snapshot_zachowuje_liczbe_pozostalych_wrogow() {
+        let snapshot = Snapshot {
+            tick: 7,
+            remaining_enemies: 20,
+            dynamic: Dynamic::default(),
+        };
+        assert_eq!(
+            decode_snapshot(&encode_snapshot(&snapshot))
+                .unwrap()
+                .remaining_enemies,
+            20
+        );
+    }
+
+    /// 6 / 8 / 1 to nie „typowy”, lecz najgorszy osiągalny przypadek:
+    /// `MAX_ENEMIES_ON_FIELD` to 4, więc czołgów jest najwyżej 4 + 2 graczy;
+    /// pocisków 2 × 2 gracze na tierze ≥ 2 plus 4 × 1 wróg; bonus zawsze jeden,
+    /// bo `game` czyści listę przed dołożeniem nowego.
+    #[test]
+    fn rozszerzona_typowa_migawka_nadal_miesci_sie_w_120_bajtach() {
+        let dynamic = fixture_dynamic(6, 8, 1);
+        let bytes = encode_snapshot(&Snapshot {
+            tick: u32::MAX,
+            remaining_enemies: 20,
+            dynamic,
+        });
+        assert!(
+            bytes.len() <= MAX_SNAPSHOT_BYTES,
+            "migawka ma {} B",
+            bytes.len()
+        );
     }
 
     #[test]
@@ -427,6 +546,7 @@ mod tests {
     fn zly_tag_i_urwana_migawka_sa_odrzucane() {
         let snap = Snapshot {
             tick: 1,
+            remaining_enemies: 4,
             dynamic: przykladowy_dynamic(),
         };
         let mut bytes = encode_snapshot(&snap);
@@ -447,6 +567,8 @@ mod tests {
         assert_eq!(d.tanks[0].kind, 0, "gracz ma rodzaj 0");
         let bytes = encode_snapshot(&Snapshot {
             tick: 600,
+            remaining_enemies: crate::enemy_ai::remaining_enemies(&state.spawner, &state.tanks)
+                as u8,
             dynamic: d,
         });
         assert!(
@@ -468,6 +590,7 @@ mod tests {
                     dir: 0,
                     moving: false,
                     tier: 0,
+                    armor_hits: 1,
                     shielded: false,
                     frozen: false,
                     blinking: false,
@@ -479,6 +602,7 @@ mod tests {
         };
         let out = decode_snapshot(&encode_snapshot(&Snapshot {
             tick: 0,
+            remaining_enemies: 15,
             dynamic: d.clone(),
         }))
         .unwrap();

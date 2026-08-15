@@ -13,6 +13,10 @@ pub const CELL_COUNT: usize = 676;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerStats {
     pub slot: u8,
+    /// Czołg, którym w tej chwili gra ten slot. Migawka niesie same `id`
+    /// czołgów, a te nie równają się numerom slotów, więc bez tego pola klient
+    /// nie wie, którą jednostkę na planszy przewidywać jako własną.
+    pub tank_id: u16,
     pub score: u32,
     pub lives: i8,
     pub tier: u8,
@@ -201,6 +205,7 @@ fn write_stats(w: &mut BitWriter, stats: &[PlayerStats]) {
     w.write(stats.len() as u32, 4);
     for s in stats {
         w.write(u32::from(s.slot), 4);
+        w.write(u32::from(s.tank_id), 16);
         w.write(s.score, 32);
         // `i8` przesyłamy w ośmiobitowym uzupełnieniu do dwóch.
         w.write((s.lives as i32 as u32) & 0xFF, 8);
@@ -215,6 +220,7 @@ fn read_stats(r: &mut BitReader<'_>) -> Result<Vec<PlayerStats>, ProtoError> {
     for _ in 0..n {
         out.push(PlayerStats {
             slot: r.read(4)? as u8,
+            tank_id: r.read(16)? as u16,
             score: r.read(32)?,
             lives: r.read(8)? as u8 as i8,
             tier: r.read(2)? as u8,
@@ -617,6 +623,7 @@ mod tests {
         let stats = vec![
             PlayerStats {
                 slot: 0,
+                tank_id: 1,
                 score: 12_300,
                 lives: 2,
                 tier: 3,
@@ -624,6 +631,7 @@ mod tests {
             },
             PlayerStats {
                 slot: 1,
+                tank_id: 0,
                 score: 0,
                 lives: -1,
                 tier: 0,
@@ -696,6 +704,19 @@ mod tests {
     }
 
     #[test]
+    fn statystyki_najpierw_mapuja_slot_na_biezacy_czolg() {
+        let msg = ServerMessage::Stats(vec![PlayerStats {
+            slot: 1,
+            tank_id: 0xBEEF,
+            score: 1200,
+            lives: 2,
+            tier: 1,
+            connected: true,
+        }]);
+        assert_eq!(decode_server(&encode_server(&msg)).unwrap(), msg);
+    }
+
+    #[test]
     fn roundtrip_pelnego_stanu() {
         let full = FullState {
             tick: 9001,
@@ -709,6 +730,7 @@ mod tests {
             remaining_kinds: vec![1, 1, 2, 4, 3],
             stats: vec![PlayerStats {
                 slot: 0,
+                tank_id: 1,
                 score: 500,
                 lives: 3,
                 tier: 1,
@@ -723,6 +745,7 @@ mod tests {
                     dir: 0,
                     moving: false,
                     tier: 1,
+                    armor_hits: 1,
                     shielded: true,
                     frozen: false,
                     blinking: false,
