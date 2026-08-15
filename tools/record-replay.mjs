@@ -13,6 +13,10 @@ const SCENARIOS = [
   { seed: 7, stageIndex: 4, ticks: 3600 },
   { seed: 42, stageIndex: 11, ticks: 3600 },
   { seed: 123456789, stageIndex: 30, ticks: 7200 },
+  // Jedyny scenariusz, w którym gracz podnosi granat: w ticku 1257 wysadza nim
+  // czterech wrogów naraz i dożywa końca nagrania. Hash z ticku 1260 łapie
+  // jeszcze świeże pary Boom/Score, więc pilnuje ich kolejności.
+  { seed: 18559, stageIndex: 12, ticks: 3600 },
 ];
 
 mkdirSync(new URL('../tests/fixtures/replays/', import.meta.url), { recursive: true });

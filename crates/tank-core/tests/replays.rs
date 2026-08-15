@@ -29,6 +29,14 @@ const FIXTURES: &[(&str, u32, u32, u32)] = &[
         30,
         7200,
     ),
+    // Jedyny scenariusz z podniesionym granatem — pilnuje kolejności par
+    // Boom/Score po wysadzeniu czterech wrogów naraz.
+    (
+        include_str!("../../../tests/fixtures/replays/replay-s18559-st12.json"),
+        18559,
+        12,
+        3600,
+    ),
 ];
 
 /// Minimalny parser pola `hashes` utrzymuje domyślny crate bez zależności.

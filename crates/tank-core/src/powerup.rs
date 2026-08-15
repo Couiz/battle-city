@@ -122,8 +122,8 @@ pub fn apply_powerup(state: &mut GameState, slot: usize, kind: PowerupKind, x: f
                         .then_some(index)
                 })
                 .collect();
-            // Od końca, żeby indeksy nie zjeżdżały przy ewentualnym usuwaniu.
-            for index in targets.into_iter().rev() {
+            // Rosnąco, bo kolejność par Boom/Score trafia do hasha stanu.
+            for index in targets {
                 destroy_tank(state, index, Some(slot));
             }
         }
@@ -222,5 +222,37 @@ mod tests {
         apply_powerup(&mut state, 1, PowerupKind::Grenade, 40.0, 40.0);
         assert_eq!(state.players[1].kills.basic, 2);
         assert_eq!(state.players[0].kills.basic, 0);
+    }
+
+    #[test]
+    fn granat_niszczy_wrogow_w_kolejnosci_rosnacych_indeksow() {
+        // Kolejność par Boom/Score w `state.effects` jest częścią hasha stanu,
+        // więc musi odpowiadać kolejności czołgów w `state.tanks`, tak jak w JS.
+        let mut state = crate::game::create_coop_game_state(0, 1, 2);
+        let positions = [100.0, 200.0, 300.0];
+        for (offset, x) in positions.iter().enumerate() {
+            state.tanks.push(crate::tank::create_tank(
+                50 + offset as u32,
+                crate::tank::Side::Enemy,
+                crate::tank::Kind::Basic,
+                *x,
+                40.0,
+                crate::geom::Dir::Down,
+            ));
+        }
+
+        apply_powerup(&mut state, 0, PowerupKind::Grenade, 40.0, 40.0);
+
+        let kill_scores: Vec<f64> = state
+            .effects
+            .iter()
+            .filter(|effect| effect.kind == EffectKind::Score && effect.value != POWERUP_POINTS)
+            .map(|effect| effect.x)
+            .collect();
+        assert_eq!(
+            kill_scores,
+            positions.to_vec(),
+            "punkty za zniszczone czołgi muszą lecieć w kolejności rosnących indeksów"
+        );
     }
 }
