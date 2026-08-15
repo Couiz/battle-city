@@ -468,6 +468,20 @@ impl Room {
                     },
                 ));
             }
+            // Fazy rdzenia też w nim nie ma. Bez podsumowania wracający przegapi
+            // tally, a po przegranej utknąłby na zawsze — pokój już milczy.
+            if self.in_cleared_hold() {
+                out.push(Outbound::reliable(
+                    Target::Slot(slot),
+                    &self.stage_cleared_msg(),
+                ));
+            }
+            if self.phase == RoomPhase::GameOver {
+                out.push(Outbound::reliable(
+                    Target::Slot(slot),
+                    &ServerMessage::GameOver,
+                ));
+            }
             if let Some(stats) = self.emit_stats_if_changed() {
                 out.push(stats);
             }
@@ -1678,6 +1692,46 @@ mod tests {
             })
             .expect("wracający gracz nie dostał pauzy");
         assert!(pause > full_state, "pauza musi iść po pełnym stanie");
+    }
+
+    #[test]
+    fn reconnect_w_holdzie_powtarza_podsumowanie_planszy() {
+        let mut r = room_in_play();
+        {
+            let st = r.state_mut().unwrap();
+            st.spawner.spawned_count = st.spawner.queue.len();
+            st.tanks.retain(|t| t.side == tank_core::tank::Side::Player);
+        }
+        r.step(0);
+        r.mark_disconnected(1, 10);
+
+        let out = r.mark_reconnected(1, 1_000);
+
+        assert!(
+            out.iter().any(|o| o.target == Target::Slot(1)
+                && matches!(
+                    decode_server(&o.bytes),
+                    Ok(ServerMessage::StageCleared { rows, .. }) if !rows.is_empty()
+                )),
+            "wracający w holdzie nie zobaczył podsumowania planszy"
+        );
+    }
+
+    #[test]
+    fn reconnect_po_przegranej_powtarza_koniec_gry() {
+        let mut r = room_in_play();
+        r.state_mut().unwrap().eagle_alive = false;
+        r.step(0);
+        assert_eq!(r.phase(), RoomPhase::GameOver);
+        r.mark_disconnected(1, 10);
+
+        let out = r.mark_reconnected(1, 1_000);
+
+        assert!(
+            out.iter().any(|o| o.target == Target::Slot(1)
+                && matches!(decode_server(&o.bytes), Ok(ServerMessage::GameOver))),
+            "wracający po przegranej utknie w Playing — pokój już milczy"
+        );
     }
 
     #[test]
