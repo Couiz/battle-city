@@ -445,6 +445,31 @@ test('room publikuje lobby tylko przed pierwszym stanem gry', async () => {
   assert.equal(session.status().kind, 'playing');
 });
 
+test('gość buduje stan ze slotem z Room, nie z domyślnego Welcome', async () => {
+  const { session, transport, states, predictions } = fixture();
+  await session.connect();
+  // Świeże Hello: Welcome niesie slot domyślny (0) — miarodajny jest dopiero
+  // per-odbiorca slot z Room. Bez tego predykcja gościa prowadziła czołg hosta.
+  transport.emit('reliable', welcome({ slot: 0 }));
+  transport.emit('reliable', { type: 'room', code: 'K7XM', stageIndex: 0, slot: 1, peers: 2 });
+  assert.equal(session.status().slot, 1);
+  transport.emit('reliable', fullState({ slot: 1, tankId: 2 }));
+  assert.equal(states[0].args.slot, 1);
+  assert.equal(predictions[0].args.tankId, 2);
+});
+
+test('rejoin z tokenem trzyma slot z Welcome, Room per-odbiorca go nie psuje', async () => {
+  const { session, transport, states, store } = fixture();
+  store.setItem(TOKEN_KEY, JSON.stringify([...TOKEN]));
+  await session.connect();
+  // Welcome przy rejoinie niesie odzyskany slot; Room (jeśli w ogóle
+  // przyjdzie) jest per-odbiorca, więc powtarza ten sam numer.
+  transport.emit('reliable', welcome({ slot: 1 }));
+  transport.emit('reliable', { type: 'room', code: 'K7XM', stageIndex: 0, slot: 1, peers: 2 });
+  transport.emit('reliable', fullState({ slot: 1, tankId: 2 }));
+  assert.equal(states[0].args.slot, 1);
+});
+
 test('wiadomości stanu przed pierwszym full są ignorowane', async () => {
   const { session, transport, states } = fixture();
   await session.connect();

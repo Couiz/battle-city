@@ -207,6 +207,12 @@ export function createMultiplayerSession({
         sessionStore.setItem(TOKEN_KEY, JSON.stringify([...message.token]));
         break;
       case 'room':
+        // Slot w Room jest per-odbiorca i to on rozstrzyga, którym czołgiem
+        // gramy: Welcome po świeżym Hello niesie slot domyślny (miarodajny
+        // tylko przy rejoinie z tokenem). Bez tego nadpisania gość budował
+        // stan ze slotem hosta i predykcja prowadziła cudzy czołg. Przy
+        // rejoinie Room powtarza slot z Welcome, więc niczego nie psuje.
+        slot = message.slot;
         // Serwer wysyła Room w trakcie gry tylko wyjątkowo — ekran lobby wolno
         // pokazać wyłącznie, gdy sesja nie ma jeszcze stanu gry.
         if (!state) {
