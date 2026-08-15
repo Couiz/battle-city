@@ -38,6 +38,9 @@ struct Session {
     place: Option<(RoomCode, u8)>,
     hello: bool,
     closing: bool,
+    /// Od kiedy sesja jest po Hello i poza pokojem. `None` znaczy: albo przed
+    /// handshakiem, albo siedzi na slocie w pokoju.
+    roomless_since_ms: Option<u64>,
     window_start_ms: u64,
     window_count: u32,
 }
@@ -157,6 +160,7 @@ impl Hub {
                         place: None,
                         hello: false,
                         closing: false,
+                        roomless_since_ms: None,
                         window_start_ms: now_ms,
                         window_count: 0,
                     },
@@ -317,6 +321,8 @@ impl Hub {
             session.hello = true;
             session.token = token_out;
             session.place = place;
+            // Handshake bez powrotu na slot zaczyna odliczanie bezczynności.
+            session.roomless_since_ms = place.is_none().then_some(now_ms);
         }
         self.send_msg(
             id,
@@ -367,6 +373,7 @@ impl Hub {
         self.seats.insert(code, [Some(id), None]);
         if let Some(session) = self.sessions.get_mut(&id) {
             session.place = Some((code, 0));
+            session.roomless_since_ms = None;
         }
         let out = self
             .rooms
@@ -409,6 +416,7 @@ impl Hub {
                 }
                 if let Some(session) = self.sessions.get_mut(&id) {
                     session.place = Some((code, slot));
+                    session.roomless_since_ms = None;
                 }
                 if let Some(room) = self.rooms.get_mut(&code) {
                     let out = room.attach(slot, now_ms);
@@ -434,6 +442,7 @@ impl Hub {
         }
         if let Some(session) = self.sessions.get_mut(&id) {
             session.place = None;
+            session.roomless_since_ms = Some(now_ms);
         }
         if let Some(room) = self.rooms.get_mut(&code) {
             let out = room.detach(slot, now_ms);
@@ -545,6 +554,33 @@ impl Hub {
         }
         for code in self.registry.sweep(now_ms, self.opts.room_ttl_ms) {
             self.close_room(code, ErrorCode::RoomClosed);
+        }
+        self.sweep_roomless_sessions(now_ms);
+    }
+
+    /// Zamyka sesje, które przeszły handshake, ale nie siedzą w żadnym pokoju.
+    /// Kontrola ciszy huba iteruje wyłącznie po miejscach w pokojach, a
+    /// watchdog ramek w `session` po pierwszej pełnej ramce nie ma już żadnego
+    /// deadline'u — bez tego przeglądu klient z keepalive trzymałby permit
+    /// z `MAX_ACTIVE_CONNECTIONS` bezterminowo.
+    fn sweep_roomless_sessions(&mut self, now_ms: u64) {
+        let ttl_ms = self.opts.roomless_ttl_ms;
+        let mut expired = Vec::new();
+        for (id, session) in &mut self.sessions {
+            if session.closing || !session.hello || session.place.is_some() {
+                continue;
+            }
+            // `place` bywa zerowane także poza `leave` — na przykład przy
+            // zamknięciu pokoju, gdzie nie ma pod ręką zegara. Wtedy
+            // odliczanie startuje od najbliższego kroku.
+            let since = *session.roomless_since_ms.get_or_insert(now_ms);
+            if now_ms.saturating_sub(since) >= ttl_ms {
+                expired.push(*id);
+            }
+        }
+        for id in expired {
+            tracing::info!(id, "sesja bez pokoju przekroczyła limit bezczynności");
+            self.close_session(id);
         }
     }
 
@@ -680,6 +716,15 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Opróżnia kolejkę i mówi, czy trafił się w niej terminalny `Close`.
+    fn saw_close(k: &mut Client) -> bool {
+        let mut closed = false;
+        while let Ok(egress) = k.rx.try_recv() {
+            closed |= matches!(egress, Egress::Close);
+        }
+        closed
     }
 
     fn room_code_from(msgs: &[ServerMessage]) -> RoomCodeBytes {
@@ -1318,6 +1363,63 @@ mod tests {
         );
         // Brak paniki to cały test; hub dalej odpowiada.
         assert_eq!(hub.rooms_len(), 0);
+    }
+
+    fn opts_z_krotkim_limitem_bez_pokoju() -> ServerOptions {
+        ServerOptions::from_map(|k| (k == "TANK_ROOMLESS_TTL_MS").then(|| "1000".into())).unwrap()
+    }
+
+    /// Sesja po Hello, która nie weszła do żadnego pokoju, nie podlega
+    /// kontroli ciszy huba — ta iteruje wyłącznie po miejscach w pokojach.
+    #[test]
+    fn sesja_po_hello_bez_pokoju_jest_zamykana_po_limicie() {
+        let mut hub = Hub::new(opts_z_krotkim_limitem_bez_pokoju(), 1);
+        let (mut player, _b, _code, _) = start_room(&mut hub);
+        let mut idle = connect(&mut hub, 3, 0);
+        let _ = saw_close(&mut idle);
+
+        hub.step(999);
+        assert!(
+            !saw_close(&mut idle),
+            "sesja bez pokoju została zamknięta przed limitem"
+        );
+
+        hub.step(1000);
+        assert!(
+            saw_close(&mut idle),
+            "sesja po Hello bez pokoju przeżyła limit bezczynności"
+        );
+        assert!(
+            !saw_close(&mut player),
+            "gracz siedzący w pokoju nie podlega limitowi sesji bez pokoju"
+        );
+    }
+
+    /// Po `Leave` sesja wraca do stanu bez pokoju i odliczanie startuje od nowa.
+    #[test]
+    fn sesja_po_leave_tez_podlega_limitowi_bez_pokoju() {
+        let mut hub = Hub::new(opts_z_krotkim_limitem_bez_pokoju(), 1);
+        let (_a, mut leaver, _code, _) = start_room(&mut hub);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::Leave),
+            },
+            100,
+        );
+        let _ = saw_close(&mut leaver);
+
+        hub.step(1099);
+        assert!(
+            !saw_close(&mut leaver),
+            "odliczanie po Leave musi startować od chwili wyjścia"
+        );
+
+        hub.step(1100);
+        assert!(
+            saw_close(&mut leaver),
+            "sesja po Leave przeżyła limit bezczynności"
+        );
     }
 
     #[test]

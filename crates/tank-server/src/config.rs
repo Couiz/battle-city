@@ -13,6 +13,12 @@ pub struct ServerOptions {
     pub room_ttl_ms: u64,
     /// Ile czasu ma rozłączony gracz na powrót z tokenem sesji.
     pub reconnect_grace_ms: u64,
+    /// Po tylu ms sesja, która przeszła handshake, ale nie siedzi w żadnym
+    /// pokoju, jest zamykana. Bez tego limitu klient z keepalive trzymałby
+    /// permit połączenia bezterminowo — kontrola ciszy huba obejmuje wyłącznie
+    /// graczy posadzonych w pokojach. Minuta wystarcza na przepisanie kodu
+    /// pokoju z ekranu kolegi, a nie pozwala okupować serwera.
+    pub roomless_ttl_ms: u64,
 }
 
 impl ServerOptions {
@@ -45,6 +51,7 @@ impl ServerOptions {
                 .into(),
             room_ttl_ms: num("TANK_ROOM_TTL_MS", 600_000)?,
             reconnect_grace_ms: num("TANK_RECONNECT_GRACE_MS", 60_000)?,
+            roomless_ttl_ms: num("TANK_ROOMLESS_TTL_MS", 60_000)?,
         })
     }
 }
@@ -59,6 +66,7 @@ mod tests {
         assert_eq!(o.bind.to_string(), "127.0.0.1:4433");
         assert_eq!(o.room_ttl_ms, 600_000);
         assert_eq!(o.reconnect_grace_ms, 60_000);
+        assert_eq!(o.roomless_ttl_ms, 60_000);
         assert_eq!(o.cert_hash_path.to_str().unwrap(), "dev-cert-hash.json");
     }
 
@@ -67,11 +75,13 @@ mod tests {
         let o = ServerOptions::from_map(|k| match k {
             "TANK_BIND" => Some("0.0.0.0:5000".into()),
             "TANK_ROOM_TTL_MS" => Some("1234".into()),
+            "TANK_ROOMLESS_TTL_MS" => Some("4321".into()),
             _ => None,
         })
         .unwrap();
         assert_eq!(o.bind.to_string(), "0.0.0.0:5000");
         assert_eq!(o.room_ttl_ms, 1234);
+        assert_eq!(o.roomless_ttl_ms, 4321);
         assert_eq!(o.reconnect_grace_ms, 60_000);
     }
 

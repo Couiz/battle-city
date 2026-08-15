@@ -7,7 +7,7 @@ pub mod room;
 pub mod rooms;
 pub mod session;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use config::ServerOptions;
 use hub::HUB_QUEUE_CAPACITY;
 use std::future::Future;
@@ -45,6 +45,28 @@ async fn accept_with_timeout<F: Future>(op: F) -> Option<F::Output> {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, op).await.ok()
 }
 
+/// Górna granica bezczynności połączenia QUIC. Ustawiamy ją jawnie zamiast
+/// polegać na domyślnej wartości quinn, bo jest to ostatnia linia obrony
+/// przed sesją milczącą na wszystkich warstwach wyżej.
+const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Składa konfigurację endpointu. Limit bezczynności jest parametrem, żeby
+/// test mógł sprawdzić, że przechodzi on przez walidację wtransportu.
+fn build_server_config(
+    bind: SocketAddr,
+    identity: Identity,
+    max_idle_timeout: Duration,
+) -> Result<ServerConfig> {
+    Ok(ServerConfig::builder()
+        .with_bind_address(bind)
+        .with_identity(identity)
+        .max_idle_timeout(Some(max_idle_timeout))
+        .map_err(|_| {
+            anyhow!("limit bezczynności {max_idle_timeout:?} jest poza zakresem akceptowanym przez QUIC")
+        })?
+        .build())
+}
+
 /// Działający serwer. Uchwyt utrzymuje endpoint oraz zadania huba i sesji;
 /// jego upuszczenie kończy cały serwer uruchomiony przez [`serve`].
 pub struct Running {
@@ -76,10 +98,7 @@ pub fn serve(opts: ServerOptions) -> Result<Running> {
         .as_ref()
         .to_vec();
 
-    let server_config = ServerConfig::builder()
-        .with_bind_address(opts.bind)
-        .with_identity(identity)
-        .build();
+    let server_config = build_server_config(opts.bind, identity, MAX_IDLE_TIMEOUT)?;
     let endpoint = Endpoint::server(server_config).context("nasłuch QUIC")?;
     let addr = endpoint.local_addr().context("adres endpointu")?;
 
@@ -166,6 +185,30 @@ fn cert_hash_url(port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `max_idle_timeout` ustawiamy jawnie, więc konfiguracja musi przechodzić
+    /// przez fallible builder wtransportu. Odrzucenie wartości spoza zakresu
+    /// QUIC może pochodzić wyłącznie z tego wywołania — to dowód, że opcja
+    /// naprawdę trafia do `ServerConfig`, którego pól nie da się odczytać
+    /// z zewnątrz (są `pub(crate)`).
+    #[test]
+    fn config_serwera_przepuszcza_limit_bezczynnosci_przez_walidacje() {
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let identity = || Identity::self_signed(["localhost"]).unwrap();
+
+        assert!(
+            build_server_config(bind, identity(), MAX_IDLE_TIMEOUT).is_ok(),
+            "domyślny limit bezczynności musi być akceptowany przez QUIC"
+        );
+
+        let error = build_server_config(bind, identity(), Duration::from_secs(u64::MAX / 1000))
+            .expect_err("limit spoza zakresu QUIC musi zostać odrzucony")
+            .to_string();
+        assert!(
+            error.contains("bezczynności"),
+            "komunikat nie wskazuje limitu bezczynności: {error}"
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn limit_aktywnych_polaczen_blokuje_przyjecie_ponad_cap() {
