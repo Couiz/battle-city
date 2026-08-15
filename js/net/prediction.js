@@ -29,6 +29,15 @@ export function createPredictionController({
     return view;
   }
 
+  /** Przesunięcie, które pokaże najbliższe `view()` — reszta wygładzania. */
+  function pendingOffset() {
+    if (correction.frames <= 0) return { x: 0, y: 0 };
+    return {
+      x: (correction.x * correction.frames) / correction.total,
+      y: (correction.y * correction.frames) / correction.total,
+    };
+  }
+
   /** Skok bez wygładzania: obraz i tak ląduje gdzie indziej. */
   function hardReset(tick, authoritative) {
     history.length = 0;
@@ -76,6 +85,7 @@ export function createPredictionController({
       const errorPx = distance(checkpoint.tank, authoritative);
       if (errorPx <= EPSILON_PX) return { corrected: false, errorPx };
 
+      const pending = pendingOffset();
       const before = core.view().tank;
       core.reset(snapshot.tick, authoritative, true);
       const replay = history.filter((entry) => entry.tick > snapshot.tick);
@@ -87,9 +97,12 @@ export function createPredictionController({
 
       // Obraz zostaje tam, gdzie był, i dopiero przez kilka klatek dojeżdża do
       // poprawionej pozycji — inaczej każda korekta byłaby widocznym skokiem.
+      // Punktem wyjścia jest pozycja WYŚWIETLANA, czyli rdzeń plus reszta
+      // poprzedniego wygładzania: migawki lecą co dwa ticki, a dojazd trwa co
+      // najmniej sześć klatek, więc korekty prawie zawsze się nakładają.
       const after = core.view().tank;
-      const x = before ? before.x - after.x : 0;
-      const y = before ? before.y - after.y : 0;
+      const x = before ? before.x + pending.x - after.x : 0;
+      const y = before ? before.y + pending.y - after.y : 0;
       const frames = Math.max(
         correctionFrames,
         Math.ceil(Math.max(Math.abs(x), Math.abs(y)) / MAX_VISUAL_STEP_PX),

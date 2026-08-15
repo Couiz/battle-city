@@ -196,6 +196,34 @@ test('spóźniona migawka bez czołga nie kasuje żywej predykcji', () => {
   assert.ok(prediction.view().tank);
 });
 
+test('nakładające się korekty nie robią skoku obrazu', () => {
+  const core = new FakePredictionCore(tank(9));
+  const prediction = createPredictionController({ core });
+  prediction.start(19, tank(9));
+  const shown = [];
+  const render = () => {
+    const view = prediction.view();
+    shown.push(view.tank.x + view.visualCorrection.x);
+  };
+
+  prediction.tick(20, { dir: 1, shoot: false }, []);
+  prediction.reconcile({ tick: 20, localTank: tank(4) });
+  render();
+  render();
+  render();
+  // Druga korekta wpada w środek pierwszej — tak jak przy migawkach co 2 ticki.
+  prediction.tick(21, { dir: 1, shoot: false }, []);
+  prediction.reconcile({ tick: 21, localTank: tank(2) });
+  for (let i = 0; i < 8; i += 1) render();
+
+  for (let i = 1; i < shown.length; i += 1) {
+    assert.ok(
+      Math.abs(shown[i] - shown[i - 1]) <= MAX_VISUAL_STEP_PX,
+      `klatka ${i}: skok ${shown[i - 1]} -> ${shown[i]}`,
+    );
+  }
+});
+
 test('teren i zwolnienie idą prosto do rdzenia', () => {
   const core = new FakePredictionCore(tank(0));
   const prediction = createPredictionController({ core });
