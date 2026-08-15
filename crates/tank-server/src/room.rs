@@ -145,6 +145,9 @@ pub struct Room {
     gone_sent: [bool; MAX_SLOTS],
     abandoned: [bool; MAX_SLOTS],
     grace_ms: u64,
+    /// Kto wstrzymał grę — wracający w karencji musi zobaczyć autora pauzy,
+    /// a nie siebie.
+    pause_by: Option<u8>,
     inputs: [InputBuffer; MAX_SLOTS],
     created_at_ms: u64,
     cleared_sent: bool,
@@ -172,6 +175,7 @@ impl Room {
             gone_sent: [false; MAX_SLOTS],
             abandoned: [false; MAX_SLOTS],
             grace_ms,
+            pause_by: None,
             inputs: [InputBuffer::new(), InputBuffer::new()],
             created_at_ms: now_ms,
             cleared_sent: false,
@@ -298,6 +302,7 @@ impl Room {
             ClientMessage::TogglePause => match self.phase {
                 RoomPhase::Playing => {
                     self.phase = RoomPhase::Paused;
+                    self.pause_by = Some(slot);
                     vec![Outbound::reliable(
                         Target::All,
                         &ServerMessage::Pause {
@@ -316,6 +321,7 @@ impl Room {
                         return error_reply(ErrorCode::BadRequest);
                     }
                     self.phase = RoomPhase::Playing;
+                    self.pause_by = None;
                     self.rearm_playing(now_ms);
                     vec![Outbound::reliable(
                         Target::All,
@@ -354,6 +360,7 @@ impl Room {
                 let mut out = self.abandon(absent);
                 if self.phase == RoomPhase::Paused {
                     self.phase = RoomPhase::Playing;
+                    self.pause_by = None;
                     self.rearm_playing(now_ms);
                     out.push(Outbound::reliable(
                         Target::All,
@@ -398,6 +405,7 @@ impl Room {
         )];
         if self.phase == RoomPhase::Playing {
             self.phase = RoomPhase::Paused;
+            self.pause_by = Some(slot);
             out.push(Outbound::reliable(
                 Target::All,
                 &ServerMessage::Pause {
@@ -453,7 +461,7 @@ impl Room {
                     Target::Slot(slot),
                     &ServerMessage::Pause {
                         paused: true,
-                        by_slot: slot,
+                        by_slot: self.pause_by.unwrap_or(slot),
                     },
                 ));
             }
@@ -1667,6 +1675,24 @@ mod tests {
             })
             .expect("wracający gracz nie dostał pauzy");
         assert!(pause > full_state, "pauza musi iść po pełnym stanie");
+    }
+
+    #[test]
+    fn odtworzona_pauza_niesie_slot_jej_autora() {
+        let mut r = room_in_play();
+        // Pauzę wywołał gracz 0, dopiero potem odpadł gracz 1.
+        r.on_client(0, ClientMessage::TogglePause, 0);
+        r.mark_disconnected(1, 10);
+
+        let out = r.mark_reconnected(1, 1_000);
+
+        assert!(out.iter().any(|o| matches!(
+            decode_server(&o.bytes),
+            Ok(ServerMessage::Pause {
+                paused: true,
+                by_slot: 0
+            })
+        )));
     }
 
     #[test]
