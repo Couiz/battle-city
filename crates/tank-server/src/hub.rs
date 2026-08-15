@@ -549,8 +549,7 @@ impl Hub {
     pub async fn run(opts: ServerOptions, mut rx: Receiver<HubCommand>) {
         let start = tokio::time::Instant::now();
         let mut hub = Hub::new(opts, 0x5EED_1990);
-        let mut ticker = tokio::time::interval(std::time::Duration::from_micros(TICK_INTERVAL_US));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+        let mut ticker = simulation_ticker();
         loop {
             let now_ms = start.elapsed().as_millis() as u64;
             tokio::select! {
@@ -562,6 +561,20 @@ impl Hub {
             }
         }
     }
+}
+
+/// Ticker kroków symulacji.
+fn simulation_ticker() -> tokio::time::Interval {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_micros(TICK_INTERVAL_US));
+    // `Burst` odtworzyłby po stallu wszystkie zaległe ticki jeden po drugim —
+    // dwie sekundy przerwy to około 119 kroków bez oddechu dla sesji. Zmierzony
+    // szczyt to 30 wiadomości reliable na okno, a [`EGRESS_QUEUE_CAPACITY`]
+    // wynosi 32 i `Hub::send` zamyka sesję już przy `capacity() <= 1`, czyli
+    // przy 31 wiadomościach. Zapas jednej wiadomości jest za cienki, więc
+    // wybieramy `Skip`: po stallu symulacja płynie dalej od bieżącej chwili,
+    // świadomie nie nadrabiając zaległego czasu gry.
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker
 }
 
 /// Ziarno symulacji zależne od kodu pokoju — dwa pokoje z tym samym kodem
@@ -698,6 +711,33 @@ mod tests {
         );
         let _ = (receive(&mut a), receive(&mut b));
         (a, b, code, token_b)
+    }
+
+    /// Po stallu ticker nie może odtwarzać zaległych kroków: seria ticków
+    /// back-to-back zalewa kolejkę egress i zamyka sesje. Jeden natychmiastowy
+    /// tick jest w porządku, drugi musi już poczekać na kolejny okres.
+    #[tokio::test(start_paused = true)]
+    async fn ticker_po_stallu_nie_odtwarza_zaleglych_tickow() {
+        let interval = std::time::Duration::from_micros(TICK_INTERVAL_US);
+        let start = tokio::time::Instant::now();
+        let mut ticker = simulation_ticker();
+        // Tick startowy jest natychmiastowy — od niego liczy się reszta.
+        ticker.tick().await;
+
+        // Stall wart 120 okresów, czyli około dwóch sekund.
+        tokio::time::advance(interval * 120).await;
+        ticker.tick().await;
+        assert_eq!(
+            tokio::time::Instant::now(),
+            start + interval * 120,
+            "pierwszy tick po stallu ma być natychmiastowy"
+        );
+
+        ticker.tick().await;
+        assert!(
+            tokio::time::Instant::now() > start + interval * 120,
+            "drugi tick po stallu poszedł natychmiast — ticker odtwarza zaległości zamiast je pomijać"
+        );
     }
 
     #[test]
