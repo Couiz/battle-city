@@ -534,7 +534,18 @@ impl Room {
 
     /// Oddaje slot do puli — po wygaśnięciu karencji w lobby miejsce ma być
     /// znów wolne dla kogokolwiek, kto wpisze kod pokoju.
+    ///
+    /// Wyłącznie dla fazy [`RoomPhase::Lobby`]. Metoda nie rusza symulacji:
+    /// zeruje `ever_attached`, więc poza Lobby slot z żywym czołgiem przestałby
+    /// się liczyć w [`Room::everyone_gone`] i osierocony pokój zamknąłby się
+    /// pod nogami grającego. Wypisanie z trwającej rozgrywki robi
+    /// [`Room::abandon`].
     pub fn release_slot(&mut self, slot: u8) {
+        debug_assert!(
+            self.phase == RoomPhase::Lobby,
+            "release_slot poza Lobby: faza {:?} wymaga abandon, nie zwolnienia slotu",
+            self.phase
+        );
         let index = usize::from(slot);
         if index >= MAX_SLOTS {
             return;
@@ -1955,6 +1966,15 @@ mod tests {
         r.mark_disconnected(0, 0);
         assert!(!r.everyone_gone(59_999, 60_000));
         assert!(r.everyone_gone(60_000, 60_000));
+    }
+
+    #[test]
+    #[should_panic(expected = "release_slot")]
+    fn release_slot_poza_lobby_lamie_kontrakt() {
+        let mut r = room_in_play();
+        r.mark_disconnected(1, 0);
+        r.step(60_000);
+        r.release_slot(1);
     }
 
     #[test]
