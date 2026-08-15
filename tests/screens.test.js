@@ -1148,6 +1148,8 @@ test('Enter na pozycji MULTIPLAYER otwiera listę pokoju', () => {
   input.queue('back');
   instance.step(16, input);
   assert.equal(instance.screen, 'title');
+  assert.equal(instance.view().menuIndex, 1,
+    'kursor zostaje tam, skąd gracz wrócił — na pozycji MULTIPLAYER');
 });
 
 test('WSTECZ na liście multiplayera wraca na tytuł', () => {
@@ -1159,6 +1161,31 @@ test('WSTECZ na liście multiplayera wraca na tytuł', () => {
   input.queue('start');
   instance.step(16, input);
   assert.equal(instance.screen, 'title');
+  assert.equal(instance.view().menuIndex, 1, 'tytuł ma tylko dwie pozycje');
+});
+
+// `menuIndex` jest wspólny dla obu menu, więc powrót z trzypozycyjnej listy
+// musi go znormalizować. Inaczej tytuł stoi z indeksem 2: kursor rysuje się
+// przy SOLO, ale `left` przesuwa go na MULTIPLAYER — lewo działa jak prawo.
+test('powrót z listy multiplayera nie zostawia indeksu spoza tytułu', () => {
+  for (const exit of ['start', 'back']) {
+    const instance = coopApp(fakeMultiplayer());
+    const input = fakeInput();
+    openMultiplayerMenu(instance, input);
+    for (let i = 0; i < 5; i += 1) { input.queue('down'); instance.step(16, input); }
+    input.queue(exit);
+    instance.step(16, input);
+    assert.equal(instance.screen, 'title', `wyjście przez ${exit}`);
+    assert.ok(instance.view().menuIndex <= 1, `indeks poza zakresem tytułu po ${exit}`);
+
+    // Sterowanie musi zgadzać się z kursorem: lewo idzie na SOLO i startuje grę.
+    input.queue('left');
+    instance.step(16, input);
+    assert.equal(instance.view().menuIndex, 0);
+    input.queue('start');
+    instance.step(16, input);
+    assert.equal(instance.screen, 'curtain', `lewo musi wracać na SOLO po ${exit}`);
+  }
 });
 
 test('ZALOZ POKOJ łączy sesję i zakłada pokój z wybraną planszą', async () => {

@@ -124,6 +124,14 @@ export function createApp({ storage, rng = Math.random, multiplayer = null }) {
     app.screenMs = 0;
   }
 
+  // `menuIndex` obsługuje oba menu, a lista sieciowa ma o pozycję więcej niż
+  // tytuł. Bez normalizacji tytuł stawał z indeksem 2: kursor rysował się przy
+  // SOLO, ale `left` przesuwał go na MULTIPLAYER — lewo działało jak prawo.
+  function goToTitle(menuIndex = app.menuIndex) {
+    app.menuIndex = Math.min(Math.max(0, menuIndex), TITLE_ITEMS - 1);
+    goTo('title');
+  }
+
   function startSoloGame() {
     app.state = createGameState({
       stageIndex: app.startStageIndex,
@@ -190,7 +198,7 @@ export function createApp({ storage, rng = Math.random, multiplayer = null }) {
     if (app.screenMs < GAMEOVER_MS) return;
     app.hiScore = storage.get();
     app.state = null;
-    goTo('title');
+    goToTitle();
   }
 
   // --- tryb sieciowy -------------------------------------------------------
@@ -215,8 +223,7 @@ export function createApp({ storage, rng = Math.random, multiplayer = null }) {
       code: '', peers: 0, slot: null, stageIndex: 0,
     };
     // Gracz wraca tam, skąd wszedł — kursor zostaje na pozycji MULTIPLAYER.
-    app.menuIndex = 1;
-    goTo('title');
+    goToTitle(1);
   }
 
   function openMultiplayer() {
@@ -249,7 +256,7 @@ export function createApp({ storage, rng = Math.random, multiplayer = null }) {
   function stepMultiplayerMenu(dtMs, input) {
     moveMenu(input, MULTIPLAYER_ITEMS.length);
     if (input.consumeAction('back')) {
-      goTo('title');
+      goToTitle(1);
       return;
     }
     if (!input.consumeAction('start')) return;
@@ -259,7 +266,7 @@ export function createApp({ storage, rng = Math.random, multiplayer = null }) {
       app.roomInput = '';
       goTo('room-code');
     } else {
-      goTo('title');
+      goToTitle(1);
     }
   }
 
