@@ -2,7 +2,7 @@
 //! w jednym zadaniu, więc nigdzie nie ma zamków wokół symulacji.
 
 use crate::config::ServerOptions;
-use crate::room::{Delivery, Outbound, Room, Target};
+use crate::room::{Delivery, Outbound, Room, RoomPhase, Target};
 use crate::rooms::{JoinOutcome, Registry, RoomCode, MAX_SLOTS};
 use std::collections::HashMap;
 use tank_core::proto::input::decode_input;
@@ -377,6 +377,25 @@ impl Hub {
     }
 
     fn join_room(&mut self, id: u64, code: RoomCode, now_ms: u64) {
+        // Registry pilnuje tylko rezerwacji slotów, więc po `Leave` w trakcie
+        // gry ma wolne miejsce, na które pokój dawno nie czeka — nowy gracz
+        // dostałby slot bez czołgu i bez żyć. Fazę sprawdzamy przed
+        // `registry.join`, żeby odrzucenie nie musiało cofać rezerwacji.
+        // Analogicznie do ContinueSolo: trwająca rozgrywka nie przyjmuje
+        // nowego gracza.
+        if self
+            .rooms
+            .get(&code)
+            .is_some_and(|room| room.phase() != RoomPhase::Lobby)
+        {
+            self.send_msg(
+                id,
+                &ServerMessage::Error {
+                    code: ErrorCode::RoomFull.as_u8(),
+                },
+            );
+            return;
+        }
         match self.registry.join(code, now_ms) {
             JoinOutcome::Joined { slot, .. } => {
                 let token = self
@@ -1134,6 +1153,78 @@ mod tests {
         assert!(receive(&mut c).iter().any(
             |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomFull.as_u8())
         ));
+    }
+
+    /// Po `Leave` w trakcie gry Registry zwalnia slot, ale pokój dawno wyszedł
+    /// z Lobby. Wpuszczony tam gracz dostawał miejsce bez czołgu i bez żyć.
+    #[test]
+    fn join_do_pokoju_poza_lobby_jest_odrzucany_i_nie_zjada_slotu() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (_a, _b, code, _) = start_room(&mut hub);
+        let code_bytes = code.as_bytes();
+        assert!(
+            matches!(
+                hub.rooms.get(&code).unwrap().phase(),
+                crate::room::RoomPhase::Playing
+            ),
+            "fixture ma zostawić pokój w trakcie gry"
+        );
+
+        // Gracz ze slotu 1 wychodzi w trakcie gry — rezerwacja w Registry znika.
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::Leave),
+            },
+            10,
+        );
+
+        let mut c = connect(&mut hub, 3, 20);
+        let _ = receive(&mut c);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 3,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            20,
+        );
+
+        assert!(
+            receive(&mut c).iter().any(
+                |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomFull.as_u8())
+            ),
+            "pokój poza Lobby musi odrzucić nowego gracza"
+        );
+        assert_eq!(
+            hub.seats.get(&code).unwrap(),
+            &[Some(1), None],
+            "odrzucony join nie może nikogo posadzić"
+        );
+        assert!(
+            hub.sessions.get(&3).unwrap().place.is_none(),
+            "odrzucony gracz nie może wyjść z komendy z miejscem w pokoju"
+        );
+
+        // Kolejna próba też ma dostać błąd — rezerwacja nie mogła zostać zżarta.
+        let mut d = connect(&mut hub, 4, 30);
+        let _ = receive(&mut d);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 4,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            30,
+        );
+        assert!(
+            receive(&mut d).iter().any(
+                |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomFull.as_u8())
+            ),
+            "druga próba dołączenia też musi zostać odrzucona"
+        );
+        assert!(
+            !hub.registry.get_mut(code).unwrap().slots[1].taken,
+            "odrzucony join zawiesił slot w rejestrze"
+        );
     }
 
     #[test]
