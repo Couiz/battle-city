@@ -47,16 +47,33 @@ async fn accept_with_timeout<F: Future>(op: F) -> Option<F::Output> {
 
 /// Górna granica bezczynności połączenia QUIC. Ustawiamy ją jawnie zamiast
 /// polegać na domyślnej wartości quinn, bo jest to ostatnia linia obrony
-/// przed sesją milczącą na wszystkich warstwach wyżej.
-const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// przed sesją milczącą na wszystkich warstwach wyżej. Wartość przekracza
+/// okresy warstwy aplikacyjnej: o losie grającego decyduje kontrola ciszy
+/// pokoju, a o losie bezczynnego — przeglądy sesji w hubie.
+const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Składa konfigurację endpointu. Limit bezczynności jest parametrem, żeby
-/// test mógł sprawdzić, że przechodzi on przez walidację wtransportu.
+/// Okres sond keepalive. Poza fazą Playing serwer nic nie wysyła, a
+/// WebTransport w przeglądarce nie ma własnego keepalive — bez tych PING-ów
+/// QUIC zrywałby hosta czekającego w lobby na kolegę z kodem pokoju.
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Składa konfigurację endpointu. Limit bezczynności i keepalive są
+/// parametrami, żeby test mógł sprawdzić ich walidację i wzajemną relację.
 fn build_server_config(
     bind: SocketAddr,
     identity: Identity,
     max_idle_timeout: Duration,
+    keep_alive_interval: Option<Duration>,
 ) -> Result<ServerConfig> {
+    // Jedna zgubiona sonda nie może kosztować połączenia, więc keepalive musi
+    // zmieścić się w limicie bezczynności dwa razy.
+    if let Some(interval) = keep_alive_interval {
+        if interval * 2 > max_idle_timeout {
+            return Err(anyhow!(
+                "keepalive {interval:?} nie zdąży się powtórzyć przed limitem bezczynności {max_idle_timeout:?}"
+            ));
+        }
+    }
     Ok(ServerConfig::builder()
         .with_bind_address(bind)
         .with_identity(identity)
@@ -64,6 +81,7 @@ fn build_server_config(
         .map_err(|_| {
             anyhow!("limit bezczynności {max_idle_timeout:?} jest poza zakresem akceptowanym przez QUIC")
         })?
+        .keep_alive_interval(keep_alive_interval)
         .build())
 }
 
@@ -98,7 +116,12 @@ pub fn serve(opts: ServerOptions) -> Result<Running> {
         .as_ref()
         .to_vec();
 
-    let server_config = build_server_config(opts.bind, identity, MAX_IDLE_TIMEOUT)?;
+    let server_config = build_server_config(
+        opts.bind,
+        identity,
+        MAX_IDLE_TIMEOUT,
+        Some(KEEP_ALIVE_INTERVAL),
+    )?;
     let endpoint = Endpoint::server(server_config).context("nasłuch QUIC")?;
     let addr = endpoint.local_addr().context("adres endpointu")?;
 
@@ -197,16 +220,58 @@ mod tests {
         let identity = || Identity::self_signed(["localhost"]).unwrap();
 
         assert!(
-            build_server_config(bind, identity(), MAX_IDLE_TIMEOUT).is_ok(),
+            build_server_config(bind, identity(), MAX_IDLE_TIMEOUT, None).is_ok(),
             "domyślny limit bezczynności musi być akceptowany przez QUIC"
         );
 
-        let error = build_server_config(bind, identity(), Duration::from_secs(u64::MAX / 1000))
-            .expect_err("limit spoza zakresu QUIC musi zostać odrzucony")
-            .to_string();
+        let error =
+            build_server_config(bind, identity(), Duration::from_secs(u64::MAX / 1000), None)
+                .expect_err("limit spoza zakresu QUIC musi zostać odrzucony")
+                .to_string();
         assert!(
             error.contains("bezczynności"),
             "komunikat nie wskazuje limitu bezczynności: {error}"
+        );
+    }
+
+    /// Poza fazą Playing serwer nic nie wysyła, a WebTransport w przeglądarce
+    /// nie ma własnego keepalive. Bez PING-ów QUIC zrywa hosta czekającego w
+    /// lobby dłużej niż [`MAX_IDLE_TIMEOUT`]. Keepalive musi zdążyć się
+    /// powtórzyć, zanim ten limit upłynie — inaczej jedna zgubiona sonda kończy
+    /// zdrowe połączenie.
+    #[test]
+    fn keepalive_musi_zdazyc_sie_powtorzyc_przed_limitem_bezczynnosci() {
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let identity = || Identity::self_signed(["localhost"]).unwrap();
+
+        assert!(
+            build_server_config(
+                bind,
+                identity(),
+                MAX_IDLE_TIMEOUT,
+                Some(KEEP_ALIVE_INTERVAL)
+            )
+            .is_ok(),
+            "domyślna para keepalive/limit bezczynności musi być akceptowana"
+        );
+
+        let too_rare = MAX_IDLE_TIMEOUT / 2 + Duration::from_millis(1);
+        let error = build_server_config(bind, identity(), MAX_IDLE_TIMEOUT, Some(too_rare))
+            .expect_err("keepalive bez zapasu na powtórkę musi zostać odrzucony")
+            .to_string();
+        assert!(
+            error.contains("keepalive"),
+            "komunikat nie wskazuje keepalive: {error}"
+        );
+    }
+
+    /// Limit transportu musi być dłuższy niż okresy warstwy aplikacyjnej —
+    /// o rozłączeniu grającego decyduje kontrola ciszy pokoju, nie QUIC.
+    #[test]
+    fn limit_bezczynnosci_transportu_przekracza_okresy_aplikacji() {
+        assert!(
+            MAX_IDLE_TIMEOUT > Duration::from_millis(crate::room::SILENCE_TIMEOUT_MS),
+            "QUIC zrywałby połączenie przed kontrolą ciszy pokoju"
         );
     }
 

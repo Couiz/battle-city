@@ -41,6 +41,9 @@ struct Session {
     /// Od kiedy sesja jest po Hello i poza pokojem. `None` znaczy: albo przed
     /// handshakiem, albo siedzi na slocie w pokoju.
     roomless_since_ms: Option<u64>,
+    /// Ostatni ruch aplikacyjny tej sesji. Keepalive QUIC tu nie dociera, więc
+    /// stempel odróżnia klienta, który coś robi, od podtrzymywanej skorupy.
+    last_activity_ms: u64,
     window_start_ms: u64,
     window_count: u32,
 }
@@ -161,6 +164,7 @@ impl Hub {
                         hello: false,
                         closing: false,
                         roomless_since_ms: None,
+                        last_activity_ms: now_ms,
                         window_start_ms: now_ms,
                         window_count: 0,
                     },
@@ -173,6 +177,9 @@ impl Hub {
                     .is_some_and(|session| session.closing)
                 {
                     return;
+                }
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.last_activity_ms = now_ms;
                 }
                 match decode_client(&bytes) {
                     Ok(msg) => self.on_client_msg(id, msg, now_ms),
@@ -465,6 +472,9 @@ impl Hub {
             self.dropped += 1;
             return;
         }
+        // Datagramy odrzucone przez limit tempa nie liczą się jako ruch —
+        // powódź nie może kupować sobie prawa do trzymania permitu.
+        session.last_activity_ms = now_ms;
         let Some((code, slot)) = session.place else {
             return;
         };
@@ -578,6 +588,37 @@ impl Hub {
             self.close_room(code, ErrorCode::RoomClosed);
         }
         self.sweep_roomless_sessions(now_ms);
+        self.sweep_seated_sessions(now_ms);
+    }
+
+    /// Zamyka sesje siedzące na slocie, ale bezczynne poza fazą Playing.
+    /// Kontrola ciszy pokoju obejmuje wyłącznie trwającą rozgrywkę, sweep
+    /// sesji bez pokoju pomija posadzonych, a pokój, który raz był pełny, nie
+    /// podlega TTL. Bez tego przeglądu keepalive QUIC pozwalałby parze
+    /// siedzącej w lobby albo po przegranej trzymać permity bezterminowo.
+    fn sweep_seated_sessions(&mut self, now_ms: u64) {
+        let ttl_ms = self.opts.seated_idle_ttl_ms;
+        let expired: Vec<u64> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| !session.closing)
+            .filter(|(_, session)| {
+                session.place.is_some_and(|(code, _)| {
+                    self.rooms
+                        .get(&code)
+                        .is_none_or(|room| room.phase() != RoomPhase::Playing)
+                })
+            })
+            .filter(|(_, session)| now_ms.saturating_sub(session.last_activity_ms) >= ttl_ms)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            tracing::info!(
+                id,
+                "posadzona sesja przekroczyła limit bezczynności poza grą"
+            );
+            self.close_session(id);
+        }
     }
 
     /// Zamyka sesje, które przeszły handshake, ale nie siedzą w żadnym pokoju.
@@ -1516,6 +1557,102 @@ mod tests {
         assert!(
             saw_close(&mut leaver),
             "sesja po Leave przeżyła limit bezczynności"
+        );
+    }
+
+    /// Kontrola ciszy pokoju działa tylko w Playing, sweep bez pokoju pomija
+    /// posadzonych, a pokój `ever_full` nie podlega TTL. Z keepalive QUIC para
+    /// siedząca w lobby albo po przegranej trzymałaby permity bezterminowo.
+    #[test]
+    fn posadzona_sesja_bezczynna_poza_gra_jest_zamykana() {
+        let opts =
+            ServerOptions::from_map(|k| (k == "TANK_SEATED_IDLE_TTL_MS").then(|| "1000".into()))
+                .unwrap();
+        let mut hub = Hub::new(opts, 1);
+        let mut host = connect(&mut hub, 1, 0);
+        let _ = receive(&mut host);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code_bytes = room_code_from(&receive(&mut host));
+        let mut guest = connect(&mut hub, 2, 0);
+        let _ = receive(&mut guest);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            0,
+        );
+        let _ = (saw_close(&mut host), saw_close(&mut guest));
+
+        hub.step(999);
+        assert!(
+            !saw_close(&mut host),
+            "posadzona sesja została zamknięta przed limitem"
+        );
+
+        hub.step(1_000);
+        assert!(
+            saw_close(&mut host),
+            "bezczynna sesja w lobby przeżyła limit bezczynności"
+        );
+    }
+
+    /// W trakcie gry o rozłączeniu decyduje kontrola ciszy pokoju. Limit
+    /// bezczynności sesji nie może jej wyprzedzić i zabrać grającemu połączenia.
+    #[test]
+    fn limit_bezczynnosci_nie_dotyka_sesji_w_trakcie_gry() {
+        let opts =
+            ServerOptions::from_map(|k| (k == "TANK_SEATED_IDLE_TTL_MS").then(|| "1000".into()))
+                .unwrap();
+        let mut hub = Hub::new(opts, 1);
+        let (mut a, mut b, _code, _) = start_room(&mut hub);
+        let _ = (saw_close(&mut a), saw_close(&mut b));
+
+        hub.step(1_500);
+
+        assert!(
+            !saw_close(&mut a) && !saw_close(&mut b),
+            "limit bezczynności zabrał sesję w trakcie gry"
+        );
+    }
+
+    /// Ruch aplikacyjny odsuwa limit. Sam keepalive QUIC nie dociera do huba,
+    /// więc nie może przedłużać życia sesji w nieskończoność.
+    #[test]
+    fn ruch_klienta_odswieza_limit_bezczynnosci_posadzonej_sesji() {
+        let opts =
+            ServerOptions::from_map(|k| (k == "TANK_SEATED_IDLE_TTL_MS").then(|| "1000".into()))
+                .unwrap();
+        let mut hub = Hub::new(opts, 1);
+        let mut host = connect(&mut hub, 1, 0);
+        let _ = receive(&mut host);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let _ = saw_close(&mut host);
+
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::SetStage { stage_index: 2 }),
+            },
+            900,
+        );
+        hub.step(1_000);
+
+        assert!(
+            !saw_close(&mut host),
+            "ruch aplikacyjny nie odsunął limitu bezczynności"
         );
     }
 

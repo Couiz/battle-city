@@ -2094,7 +2094,10 @@ mod tests {
         r.mark_disconnected(0, 10);
         // Karencja slotu 1 wygasa, gdy nikt jej nie słucha.
         r.step(60_000);
-        assert!(r.can_reconnect(0, 60_000), "fixture zabrał powrót slotowi 0");
+        assert!(
+            r.can_reconnect(0, 60_000),
+            "fixture zabrał powrót slotowi 0"
+        );
 
         let out = r.mark_reconnected(0, 60_000);
 
