@@ -1425,6 +1425,7 @@ const ERROR_TEXT = {
   4: 'NIEPOPRAWNE ZADANIE',
   5: 'TYLKO ZALOZYCIEL MOZE TO ZROBIC',
   6: 'POKOJ ZOSTAL ZAMKNIETY',
+  7: 'GRA JUZ TRWA',
 };
 
 export function createMultiplayerSession({ transportFactory, codec, predictionFactory,
@@ -1435,6 +1436,7 @@ export function createMultiplayerSession({ transportFactory, codec, predictionFa
   let slot = null;
   let token = null;
   let tick = 0;
+  let lastSnapshotTick = 0;
   let inputHistory = [];
   let reconnectDeadline = 0;
   let reconnectTimer;
@@ -1456,8 +1458,14 @@ export function createMultiplayerSession({ transportFactory, codec, predictionFa
         slot = message.slot;
         sessionStore.setItem(TOKEN_KEY, JSON.stringify([...token]));
         break;
-      case 'room': publish({ kind: 'lobby', code: message.code, stageIndex: message.stageIndex,
-        slot: message.slot, peers: message.peers }); break;
+      case 'room':
+        // Serwer wysyła Room w trakcie gry tylko wyjątkowo — ekran lobby wolno
+        // pokazać wyłącznie, gdy sesja nie ma jeszcze stanu gry.
+        if (!state) {
+          publish({ kind: 'lobby', code: message.code, stageIndex: message.stageIndex,
+            slot: message.slot, peers: message.peers });
+        }
+        break;
       case 'stageStart': tick = message.tick; publish({ kind: 'playing' }); break;
       case 'full':
         tick = message.state.tick;
@@ -1479,11 +1487,19 @@ export function createMultiplayerSession({ transportFactory, codec, predictionFa
       case 'stageCleared': state.applyReliable(message, now()); publish({ kind: 'cleared', rows: message.rows }); break;
       case 'gameOver': state.applyReliable(message, now()); publish({ kind: 'gameover' }); break;
       case 'peer':
-        if (message.event === 'gone') publish({ kind: 'peer-gone', slot: message.slot });
-        else publish({ ...status, peerEvent: message });
+        // Serwer emituje Gone tylko tam, gdzie ContinueSolo jest legalne (pauza),
+        // ale klient i tak nie przechodzi na peer-gone z ekranu końca gry.
+        if (message.event === 'gone' && status.kind !== 'gameover') {
+          publish({ kind: 'peer-gone', slot: message.slot });
+        } else if (message.event !== 'gone') {
+          publish({ ...status, peerEvent: message });
+        }
         break;
       case 'error': publish({ kind: 'error', message: ERROR_TEXT[message.code] ?? 'BLAD SERWERA' }); break;
-      default: state.applyReliable(message, now());
+      // Wiadomości stanu przed pierwszym Full są ignorowane — state powstaje
+      // dopiero w gałęzi 'full', a kolejność reliable spoza Full nie jest
+      // kontraktem, na którym wolno wieszać dereferencję.
+      default: if (state) state.applyReliable(message, now());
     }
   }
 ```
@@ -1492,9 +1508,25 @@ export function createMultiplayerSession({ transportFactory, codec, predictionFa
 
 - [ ] **Step 4: Zaimplementuj tick wejścia i komendy**
 
+Serwer akceptuje wejścia wyłącznie w oknie `[tick_serwera, tick_serwera + 8]`
+mierzonym w chwili dotarcia datagramu, odrzuca po cichu i po stallu pomija
+zaległe ticki (`MissedTickBehavior::Skip`) — czysto lokalna inkrementacja ticka
+rozjeżdża się z serwerem na stałe. Jedynym źródłem prawdy jest tick z migawek
+30 Hz: sesja zapamiętuje `lastSnapshotTick` w handlerze `snapshot` i przed
+każdym wysłaniem wejścia dociąga własny licznik do `lastSnapshotTick + lead`.
+
 ```js
+const INPUT_LEAD_TICKS = 4; // ~66 ms wyprzedzenia; okno serwera ma 8 ticków
+
+function onSnapshot(snapshot) {
+  lastSnapshotTick = snapshot.tick;
+  state?.applySnapshot(snapshot, now());
+}
+
 function sendInput(frame) {
-  tick = (tick + 1) >>> 0;
+  // Resync z migawek: po stallu serwera (Skip) lub własnym lagu licznik
+  // dogania rzeczywisty tick serwera zamiast dryfować w nieskończoność.
+  tick = Math.max((tick + 1) >>> 0, (lastSnapshotTick + INPUT_LEAD_TICKS) >>> 0);
   inputHistory.unshift({ dir: frame.dir ?? -1, shoot: frame.shoot ? 1 : 0 });
   inputHistory = inputHistory.slice(0, 3);
   while (inputHistory.length < 3) inputHistory.push({ dir: -1, shoot: 0 });
@@ -1701,7 +1733,7 @@ const ONLINE_SCREEN = {
 };
 ```
 
-`view()` dopisuje `{menuIndex, roomCode, roomInput, peers, localSlot, pausedBySlot, errorMessage, coop: multiplayer.view()}`. `back` w lobby/błędzie wywołuje `multiplayer.leave()` i wraca do title. W `peer-gone`: Enter → `continueSolo`, Escape → menu.
+`view()` dopisuje `{menuIndex, roomCode, roomInput, peers, localSlot, pausedBySlot, errorMessage, coop: multiplayer.view()}`. `back` w lobby/błędzie wywołuje `multiplayer.leave()` i wraca do title. W `peer-gone`: Enter → `continueSolo`, Escape → menu. W `coop-paused`: Enter → `multiplayer.togglePause()` — wznowienie musi działać także wtedy, gdy peer odszedł na stałe (slot porzucony przez Leave albo sweep bezczynności), bo serwer w tej sytuacji dopuszcza `TogglePause`, a `ContinueSolo` nie.
 
 - [ ] **Step 5: Dodaj rysowanie ekranów canvasowych**
 
