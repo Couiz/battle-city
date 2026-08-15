@@ -268,10 +268,11 @@ impl Hub {
                     };
                     let out = room.on_client(slot, msg, now_ms);
                     if let Some(absent) = solo_slot {
-                        // Unieważnij bearer token, ale zachowaj slot jako zajęty:
-                        // trwająca rozgrywka solo nie przyjmuje nowego gracza.
+                        // Unieważnij bearer token nieobecnego gracza. Rezerwacji
+                        // slotu nie odtwarzamy: trwającej rozgrywki pilnuje gate
+                        // fazy w `join_room`, a podwójna ochrona rozjeżdżałaby
+                        // tylko licznik zajętych miejsc w rejestrze.
                         self.registry.leave(code, absent);
-                        let _ = self.registry.join(code, now_ms);
                     }
                     self.dispatch(code, out);
                 }
@@ -1692,5 +1693,53 @@ mod tests {
         let state = hub.rooms.get(&code).unwrap().state().unwrap();
         assert!(tank_core::game::player_tank(state, 0).is_some());
         assert!(tank_core::game::player_tank(state, 1).is_none());
+    }
+
+    /// Slotu nieobecnego gracza pilnuje gate fazy w `join_room`, a nie
+    /// rezerwacja w rejestrze. Podtrzymywanie rezerwacji po ContinueSolo tylko
+    /// dublowało tę ochronę i myliło rejestr co do liczby zajętych miejsc.
+    #[test]
+    fn continue_solo_oddaje_rezerwacje_nieobecnego_slotu() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (_a, _b, code, _) = start_room(&mut hub);
+        hub.handle(HubCommand::Disconnect { id: 2 }, 0);
+        hub.step(60_000);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::ContinueSolo),
+            },
+            60_000,
+        );
+
+        assert!(
+            !hub.registry.get_mut(code).unwrap().slots[1].taken,
+            "ContinueSolo zostawił rezerwację slotu nieobecnego gracza"
+        );
+
+        // Ochrona trwającej rozgrywki należy do gate'u fazy — bez rezerwacji
+        // nowy gracz dalej nie może wejść do gry solo.
+        let mut newcomer = connect(&mut hub, 3, 60_001);
+        let _ = receive(&mut newcomer);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 3,
+                bytes: encode_client(&ClientMessage::JoinRoom {
+                    code: code.as_bytes(),
+                }),
+            },
+            60_001,
+        );
+        assert!(
+            receive(&mut newcomer)
+                .iter()
+                .any(|m| matches!(m, ServerMessage::Error { .. })),
+            "gate fazy wpuścił gracza do trwającej rozgrywki solo"
+        );
+        assert_eq!(
+            hub.seats.get(&code).unwrap(),
+            &[Some(1), None],
+            "odrzucony gracz został posadzony"
+        );
     }
 }
