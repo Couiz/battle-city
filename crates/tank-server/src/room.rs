@@ -448,6 +448,9 @@ impl Room {
                 event: PeerEvent::Reconnected,
             },
         )];
+        // Klient po reloadzie nie zna ani kodu pokoju, ani planszy, ani liczby
+        // graczy — a w lobby nie ma pełnego stanu, który by mu to powiedział.
+        out.extend(self.room_updates());
         if self.state.is_some() {
             out.push(Outbound {
                 target: Target::Slot(slot),
@@ -1675,6 +1678,31 @@ mod tests {
             })
             .expect("wracający gracz nie dostał pauzy");
         assert!(pause > full_state, "pauza musi iść po pełnym stanie");
+    }
+
+    #[test]
+    fn reconnect_w_lobby_ponawia_stan_pokoju() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 3, 1, 0, 60_000);
+        r.attach(0, 0);
+        r.attach(1, 0);
+        r.mark_disconnected(1, 0);
+
+        let out = r.mark_reconnected(1, 1_000);
+
+        assert!(
+            out.iter().any(|o| o.target == Target::Slot(1)
+                && matches!(
+                    decode_server(&o.bytes),
+                    Ok(ServerMessage::Room {
+                        stage_index: 3,
+                        slot: 1,
+                        peers: 2,
+                        ..
+                    })
+                )),
+            "wracający w lobby nie poznał kodu, planszy ani liczby graczy"
+        );
     }
 
     #[test]
