@@ -919,10 +919,9 @@ mod tests {
         (a, b, code, [token_a, token_b])
     }
 
-    /// Wracającemu `Room` jest potrzebny — po reloadzie nie zna kodu pokoju.
-    /// Aktywnemu graczowi ta sama wiadomość znaczy „jesteś w lobby": ekran
-    /// przełącza się w trakcie gry, Start odbija się o BadRequest, a wyjście
-    /// z lobby kosztuje trwającą rozgrywkę.
+    /// `Room` znaczy dla klienta „jesteś w lobby". W trwającej grze nie może
+    /// dostać go nikt: aktywnemu zabrałby rozgrywkę z ekranu, a wracającemu
+    /// dane pokoju niesie już `Welcome` razem z `Full`.
     #[test]
     fn reconnect_w_trakcie_gry_nie_przerzuca_aktywnego_gracza_do_lobby() {
         for returning in 0..MAX_SLOTS as u8 {
@@ -943,11 +942,18 @@ mod tests {
                 1_000,
             );
 
+            let returned = receive(&mut back);
             assert!(
-                receive(&mut back)
+                returned
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::Full(_))),
+                "wracający na slot {returning} nie dostał pełnego stanu"
+            );
+            assert!(
+                !returned
                     .iter()
                     .any(|m| matches!(m, ServerMessage::Room { .. })),
-                "wracający na slot {returning} nie poznał pokoju"
+                "wracający na slot {returning} zjechał do lobby przed pełnym stanem"
             );
             assert!(
                 !receive(active)

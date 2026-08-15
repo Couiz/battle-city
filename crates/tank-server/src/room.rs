@@ -453,10 +453,12 @@ impl Room {
             },
         )];
         // Klient po reloadzie nie zna ani kodu pokoju, ani planszy, ani liczby
-        // graczy — a w lobby nie ma pełnego stanu, który by mu to powiedział.
-        // Tylko wracającemu: dla aktywnego gracza `Room` znaczy „jesteś w
-        // lobby" i zabrałoby mu trwającą rozgrywkę z ekranu.
-        out.push(self.room_update_for(slot));
+        // graczy, a w lobby nie ma pełnego stanu, który by mu to powiedział.
+        // Wyłącznie tam: `Room` znaczy dla klienta „jesteś w lobby", a w
+        // rozpoczętej grze te same dane niesie `Welcome` razem z `Full`.
+        if self.state.is_none() {
+            out.push(self.room_update_for(slot));
+        }
         if self.state.is_some() {
             out.push(Outbound {
                 target: Target::Slot(slot),
@@ -2100,11 +2102,12 @@ mod tests {
         );
     }
 
-    /// `Room` jest dla klienta sygnałem lobby. Wysłany aktywnemu graczowi w
-    /// trakcie rozgrywki przerzuca go na ekran lobby: Start odbija się o
-    /// BadRequest, a wyjście z ekranu kosztuje grę.
+    /// `Room` jest dla klienta sygnałem lobby. W trwającej grze dane pokoju
+    /// niesie już `Welcome` razem z `Full`, a `Room` przed `Full` czyniłby
+    /// gałąź powrotu do gry martwym kodem: ekran zawsze najpierw zjeżdżałby
+    /// do lobby.
     #[test]
-    fn reconnect_nie_wysyla_stanu_pokoju_aktywnemu_graczowi() {
+    fn reconnect_w_trwajacej_grze_nie_wysyla_stanu_pokoju() {
         let mut r = room_in_play();
         r.mark_disconnected(1, 0);
 
@@ -2115,10 +2118,14 @@ mod tests {
             .filter(|o| matches!(decode_server(&o.bytes), Ok(ServerMessage::Room { .. })))
             .map(|o| o.target)
             .collect();
-        assert_eq!(
-            room_targets,
-            vec![Target::Slot(1)],
-            "stan pokoju ma trafić wyłącznie do wracającego gracza"
+        assert!(
+            room_targets.is_empty(),
+            "rozpoczęta gra wysłała stan pokoju do {room_targets:?}"
+        );
+        assert!(
+            out.iter()
+                .any(|o| matches!(decode_server(&o.bytes), Ok(ServerMessage::Full(_)))),
+            "wracający nie dostał pełnego stanu"
         );
     }
 
