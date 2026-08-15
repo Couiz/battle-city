@@ -35,13 +35,24 @@ pub struct PredictionView {
     pub bullets: Vec<SnapBullet>,
 }
 
+/// Predykowany pocisk z wiekiem i znacznikiem potwierdzenia. Potwierdzonego
+/// wpisu nie usuwamy: znika z widoku, ale dalej absorbuje kolejne
+/// potwierdzenia tego samego pocisku serwera (który zostaje w migawkach na
+/// cały lot) i liczy się do limitu strzałów — usunięcie zwalniałoby limit
+/// wcześniej niż na serwerze i pozwalało kolejnym potwierdzeniom zjadać
+/// świeżo wystrzelone pociski.
+struct PredictedBullet {
+    bullet: Bullet,
+    age_ticks: u8,
+    confirmed: bool,
+}
+
 pub struct ClientPrediction {
     tick: u32,
     tank_id: u16,
     level: Level,
     tank: Option<Tank>,
-    /// Pocisk razem z wiekiem w tickach.
-    bullets: Vec<(Bullet, u8)>,
+    bullets: Vec<PredictedBullet>,
 }
 
 fn assert_cell_count(cells: &[u8]) {
@@ -179,21 +190,32 @@ impl ClientPrediction {
         update_timers(&mut tanks[0], TICK_MS);
 
         // Ten sam limit co `game::can_shoot`: gracz od trzeciego poziomu
-        // trzyma w powietrzu dwa pociski, wcześniej jeden.
+        // trzyma w powietrzu dwa pociski, wcześniej jeden. Wpisy potwierdzone
+        // liczą się dalej — ich pociski wciąż lecą na serwerze.
         let bullet_limit = if tanks[0].tier >= 2 { 2 } else { 1 };
         if shoot && self.bullets.len() < bullet_limit {
-            self.bullets.push((spawn_bullet_for(&tanks[0]), 0));
+            self.bullets.push(PredictedBullet {
+                bullet: spawn_bullet_for(&tanks[0]),
+                age_ticks: 0,
+                confirmed: false,
+            });
         }
         self.tank = Some(tanks.remove(0));
     }
 
     /// Pociski potwierdzone migawką przechodzą na własność serwera: parujemy
     /// je z predykowanymi po kierunku i bliskości (jak `blendBullets` po
-    /// stronie JS) i usuwamy bliźniaki NA ZAWSZE. Bez tego po śmierci pocisku
-    /// serwera bliźniak wracałby do widoku jako duch aż do wygaśnięcia wieku.
-    /// Predykowany pocisk bez pary zostaje — serwer mógł go jeszcze nie ująć
+    /// stronie JS) i znaczymy bliźniaki NA ZAWSZE jako potwierdzone — znikają
+    /// z widoku, ale zostają na liście jako absorbery kolejnych potwierdzeń
+    /// (pocisk serwera siedzi w każdej następnej migawce, a bez absorbera
+    /// parowanie zjadałoby świeży pocisk drugiego strzału). Predykowany
+    /// pocisk bez pary zostaje widoczny — serwer mógł go jeszcze nie ująć
     /// w migawce.
     pub fn confirm_bullets(&mut self, server: &[SnapBullet]) {
+        // Jeden wpis paruje najwyżej jeden pocisk serwera na wywołanie —
+        // inaczej dwa pociski tej samej migawki mogłyby wskazać ten sam wpis
+        // i drugi zostałby narysowany podwójnie.
+        let mut used = vec![false; self.bullets.len()];
         for snap in server {
             if snap.owner_id != self.tank_id {
                 continue;
@@ -202,31 +224,38 @@ impl ClientPrediction {
                 .bullets
                 .iter()
                 .enumerate()
-                .filter(|(_, (bullet, _))| bullet.dir as u8 == snap.dir)
-                .map(|(index, (bullet, _))| {
-                    let dx = bullet.rect.x - snap.x;
-                    let dy = bullet.rect.y - snap.y;
-                    (index, dx * dx + dy * dy)
+                .filter(|(index, entry)| !used[*index] && entry.bullet.dir as u8 == snap.dir)
+                .filter_map(|(index, entry)| {
+                    let dx = entry.bullet.rect.x - snap.x;
+                    let dy = entry.bullet.rect.y - snap.y;
+                    let (vx, vy) = dir_vec(entry.bullet.dir);
+                    // Predykcja wyprzedza serwer, nigdy odwrotnie: pocisk ZA
+                    // pozycją z migawki wzdłuż lotu to następny strzał, nie
+                    // bliźniak tego samego.
+                    (dx * vx + dy * vy >= 0.0).then_some((index, dx * dx + dy * dy))
                 })
                 .filter(|&(_, distance2)| distance2 <= CONFIRM_RADIUS_PX * CONFIRM_RADIUS_PX)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((index, _)) = best {
-                self.bullets.remove(index);
+                used[index] = true;
+                self.bullets[index].confirmed = true;
             }
         }
     }
 
     /// Lot bez rozstrzygania trafień — zostaje wyłącznie granica planszy.
+    /// Wpisy potwierdzone lecą tak samo: absorber trzyma się blisko pocisku
+    /// serwera, dopóki wiek albo krawędź planszy go nie sprzątnie.
     fn advance_bullets(&mut self) {
-        for (bullet, age) in &mut self.bullets {
-            let (vx, vy) = dir_vec(bullet.dir);
-            let distance = bullet.speed * TICK_MS;
-            bullet.rect.x += vx * distance;
-            bullet.rect.y += vy * distance;
-            *age = age.saturating_add(1);
+        for entry in &mut self.bullets {
+            let (vx, vy) = dir_vec(entry.bullet.dir);
+            let distance = entry.bullet.speed * TICK_MS;
+            entry.bullet.rect.x += vx * distance;
+            entry.bullet.rect.y += vy * distance;
+            entry.age_ticks = entry.age_ticks.saturating_add(1);
         }
         self.bullets
-            .retain(|(bullet, age)| *age <= MAX_BULLET_AGE && inside_field(&bullet.rect));
+            .retain(|entry| entry.age_ticks <= MAX_BULLET_AGE && inside_field(&entry.bullet.rect));
     }
 
     pub fn view(&self) -> PredictionView {
@@ -249,13 +278,16 @@ impl ClientPrediction {
             bullets: self
                 .bullets
                 .iter()
-                .map(|(bullet, _)| SnapBullet {
-                    x: bullet.rect.x,
-                    y: bullet.rect.y,
-                    dir: bullet.dir as u8,
-                    power: bullet.power,
-                    enemy: bullet.side == Side::Enemy,
-                    owner_id: bullet.owner_id as u16,
+                // Potwierdzonym pociskiem rządzi już migawka — widok predykcji
+                // pokazuje wyłącznie strzały, których serwer jeszcze nie ujął.
+                .filter(|entry| !entry.confirmed)
+                .map(|entry| SnapBullet {
+                    x: entry.bullet.rect.x,
+                    y: entry.bullet.rect.y,
+                    dir: entry.bullet.dir as u8,
+                    power: entry.bullet.power,
+                    enemy: entry.bullet.side == Side::Enemy,
+                    owner_id: entry.bullet.owner_id as u16,
                 })
                 .collect(),
         }
@@ -417,8 +449,74 @@ mod tests {
         p.confirm_bullets(&[server_twin(&bullet, CONFIRM_RADIUS_PX + 1.0, 1)]);
         assert_eq!(p.view().bullets.len(), 1, "poza promieniem to inny pocisk");
 
+        // Serwer nigdy nie wyprzedza predykcji — pocisk migawki PRZED naszym
+        // wzdłuż lotu należy do wcześniejszego strzału.
+        p.confirm_bullets(&[server_twin(&bullet, -2.0, 1)]);
+        assert_eq!(p.view().bullets.len(), 1, "pocisk przed predykcją to nie bliźniak");
+
         p.confirm_bullets(&[server_twin(&bullet, 8.0, 9)]);
         assert_eq!(p.view().bullets.len(), 1, "cudzy pocisk nie zdejmuje naszych");
+    }
+
+    #[test]
+    fn ponowne_potwierdzenie_pierwszego_pocisku_nie_zjada_drugiego() {
+        // Scenariusz z review Z1: tier 2, strzał A, potwierdzenie, siedem
+        // ticków lotu, strzał B — pocisk A wciąż siedzi w każdej kolejnej
+        // migawce i jego ponowne potwierdzenie nie może zjeść świeżego B.
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(
+            0,
+            &SnapTank {
+                tier: 2,
+                ..player(64.0, 200.0)
+            },
+            false,
+        );
+        p.step(None, true, &[]);
+        let first = p.view().bullets[0];
+        p.confirm_bullets(&[server_twin(&first, 8.0, 1)]);
+        assert!(p.view().bullets.is_empty());
+
+        for _ in 0..7 {
+            p.step(None, false, &[]);
+        }
+        p.step(None, true, &[]);
+        let second = p.view().bullets.clone();
+        assert_eq!(second.len(), 1, "drugi strzał wchodzi do predykcji");
+
+        // Pierwszy pocisk serwera jest PRZED drugim strzałem wzdłuż lotu,
+        // choć w promieniu parowania (22 px < 48 px).
+        let first_on_server = SnapBullet {
+            y: second[0].y - 22.0,
+            ..first
+        };
+        p.confirm_bullets(&[first_on_server]);
+        let after = p.view().bullets.clone();
+        assert_eq!(after.len(), 1, "świeży drugi pocisk ma przeżyć");
+        assert_eq!(after[0].y, second[0].y, "i nie ruszyć się z miejsca");
+    }
+
+    #[test]
+    fn potwierdzony_pocisk_dalej_liczy_sie_do_limitu_strzalow() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(0, &player(64.0, 64.0), false);
+        p.step(None, true, &[]);
+        p.confirm_bullets(&[server_twin(&p.view().bullets[0], 4.0, 1)]);
+
+        // Pocisk serwera wciąż leci — przewidzenie kolejnego strzału
+        // pokazałoby kulę, którą serwer odrzuci.
+        p.step(None, true, &[]);
+        assert!(
+            p.view().bullets.is_empty(),
+            "limit jednego pocisku obowiązuje mimo potwierdzenia"
+        );
+
+        // Po wygaśnięciu wieku wpis zwalnia miejsce jak dotąd.
+        for _ in 0..MAX_BULLET_AGE {
+            p.step(None, false, &[]);
+        }
+        p.step(None, true, &[]);
+        assert_eq!(p.view().bullets.len(), 1);
     }
 
     #[test]

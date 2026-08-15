@@ -74,15 +74,22 @@ function createFakePrediction(localTankId = 1) {
     tick(tick, frame, remoteTanks) { this.tickCalls.push({ tick, frame, remoteTanks }); },
     reconcile(snap) { this.reconcileCalls.push(snap); return { corrected: false }; },
     // Atrapa powtarza kontrakt rdzenia: potwierdzony bliźniak (ten sam
-    // kierunek, najbliższy przestrzennie) znika z listy predykcji na zawsze.
+    // kierunek, nie ZA pozycją serwera wzdłuż lotu, najbliższy w promieniu
+    // 48 px) znika z widoku predykcji na zawsze.
     confirmBullets(serverBullets) {
       this.confirmCalls.push(serverBullets);
+      const DIR_VECTORS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+      const RADIUS2 = 48 ** 2;
       for (const server of serverBullets) {
         let best = -1;
         let bestDistance2 = Infinity;
         this.viewResult.bullets.forEach((item, index) => {
           if (item.dir !== server.dir) return;
-          const distance2 = (item.x - server.x) ** 2 + (item.y - server.y) ** 2;
+          const [vx, vy] = DIR_VECTORS[item.dir];
+          const [dx, dy] = [item.x - server.x, item.y - server.y];
+          if (dx * vx + dy * vy < 0) return;
+          const distance2 = dx * dx + dy * dy;
+          if (distance2 > RADIUS2) return;
           if (distance2 < bestDistance2) { best = index; bestDistance2 = distance2; }
         });
         if (best >= 0) this.viewResult.bullets.splice(best, 1);
