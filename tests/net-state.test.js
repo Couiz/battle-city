@@ -264,6 +264,28 @@ test('stara migawka nie cofa ostatniego ticku', () => {
   assert.equal(prediction.reconcileCalls[0].localTank.x, 20);
 });
 
+test('spawn przyniesiony migawkami wraca do widoku bez kolejnego full', () => {
+  // Dołączenie do trwającej gry: pełny stan zastaje nas jeszcze bez czołgu.
+  const { state, prediction } = stateFixture({ tanks: [tank(2, 40)] });
+  assert.deepEqual(state.view(1000).tanks.map((item) => item.id), [2]);
+  state.applySnapshot(snapshot({ tick: 20, tanks: [tank(1, 8), tank(2, 40)] }), 1000);
+  state.applySnapshot(snapshot({ tick: 22, tanks: [tank(1, 12), tank(2, 44)] }), 1100);
+  prediction.viewResult.tank = tank(1, 12);
+  assert.equal(state.view(1150).tanks.find((item) => item.id === 1).rect.x, 12);
+});
+
+test('migawka bez naszego czołgu gasi rysowanie predykcji', () => {
+  const { state, prediction } = stateFixture();
+  prediction.viewResult.bullets = [bullet(30, 1)];
+  assert.ok(state.view(1000).tanks.some((item) => item.id === 1));
+  // Śmierć: `reconcile` bez czołgu czyści gracza w rdzeniu, ale model nie ma
+  // się opierać na tym, co zostało w atrapie — flaga ma się zgadzać sama.
+  state.applySnapshot(snapshot({ tick: 20, tanks: [tank(2, 40)] }), 1000);
+  const view = state.view(1000);
+  assert.deepEqual(view.tanks.map((item) => item.id), [2]);
+  assert.deepEqual(view.bullets, []);
+});
+
 test('migawka odświeża licznik pozostałych wrogów', () => {
   const { state } = stateFixture();
   state.applySnapshot(snapshot({ tick: 20, tanks: [tank(1, 20)], remainingEnemies: 13 }), 1000);

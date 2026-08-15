@@ -64,7 +64,8 @@ export function createNetworkState({ slot, prediction }) {
   // Czy predykcja prowadzi w tej chwili nasz czołg. Rdzeń pamięta gracza aż do
   // kolejnego `start`, więc bez tej bramki po pełnym stanie bez naszego czołgu
   // (śmierć, respawn, dołączenie do trwającej gry) widok rysowałby ducha na
-  // ostatniej przewidzianej pozycji przez całe okno do następnego `full`.
+  // ostatniej przewidzianej pozycji. Ustawiają ją i `full`, i każda przyjęta
+  // migawka — czołg tak samo dobrze znika i wraca jednym, jak i drugim.
   let predictionStarted = false;
 
   /** Identyfikator naszego czołgu znamy wyłącznie ze statystyk serwera. */
@@ -77,7 +78,9 @@ export function createNetworkState({ slot, prediction }) {
         stats = message.state.stats;
         // Wiadomość należy do wołającego — może ją zatrzymać na rejoin albo
         // diagnostykę. Bonusy podmieniamy przy każdym `powerup`, więc bierzemy
-        // własny obiekt i własną listę bonusów zamiast referencji.
+        // własny obiekt i własną listę bonusów zamiast referencji. `tanks` i
+        // `bullets` zostają wspólne, bo są wyłącznie czytane: KAŻDA przyszła
+        // mutacja któregoś z pól `dynamic` wymaga dołożenia tu kopii tej listy.
         dynamic = { ...message.state.dynamic, powerups: [...message.state.dynamic.powerups] };
         eagleAlive = message.state.eagleAlive;
         // Do licznika HUD-u liczą się i wrogowie w kolejce, i ci już na planszy.
@@ -142,6 +145,10 @@ export function createNetworkState({ slot, prediction }) {
     snapshots.push(snapshot, nowMs);
     const localId = localTankId();
     const localTank = snapshot.dynamic.tanks.find((tank) => tank.id === localId);
+    // Flaga śledzi rzeczywisty stan predykcji, nie historię samych `full`:
+    // spawn po dołączeniu do trwającej gry przychodzi migawkami, a śmierć
+    // zabiera nam czołg dokładnie tak samo.
+    predictionStarted = Boolean(localTank);
     prediction.reconcile({ tick: snapshot.tick, localTank });
     remainingEnemies = snapshot.remainingEnemies;
     return true;
