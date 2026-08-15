@@ -293,6 +293,12 @@ export function createMultiplayerSession({
     async connect() {
       ensureTransport();
       stopReconnect();
+      // Nowe połączenie porzuca stan poprzedniej gry (jak leave(), tylko bez
+      // kasowania tokenu i publikacji idle) — inaczej guard `!state` blokuje
+      // lobby po ponownym connect() bez leave(), a rdzeń WASM by wyciekł.
+      prediction?.clear();
+      prediction = null;
+      state = null;
       const saved = readToken(sessionStore);
       // Token sprzed odświeżenia strony liczy się jak własny — gdyby serwer
       // zamknął nas przed Welcome, wciąż mamy o co walczyć w reconnekcie.

@@ -524,6 +524,44 @@ test('leave przerywa reconnect — po nim żaden timer nie publikuje błędu', a
   assert.deepEqual(session.status(), { kind: 'idle' });
 });
 
+test('connect po wyczerpanym reconnekcie porzuca starą grę i wraca do lobby', async () => {
+  const { session, transport, clock, predictions, states } = await playingFixture();
+  transport.connectImpl = () => Promise.reject(new Error('odmowa'));
+  transport.emit('closed');
+  await clock.advance(60_001);
+  assert.equal(session.status().kind, 'error');
+  // Gracz próbuje jeszcze raz bez leave() — decyzja (c) dopuszcza tę ścieżkę.
+  transport.connectImpl = async () => {};
+  await session.connect();
+  // Stary rdzeń WASM zwolniony przy porzuceniu poprzedniej gry.
+  assert.equal(predictions[0].clearCalls, 1);
+  transport.emit('reliable', welcome());
+  transport.emit('reliable', { type: 'room', code: 'K7XM', stageIndex: 0, slot: 0, peers: 1 });
+  assert.equal(session.status().kind, 'lobby');
+  // Nowa gra dostaje świeży rdzeń i świeży model przez fabryki.
+  transport.emit('reliable', fullState());
+  assert.equal(predictions.length, 2);
+  assert.equal(states.length, 2);
+  assert.equal(session.status().kind, 'playing');
+});
+
+test('connect po błędzie zeruje resync ticka — wejścia mieszczą się w oknie serwera', async () => {
+  const { session, transport, clock, codec } = await playingFixture();
+  transport.emit('snapshot', { tick: 5000, dynamic: { tanks: [], bullets: [], powerups: [] } });
+  transport.connectImpl = () => Promise.reject(new Error('odmowa'));
+  transport.emit('closed');
+  await clock.advance(60_001);
+  transport.connectImpl = async () => {};
+  await session.connect();
+  transport.emit('reliable', welcome());
+  transport.emit('reliable', fullState({ tick: 12 }));
+  session.tick({ dir: 1, shoot: false }, 2000);
+  // Bez wyzerowania lastSnapshotTick poleciałby tick 5004 — offset ~4991
+  // poza oknem [tick, tick+8] serwera i gracz nie mógłby się ruszyć.
+  assert.equal(codec.inputCalls.at(-1).tick, 13);
+  assert.deepEqual(codec.inputCalls.at(-1).dirs, [1, -1, -1]);
+});
+
 test('leave przed pierwszym połączeniem jest bezpieczne', () => {
   const { session } = fixture();
   session.leave();
