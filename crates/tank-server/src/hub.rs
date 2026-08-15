@@ -1793,6 +1793,46 @@ mod tests {
         );
     }
 
+    /// Oba sloty odpadają, a karencja peera wygasa, gdy nie ma jej komu
+    /// zgłosić. Wracający dostawał pauzę bez informacji o peerze: TogglePause
+    /// odbijał się o nieobecnego, a ContinueSolo jest wg planu klienta
+    /// osiągalne wyłącznie z ekranu peer-gone.
+    #[test]
+    fn powrot_po_cichym_wygasnieciu_karencji_nie_zostawia_trwalej_pauzy() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (_a, _b, code, tokens) = start_room_with_tokens(&mut hub);
+        hub.handle(HubCommand::Disconnect { id: 2 }, 0);
+        hub.handle(HubCommand::Disconnect { id: 1 }, 10);
+        hub.step(60_000);
+
+        let mut back = connect_with_token(&mut hub, 11, tokens[0], 60_000);
+
+        assert!(
+            receive(&mut back).iter().any(|m| matches!(
+                m,
+                ServerMessage::Peer {
+                    slot: 1,
+                    event: PeerEvent::Gone
+                }
+            )),
+            "wracający nie poznał wygasłej karencji peera"
+        );
+        hub.handle(
+            HubCommand::Reliable {
+                id: 11,
+                bytes: encode_client(&ClientMessage::ContinueSolo),
+            },
+            60_001,
+        );
+        assert!(
+            matches!(
+                hub.rooms.get(&code).unwrap().phase(),
+                crate::room::RoomPhase::Playing
+            ),
+            "ekran peer-gone nie odblokował gry solo"
+        );
+    }
+
     #[test]
     fn osierocony_pokoj_jest_sprzatany_dokladnie_po_grace() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);

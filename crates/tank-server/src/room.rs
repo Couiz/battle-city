@@ -492,6 +492,23 @@ impl Room {
                 out.push(stats);
             }
         }
+        // Jednorazowy `Peer::Gone` mógł polecieć, gdy wracający sam był
+        // offline — wtedy nie miał go kto odebrać. Bez powtórki wracający
+        // utyka w trwałej pauzie: TogglePause odbija się o nieobecnego peera,
+        // a ContinueSolo jest wg planu klienta osiągalne tylko z ekranu
+        // peer-gone. Idzie na końcu, żeby klient miał już pełny stan.
+        for absent in 0..MAX_SLOTS as u8 {
+            let index = usize::from(absent);
+            if absent != slot && self.gone_sent[index] && !self.abandoned[index] {
+                out.push(Outbound::reliable(
+                    Target::Slot(slot),
+                    &ServerMessage::Peer {
+                        slot: absent,
+                        event: PeerEvent::Gone,
+                    },
+                ));
+            }
+        }
         out
     }
 
@@ -2019,6 +2036,34 @@ mod tests {
                 by_slot: 0
             })
         )));
+    }
+
+    /// `Peer::Gone` leci dokładnie raz, do wszystkich poza znikającym. Gdy
+    /// jedyny odbiorca był wtedy offline, wiadomość przepada. Wracający widzi
+    /// pauzę, ale TogglePause odbija się o nieobecnego peera, a ekran z
+    /// ContinueSolo jest wg planu klienta osiągalny wyłącznie z peer-gone.
+    #[test]
+    fn reconnect_odtwarza_wygasla_karencje_drugiego_gracza() {
+        let mut r = room_in_play();
+        r.mark_disconnected(1, 0);
+        r.mark_disconnected(0, 10);
+        // Karencja slotu 1 wygasa, gdy nikt jej nie słucha.
+        r.step(60_000);
+        assert!(r.can_reconnect(0, 60_000), "fixture zabrał powrót slotowi 0");
+
+        let out = r.mark_reconnected(0, 60_000);
+
+        assert!(
+            out.iter().any(|o| o.target == Target::Slot(0)
+                && matches!(
+                    decode_server(&o.bytes),
+                    Ok(ServerMessage::Peer {
+                        slot: 1,
+                        event: PeerEvent::Gone
+                    })
+                )),
+            "wracający nie poznał wygasłej karencji peera i utknie w pauzie"
+        );
     }
 
     #[test]
