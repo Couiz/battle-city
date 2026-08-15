@@ -560,7 +560,10 @@ impl Room {
     /// pod nogami grającego. Wypisanie z trwającej rozgrywki robi
     /// [`Room::abandon`].
     pub fn release_slot(&mut self, slot: u8) {
-        debug_assert!(
+        // Twardy `assert!`, nie `debug_assert!`: zerowania poniżej są
+        // destrukcyjne, a w profilu release złamany kontrakt przechodziłby
+        // bez śladu — pokój traciłby grającego z `everyone_gone`.
+        assert!(
             self.phase == RoomPhase::Lobby,
             "release_slot poza Lobby: faza {:?} wymaga abandon, nie zwolnienia slotu",
             self.phase
