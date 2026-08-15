@@ -37,10 +37,11 @@ const serialDiff = (a, b) => (a - b) | 0;
  * dotknąć niczego poza migawkami.
  */
 export class SimulatedLink {
-  constructor({ oneWayMs, dropEvery = 0, dropInputEvery = 0 }) {
+  constructor({ oneWayMs, dropEvery = 0, dropInputEvery = 0, dropInputBurst = 1 }) {
     this.oneWayMs = oneWayMs;
     this.dropEvery = dropEvery;
     this.dropInputEvery = dropInputEvery;
+    this.dropInputBurst = dropInputBurst;
     this.queue = [];
     this.stats = {
       inputsSent: 0,
@@ -54,15 +55,15 @@ export class SimulatedLink {
 
   /**
    * Datagram wejścia. `dropEvery` z planu opisuje wyłącznie migawki, więc ten
-   * kanał domyślnie nie gubi nic. Osobny `dropInputEvery` włącza zgubę tam,
-   * gdzie chcemy zobaczyć samą korektę: przy wyprzedzeniu mniejszym niż dwa
-   * ticki kopie tej samej ramki z kolejnych datagramów docierają już po
-   * wykonaniu jej ticku, więc redundancja nie zdąży i serwer podstawia
-   * ostatni kierunek — dokładnie ten rozjazd ma wyprostować uzgodnienie.
+   * kanał domyślnie nie gubi nic. `dropInputEvery` zaczyna serię zguby długą na
+   * `dropInputBurst` datagramów: pojedynczą i podwójną stratę zakrywa
+   * redundancja trzech ramek, więc dopiero seria trzech zabiera pokojowi ramkę
+   * na dobre — i to jest jedyny rozjazd, który ten projekt w ogóle dopuszcza.
    */
   sendInput(nowMs, datagram) {
     this.stats.inputsSent += 1;
-    if (this.dropInputEvery > 0 && this.stats.inputsSent % this.dropInputEvery === 0) {
+    const since = this.dropInputEvery > 0 ? this.stats.inputsSent % this.dropInputEvery : -1;
+    if (since >= 0 && since < this.dropInputBurst) {
       this.stats.inputsDropped += 1;
       return false;
     }
@@ -113,6 +114,8 @@ export class InputBuffer {
     this.lastApplied = null;
     this.lastFrame = { dir: -1, shoot: false };
     this.duplicatesSkipped = 0;
+    /** Ile razy kopia z redundancji trafiła na tick już czekający w pierścieniu. */
+    this.redundantCopies = 0;
     this.missingFrames = 0;
   }
 
@@ -136,6 +139,7 @@ export class InputBuffer {
       if (offset <= -INPUT_RING) return 'old';
       const slot = tick % INPUT_RING;
       const current = this.ring[slot];
+      if (current?.tick === tick) this.redundantCopies += 1;
       const replace = current?.tick === tick ? rank < current.rank : true;
       if (replace) this.ring[slot] = { tick, rank, frame };
       return 'accepted';
@@ -207,16 +211,17 @@ export function createPredictionHarness({ link, seed = 0 }) {
   serverCore.reset(startTick, spawn, false);
   const buffer = new InputBuffer();
 
-  // Serwer wykonuje tick T pół ticku po tym, jak wejście na T ma prawo dotrzeć.
-  // Tyle wystarczy, by ramka trafiła w okno `INPUT_LEAD` — to założenie o
-  // wyprzedzeniu, którym klient znakuje wejścia; harness sprawdza netcode przy
-  // trafionym oknie, a nie sam algorytm wyboru numeru ticku. Pełna pętla
-  // wejście → migawka zamyka się więc w 150 ms łącza plus ten margines.
-  const serverLagMs = link.oneWayMs + TICK_MS / 2;
+  // Pokój wykonuje tick T trzy ticki po tym, jak dociera datagram o tagu T —
+  // dokładnie tyle wyprzedzenia daje `leadTicksForRtt` z `session.js`
+  // (`INPUT_LEAD_MARGIN_TICKS`), co potwierdza test okna ticków. Ten margines
+  // jest zarazem oknem, w którym redundancja zdąży nadgonić zgubiony datagram.
+  const serverLagMs = link.oneWayMs + 3 * TICK_MS;
   const wallMs = (tick) => serialDiff(tick, startTick) * TICK_MS;
 
   let clientTick = startTick;
   let serverTick = startTick;
+  const clientShotLabels = [];
+  const serverShotLabels = [];
   let inputHistory = [];
   let previousCorrection = { x: 0, y: 0 };
 
@@ -229,16 +234,21 @@ export function createPredictionHarness({ link, seed = 0 }) {
     shootFrames: 0,
     immediateShots: 0,
     get duplicateFramesSkipped() { return buffer.duplicatesSkipped; },
+    get redundantCopies() { return buffer.redundantCopies; },
     get missingFrames() { return buffer.missingFrames; },
   };
 
-  /** Wejście na łączu wygląda dokładnie tak, jak je pakuje `session.js`. */
-  function sendInput(nowMs, dir, shoot) {
+  /**
+   * Wejście na łączu wygląda dokładnie tak, jak je pakuje `session.js`:
+   * datagram nosi numer ticku, w którym POKÓJ wykona ramkę, a lokalnie ta sama
+   * ramka daje stan o etykiecie o jeden wyższej.
+   */
+  function sendInput(nowMs, sendTick, dir, shoot) {
     inputHistory.unshift({ dir, shoot: shoot ? 1 : 0 });
     inputHistory = inputHistory.slice(0, INPUT_REDUNDANCY);
     while (inputHistory.length < INPUT_REDUNDANCY) inputHistory.push({ dir: -1, shoot: 0 });
     const bytes = codec.input(
-      clientTick,
+      sendTick,
       inputHistory.map((item) => item.dir),
       inputHistory.map((item) => item.shoot),
     );
@@ -249,7 +259,7 @@ export function createPredictionHarness({ link, seed = 0 }) {
     // bajtów (zmierzonych wyżej) łącze niesie tę samą treść w kształcie, jaki
     // serwer dostaje po `decode_input`.
     link.sendInput(nowMs, {
-      tick: clientTick,
+      tick: sendTick,
       frames: inputHistory.map((item) => ({ dir: item.dir, shoot: Boolean(item.shoot) })),
     });
   }
@@ -265,13 +275,15 @@ export function createPredictionHarness({ link, seed = 0 }) {
       }
       // Kolejność z `room.rs`: ramka na tick, który pokój WŁAŚNIE zaczyna,
       // potem krok rdzenia, dopiero potem inkrementacja licznika. Migawka
-      // niesie licznik PO inkrementacji, czyli tick, który pójdzie następny.
-      // Klient znakuje tę samą ramkę numerem o jeden wyższym, więc serwer
-      // wykonuje ją tick później niż przewidział klient — stąd stała korekta
-      // przy każdej zmianie kierunku (patrz raport zadania 9).
+      // niesie licznik PO inkrementacji, czyli etykietę powstałego stanu —
+      // i pod tą samą etykietą klient trzyma swój krok, więc uzgodnienie
+      // porównuje stany po tym samym wejściu.
       const frame = buffer.take(serverTick);
       serverCore.step(frame.dir, frame.shoot, []);
       serverTick = next;
+      // Etykieta stanu po kroku — tu ma wypaść strzał, który klient przewidział
+      // w klatce o tym samym numerze.
+      if (frame.shoot) serverShotLabels.push(serverTick);
       if (serialDiff(serverTick, startTick) % SNAPSHOT_EVERY === 0) {
         link.sendSnapshot(dueAtMs, { tick: serverTick, localTank: serverCore.view().tank });
       }
@@ -290,10 +302,13 @@ export function createPredictionHarness({ link, seed = 0 }) {
       const shoot = Boolean(frame.shoot);
 
       // 1. Klient wykonuje wejście natychmiast i dopiero potem je wysyła.
-      sendInput(nowMs, dir, shoot);
+      // Krok kończy się etykietą `clientTick`, więc pokój ma wykonać tę ramkę
+      // na ticku o jeden niższym — i tym numerem znakujemy datagram.
+      sendInput(nowMs, (clientTick - 1) >>> 0, dir, shoot);
       const predicted = controller.tick(clientTick, { dir, shoot }, []);
       if (shoot) {
         stats.shootFrames += 1;
+        clientShotLabels.push(clientTick);
         if (predicted.bullets.length > 0) stats.immediateShots += 1;
       }
 
@@ -337,6 +352,17 @@ export function createPredictionHarness({ link, seed = 0 }) {
     /** Czy każdy strzał pojawił się w tej samej klatce, bez czekania na serwer. */
     predictedShotWasImmediate() {
       return stats.shootFrames > 0 && stats.immediateShots === stats.shootFrames;
+    },
+
+    /**
+     * Czy pokój odpalił każdy strzał w tym samym kroku, w którym przewidział
+     * go klient. Porównujemy tylko strzały, które zdążył wykonać do końca
+     * przebiegu — ostatnie ramki zostają w locie.
+     */
+    serverFiredInSameTick() {
+      const fired = serverShotLabels.length;
+      return fired > 0
+        && clientShotLabels.slice(0, fired).every((label, i) => label === serverShotLabels[i]);
     },
 
     free() {

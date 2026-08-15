@@ -266,11 +266,16 @@ test('kierunek spoza -1..3 jest normalizowany, nie przepuszczany do kodeka', asy
   assert.equal(codec.inputCalls.at(-1).dirs[0], 2);
 });
 
-test('tick przekazuje znormalizowaną ramkę do modelu stanu', async () => {
-  const { session, states } = await playingFixture();
+// Datagram nosi tick, na którym pokój wykona ramkę; powstały z niej stan pokój
+// oznacza numerem o jeden wyższym i pod tym samym numerem musi go trzymać
+// historia predykcji — inaczej uzgodnienie porównuje stany różniące się o jedno
+// wejście.
+test('tick przekazuje modelowi etykietę stanu, a na drut idzie tick wykonania', async () => {
+  const { session, states, codec } = await playingFixture();
   session.tick({ dir: 1, shoot: true }, 1000);
+  assert.equal(codec.inputCalls.at(-1).tick, 41);
   assert.deepEqual(states[0].tickCalls[0], {
-    input: { tick: 41, frame: { dir: 1, shoot: true } },
+    input: { tick: 42, frame: { dir: 1, shoot: true } },
     nowMs: 1000,
   });
 });

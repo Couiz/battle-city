@@ -309,6 +309,12 @@ export function createMultiplayerSession({
     // Resync z migawek: serwer przyjmuje wejścia tylko w oknie ośmiu ticków i
     // po stallu pomija zaległe, więc licznik dogania rzeczywisty tick serwera
     // zamiast dryfować w nieskończoność.
+    //
+    // `inputTick` to numer ticku, w którym POKÓJ wykona tę ramkę — dokładnie
+    // tym znakujemy datagram. Pokój bierze ramkę na tick `T` i dopiero po
+    // kroku podbija licznik, więc powstały stan nosi etykietę `T + 1`; pod nią
+    // predykcja musi zapisać ten sam krok, inaczej uzgodnienie porównuje stany
+    // różniące się o jedno wejście i każda zmiana kierunku kosztuje korektę.
     inputTick = Math.max((inputTick + 1) >>> 0, (lastSnapshotTick + inputLeadTicks) >>> 0);
     // Kodek rzuca przy kierunku spoza -1..3 — normalizujemy tutaj, żeby żadne
     // wejście z UI nie ubiło pętli gry.
@@ -323,7 +329,10 @@ export function createMultiplayerSession({
       inputHistory.map((item) => item.dir),
       inputHistory.map((item) => item.shoot),
     )).catch(() => {});
-    state.tick({ tick: inputTick, frame: { dir, shoot: Boolean(frame.shoot) } }, nowMs);
+    state.tick(
+      { tick: (inputTick + 1) >>> 0, frame: { dir, shoot: Boolean(frame.shoot) } },
+      nowMs,
+    );
   }
 
   /**

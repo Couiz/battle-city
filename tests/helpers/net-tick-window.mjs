@@ -17,11 +17,15 @@ const SNAPSHOT_EVERY = 2;
 
 const emptyDynamic = () => ({ tanks: [], bullets: [], powerups: [] });
 
-/** Model stanu i predykcji: test mierzy numerację, nie fizykę. */
-const stateStub = () => ({
+/**
+ * Model stanu i predykcji: test mierzy numerację, nie fizykę. Zapamiętuje
+ * etykietę, którą fasada nadaje LOKALNIE zastosowanej ramce — pokój wykona tę
+ * samą ramkę w kroku kończącym się dokładnie taką etykietą.
+ */
+const stateStub = (labels) => () => ({
   applyReliable() {},
   applySnapshot() { return true; },
-  tick() {},
+  tick(input) { labels.push(input.tick); },
   view: () => null,
 });
 
@@ -41,6 +45,8 @@ export async function runSessionTickWindow({ rttMs, ticks = 600, serverStartTick
   // Kodek zostaje prawdziwy — podglądamy tylko tick, którym fasada znakuje
   // datagram, bo kodek WASM nie ma dekodera wejścia.
   const recordingCodec = Object.create(codec);
+  const localLabels = [];
+  const wireTags = [];
   let lastInput = null;
   let firstTag = null;
   let lastTag = null;
@@ -48,6 +54,7 @@ export async function runSessionTickWindow({ rttMs, ticks = 600, serverStartTick
     const bytes = codec.input(tick, dirs, shoots);
     firstTag ??= tick;
     lastTag = tick;
+    wireTags.push(tick);
     lastInput = {
       tick,
       bytes: bytes.length,
@@ -82,7 +89,7 @@ export async function runSessionTickWindow({ rttMs, ticks = 600, serverStartTick
     transportFactory: () => transport,
     codec: recordingCodec,
     predictionFactory: () => ({ clear() {} }),
-    stateFactory: stateStub,
+    stateFactory: stateStub(localLabels),
     sessionStore: { getItem: () => null, setItem() {}, removeItem() {} },
     setTimer: () => 0,
     clearTimer: () => {},
@@ -171,8 +178,15 @@ export async function runSessionTickWindow({ rttMs, ticks = 600, serverStartTick
 
   session.leave();
   codec.free();
+  // Pokój wykonuje ramkę o tagu `T` w kroku, który kończy się licznikiem
+  // `T + 1` (`take(self.tick)`, krok, `self.tick += 1`). Klient musi tę samą
+  // ramkę zapisać w historii pod etykietą `T + 1` — inaczej uzgodnienie
+  // porównuje stany różniące się o jeden tick wejścia.
+  const misaligned = wireTags.filter((tag, i) => localLabels[i] !== tag + 1).length;
   return {
     stats,
+    misalignedFrames: misaligned,
+    sampleTagAndLabel: { tag: wireTags[0], label: localLabels[0] },
     minOffset: Math.min(...stats.offsets),
     maxOffset: Math.max(...stats.offsets),
     window: [0, INPUT_LEAD],

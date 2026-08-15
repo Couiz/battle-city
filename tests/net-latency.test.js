@@ -21,12 +21,12 @@ const frameAt = (tick) => ({
 /** Dziesięć sekund gry przy 60 Hz — dwie zmiany kierunku i dwadzieścia strzałów. */
 const TICKS = 600;
 
-// Kryterium planu „surowa korekta ≤ 4 px przy 10% strat migawek" mierzy się tu
-// na rozjeździe, który naprawdę występuje: model serwera bierze ramkę na tick,
-// który dopiero wykona (kolejność z `room.rs`), a fasada znakuje ją numerem o
-// jeden wyższym — więc przy każdej zmianie kierunku serwer skręca tick po
-// kliencie. To 0,75 px, czyli dokładnie jeden tick ruchu gracza, pięciokrotnie
-// poniżej progu; źródło i propozycję poprawki opisuje raport zadania 9.
+// Kryterium planu „surowa korekta ≤ 4 px przy 10% strat migawek" wychodzi tu
+// zerem i to jest wynik, o który chodzi: model pokoju bierze ramkę na tick,
+// który dopiero wykona (kolejność z `room.rs`), a klient znakuje ją tym samym
+// numerem, więc obie strony stosują to samo wejście w tym samym kroku. Utrata
+// migawek niczego nie psuje, bo predykcja własnego ruchu jest wtedy dokładna;
+// próg mierzony na prawdziwym rozjeździe pilnuje test serii zgub niżej.
 test('przy RTT 150 ms i 10 procent strat korekta pozostaje niewidoczna', () => {
   const link = new SimulatedLink({ oneWayMs: 75, dropEvery: 10 });
   const harness = createPredictionHarness({ link, seed: 2026 });
@@ -43,6 +43,11 @@ test('przy RTT 150 ms i 10 procent strat korekta pozostaje niewidoczna', () => {
   assert.ok(maxVisualStep <= 1,
     `największy krok wizualny ${maxVisualStep.toFixed(3)} px`);
   assert.ok(harness.predictedShotWasImmediate());
+  // Strzał ma nie tylko pojawić się natychmiast u nas — pokój musi odpalić go
+  // w tym samym kroku, inaczej pocisk klienta i pocisk serwera rozjeżdżają się
+  // o tick i predykcja pokazuje coś, czego serwer nie potwierdzi.
+  assert.ok(harness.serverFiredInSameTick(),
+    'pokój odpalił strzał w innym kroku niż przewidział klient');
   harness.free();
 });
 
@@ -81,22 +86,28 @@ test('wejście mieści się w 16 B, a redundancja nie dubluje ticków', () => {
   assert.ok(harness.stats.maxInputBytes > 0, 'żadne wejście nie przeszło przez kodek');
   assert.ok(harness.stats.maxInputBytes <= 16,
     `największy datagram wejścia ${harness.stats.maxInputBytes} B`);
-  // Każdy datagram niesie ramki, które pokój zdążył już wykonać — bufor ma je
-  // rozpoznać i wykonać tick dokładnie raz.
-  assert.ok(harness.stats.duplicateFramesSkipped >= TICKS - 10,
-    `pominiętych powtórek: ${harness.stats.duplicateFramesSkipped}`);
+  // Przy trzytickowym wyprzedzeniu kopie z redundancji trafiają do pierścienia
+  // na ticki, których pokój jeszcze nie wykonał — bufor ma je rozpoznać po
+  // numerze i wykonać każdy tick dokładnie raz.
+  assert.ok(harness.stats.redundantCopies >= TICKS,
+    `kopii redundancji w pierścieniu: ${harness.stats.redundantCopies}`);
   assert.equal(harness.stats.missingFrames, 0,
     'żaden tick serwera nie zgadywał wejścia z ostatniej ramki');
+  assert.ok(harness.serverFiredInSameTick(),
+    'pokój odpalił strzał w innym kroku niż przewidział klient');
   harness.free();
 });
 
-// Ten sam próg na ostrzejszej trasie: zygzak co dwanaście ticków to pięćdziesiąt
-// zmian kierunku zamiast dwóch, a do tego ginie co siódmy datagram wejścia.
-// Redundancja trzech ramek ma te zguby zakryć w całości (żaden tick pokoju nie
-// zgaduje kierunku), więc jedynym źródłem rozjazdu zostaje przesunięcie o tick
-// przy skręcie — i ono też musi się zmieścić pod progami planu.
-test('rozjazd przy gęstych zmianach kierunku i zgubie wejść mieści się w progach', () => {
-  const link = new SimulatedLink({ oneWayMs: 75, dropEvery: 10, dropInputEvery: 7 });
+// Ten sam próg na najgorszym przypadku, jaki projekt dopuszcza. Redundancja
+// trzech ramek zakrywa stratę jednego i dwóch kolejnych datagramów, więc
+// rozjazd bierze się dopiero z serii trzech: pokój zostaje wtedy bez ramki i
+// kontynuuje ostatni kierunek, a klient przewidział skręt. Zygzak co dwanaście
+// ticków dokłada pięćdziesiąt zmian kierunku, żeby każda taka dziura miała
+// szansę zaboleć.
+test('rozjazd po serii zgubionych wejść mieści się w progach planu', () => {
+  const link = new SimulatedLink({
+    oneWayMs: 75, dropEvery: 10, dropInputEvery: 13, dropInputBurst: 3,
+  });
   const harness = createPredictionHarness({ link, seed: 2026 });
   let maxRawCorrection = 0;
   let maxVisualStep = 0;
@@ -109,8 +120,12 @@ test('rozjazd przy gęstych zmianach kierunku i zgubie wejść mieści się w pr
   }
 
   assert.ok(link.stats.inputsDropped > 0, 'scenariusz nie zgubił żadnego wejścia');
-  assert.equal(harness.stats.missingFrames, 0,
-    'redundancja nie zakryła zgubionych datagramów wejścia');
+  // Z każdej trójki ginie dla pokoju dokładnie jedna ramka — dwie pozostałe
+  // dojeżdżają w kolejnych datagramach jako redundancja.
+  assert.ok(harness.stats.missingFrames > 0, 'serwerowi nie zabrakło żadnej ramki');
+  assert.ok(harness.stats.missingFrames <= link.stats.inputsDropped / 2,
+    `redundancja zakryła za mało: ${harness.stats.missingFrames} dziur`
+    + ` przy ${link.stats.inputsDropped} zgubionych datagramach`);
   assert.ok(harness.stats.corrections > 0, 'żadne uzgodnienie nie ruszyło pozycji');
   assert.equal(harness.stats.hardResets, 0, 'rozjazd wyprostowany bez twardego resetu');
   assert.ok(maxRawCorrection > 0, 'scenariusz nie wywołał żadnego rozjazdu');
@@ -145,6 +160,14 @@ for (const rttMs of [0, 50, 150, 300]) {
       'każda ramka podstawowa ma zostać przyjęta');
     assert.ok(run.minOffset >= 0 && run.maxOffset <= INPUT_LEAD,
       `offsety ${run.minOffset}..${run.maxOffset} poza oknem 0..${INPUT_LEAD}`);
+    // Pokój wykona ramkę o tagu `T` w kroku kończącym się licznikiem `T + 1`,
+    // więc pod taką etykietą musi ją trzymać historia predykcji. Inaczej
+    // uzgodnienie porównuje stany różniące się o jeden tick wejścia i każda
+    // zmiana kierunku kosztuje korektę.
+    assert.equal(run.misalignedFrames, 0,
+      `ramek zastosowanych lokalnie w innym kroku niż na serwerze:`
+      + ` ${run.misalignedFrames} (tag ${run.sampleTagAndLabel.tag},`
+      + ` etykieta ${run.sampleTagAndLabel.label})`);
     // Zapasowe kopie mają dobiegać zanim pokój wykona swój tick, więc
     // podstawianie ostatniego kierunku jest wyjątkiem, nie regułą.
     assert.ok(run.stats.ticksWithFrame >= run.stats.serverTicks - TICKS / 20,
