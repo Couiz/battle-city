@@ -1,6 +1,7 @@
 //! Deterministyczna symulacja Tank 1990. Zero I/O — czysta funkcja tick.
 
 pub mod bullet;
+pub mod client_prediction;
 pub mod collision;
 pub mod constants;
 pub mod enemy_ai;

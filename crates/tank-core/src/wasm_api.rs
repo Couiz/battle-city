@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+use crate::client_prediction::{ClientPrediction, PredictionView};
 use crate::enemy_ai;
 use crate::game::{self, EffectKind, GameState};
 use crate::geom::{Dir, Rect};
@@ -293,6 +294,25 @@ struct JsSnapTank {
 
 impl From<proto_snapshot::SnapTank> for JsSnapTank {
     fn from(t: proto_snapshot::SnapTank) -> Self {
+        Self {
+            id: t.id,
+            x: t.x,
+            y: t.y,
+            kind: t.kind,
+            dir: t.dir,
+            moving: t.moving,
+            tier: t.tier,
+            armor_hits: t.armor_hits,
+            shielded: t.shielded,
+            frozen: t.frozen,
+            blinking: t.blinking,
+            flashing: t.flashing,
+        }
+    }
+}
+
+impl From<JsSnapTank> for proto_snapshot::SnapTank {
+    fn from(t: JsSnapTank) -> Self {
         Self {
             id: t.id,
             x: t.x,
@@ -757,6 +777,88 @@ impl NetCodec {
         let value =
             JsSnapshot::from(proto_snapshot::decode_snapshot(bytes).map_err(proto_js_error)?);
         serde_wasm_bindgen::to_value(&value).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}
+
+// --- Predykcja klienta wystawiona do JavaScriptu ---------------------------
+//
+// Cała fizyka predykcji siedzi w `client_prediction`; tutaj tylko przekład
+// migawek między JS a rdzeniem.
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsPredictionView {
+    tick: u32,
+    tank: Option<JsSnapTank>,
+    bullets: Vec<JsSnapBullet>,
+}
+
+impl From<PredictionView> for JsPredictionView {
+    fn from(view: PredictionView) -> Self {
+        Self {
+            tick: view.tick,
+            tank: view.tank.map(JsSnapTank::from),
+            bullets: view.bullets.into_iter().map(JsSnapBullet::from).collect(),
+        }
+    }
+}
+
+fn serde_js_error(error: serde_wasm_bindgen::Error) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
+#[wasm_bindgen]
+pub struct PredictionCore {
+    inner: ClientPrediction,
+}
+
+#[wasm_bindgen]
+impl PredictionCore {
+    #[wasm_bindgen(constructor)]
+    pub fn new(cells: Vec<u8>, tank_id: u16) -> PredictionCore {
+        PredictionCore {
+            inner: ClientPrediction::new(cells, tank_id),
+        }
+    }
+
+    pub fn reset(&mut self, tick: u32, tank: JsValue, keep_bullets: bool) -> Result<(), JsValue> {
+        let snap: JsSnapTank = serde_wasm_bindgen::from_value(tank).map_err(serde_js_error)?;
+        self.inner.reset(tick, &snap.into(), keep_bullets);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = clearPlayer)]
+    pub fn clear_player(&mut self, tick: u32, keep_bullets: bool) {
+        self.inner.clear_player(tick, keep_bullets);
+    }
+
+    pub fn step(&mut self, dir: i32, shoot: bool, remote: JsValue) -> Result<(), JsValue> {
+        // Ta sama dziedzina co w `NetCodec::input`: ujemny kierunek to „nic
+        // nie trzymam”, dodatni spoza 0..3 to błąd wywołania, nie brak ruchu.
+        let dir = match dir {
+            d if d < 0 => None,
+            d => Some(
+                u8::try_from(d)
+                    .ok()
+                    .and_then(Dir::from_u8)
+                    .ok_or_else(|| JsValue::from_str("kierunek spoza zakresu 0..3"))?,
+            ),
+        };
+        let remote: Vec<JsSnapTank> =
+            serde_wasm_bindgen::from_value(remote).map_err(serde_js_error)?;
+        let remote: Vec<proto_snapshot::SnapTank> = remote.into_iter().map(Into::into).collect();
+        self.inner.step(dir, shoot, &remote);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = setCells)]
+    pub fn set_cells(&mut self, cells: Vec<u8>) {
+        self.inner.set_cells(cells);
+    }
+
+    pub fn view(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&JsPredictionView::from(self.inner.view()))
+            .map_err(serde_js_error)
     }
 }
 

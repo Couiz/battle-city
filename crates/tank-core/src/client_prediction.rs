@@ -1,0 +1,349 @@
+//! Predykcja własnego czołgu po stronie klienta. Rdzeń nie prowadzi AI i nie
+//! rozstrzyga trafień — trzyma autorytatywną planszę, własny czołg, obce
+//! czołgi jako blokery oraz efemeryczne własne pociski. Ruch idzie wyłącznie
+//! przez `tank::move_tank`, więc geometria sterowania jest identyczna z solo.
+
+use crate::bullet::{spawn_bullet_for, Bullet};
+use crate::collision::inside_field;
+use crate::constants::{GRID, TICK_MS};
+use crate::geom::{dir_vec, Dir};
+use crate::level::Level;
+use crate::proto::snapshot::{SnapBullet, SnapTank};
+use crate::tank::{create_tank, move_tank, update_timers, Kind, Side, Tank};
+
+/// Plansza predykcji ma zawsze pełny rozmiar siatki.
+const CELL_COUNT: usize = (GRID * GRID) as usize;
+
+/// Ile ticków żyje predykowany pocisk, zanim zniknie bez potwierdzenia z
+/// migawki. Pocisk bez odpowiednika w stanie serwera w coś trafił, a tego
+/// predykcja nie rozstrzyga — po tym czasie przestajemy zgadywać.
+const MAX_BULLET_AGE: u8 = 12;
+
+/// Migawka bez informacji, ile timera zostało, niesie tylko flagę. Dwa ticki
+/// wystarczą, by efekt przetrwał do kolejnego uzgodnienia i ani chwili dłużej.
+const FLAG_MS: f64 = TICK_MS * 2.0;
+
+#[derive(Clone, Debug)]
+pub struct PredictionView {
+    pub tick: u32,
+    pub tank: Option<SnapTank>,
+    pub bullets: Vec<SnapBullet>,
+}
+
+pub struct ClientPrediction {
+    tick: u32,
+    tank_id: u16,
+    level: Level,
+    tank: Option<Tank>,
+    /// Pocisk razem z wiekiem w tickach.
+    bullets: Vec<(Bullet, u8)>,
+}
+
+fn assert_cell_count(cells: &[u8]) {
+    assert_eq!(
+        cells.len(),
+        CELL_COUNT,
+        "plansza predykcji ma mieć {CELL_COUNT} kafli"
+    );
+}
+
+fn snap_kind(kind: u8) -> (Side, Kind) {
+    match kind {
+        0 => (Side::Player, Kind::Player),
+        1 => (Side::Enemy, Kind::Basic),
+        2 => (Side::Enemy, Kind::Fast),
+        3 => (Side::Enemy, Kind::Power),
+        _ => (Side::Enemy, Kind::Armor),
+    }
+}
+
+fn flag_ms(on: bool) -> f64 {
+    if on {
+        FLAG_MS
+    } else {
+        0.0
+    }
+}
+
+impl ClientPrediction {
+    pub fn new(cells: Vec<u8>, tank_id: u16) -> Self {
+        assert_cell_count(&cells);
+        Self {
+            tick: 0,
+            tank_id,
+            level: Level {
+                stage: 0,
+                cells,
+                wall_cells: Vec::new(),
+            },
+            tank: None,
+            bullets: Vec::new(),
+        }
+    }
+
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+
+    pub fn set_cells(&mut self, cells: Vec<u8>) {
+        assert_cell_count(&cells);
+        self.level.cells = cells;
+    }
+
+    /// Ustawia stan na autorytatywny obraz z migawki danego ticku.
+    pub fn reset(&mut self, tick: u32, snap: &SnapTank, keep_bullets: bool) {
+        self.tick = tick;
+        self.tank_id = snap.id;
+        let mut tank = create_tank(
+            u32::from(snap.id),
+            Side::Player,
+            Kind::Player,
+            snap.x,
+            snap.y,
+            Dir::from_u8(snap.dir).unwrap_or(Dir::Up),
+        );
+        tank.tier = snap.tier;
+        tank.moving = snap.moving;
+        tank.armor_hits = i32::from(snap.armor_hits);
+        tank.flashing = snap.flashing;
+        tank.shield_ms = flag_ms(snap.shielded);
+        tank.frozen_ms = flag_ms(snap.frozen);
+        tank.spawn_blink_ms = flag_ms(snap.blinking);
+        self.tank = Some(tank);
+        if !keep_bullets {
+            self.bullets.clear();
+        }
+    }
+
+    /// Migawka bez naszego czołgu — predykowany duch znika, żeby renderer nie
+    /// rysował czołgu, którego serwer już nie ma.
+    pub fn clear_player(&mut self, tick: u32, keep_bullets: bool) {
+        self.tick = tick;
+        self.tank = None;
+        if !keep_bullets {
+            self.bullets.clear();
+        }
+    }
+
+    pub fn step(&mut self, dir: Option<Dir>, shoot: bool, remote: &[SnapTank]) {
+        if let Some(player) = self.tank.take() {
+            self.step_player(player, dir, shoot, remote);
+        }
+        self.advance_bullets();
+        self.tick = self.tick.wrapping_add(1);
+    }
+
+    /// Kolejność faz jest ta sama co w `game::tick`: ruch, timery, strzał.
+    fn step_player(&mut self, player: Tank, dir: Option<Dir>, shoot: bool, remote: &[SnapTank]) {
+        let mut tanks = vec![player];
+        // Czołg w migawce mrugający po odrodzeniu jeszcze nie blokuje.
+        for snap in remote
+            .iter()
+            .filter(|t| t.id != self.tank_id && !t.blinking)
+        {
+            let (side, kind) = snap_kind(snap.kind);
+            tanks.push(create_tank(
+                u32::from(snap.id),
+                side,
+                kind,
+                snap.x,
+                snap.y,
+                Dir::from_u8(snap.dir).unwrap_or(Dir::Up),
+            ));
+        }
+
+        tanks[0].move_dir = dir;
+        move_tank(&mut tanks, &self.level, 0, TICK_MS);
+        update_timers(&mut tanks[0], TICK_MS);
+
+        // Ten sam limit co `game::can_shoot`: gracz od trzeciego poziomu
+        // trzyma w powietrzu dwa pociski, wcześniej jeden.
+        let bullet_limit = if tanks[0].tier >= 2 { 2 } else { 1 };
+        if shoot && self.bullets.len() < bullet_limit {
+            self.bullets.push((spawn_bullet_for(&tanks[0]), 0));
+        }
+        self.tank = Some(tanks.remove(0));
+    }
+
+    /// Lot bez rozstrzygania trafień — zostaje wyłącznie granica planszy.
+    fn advance_bullets(&mut self) {
+        for (bullet, age) in &mut self.bullets {
+            let (vx, vy) = dir_vec(bullet.dir);
+            let distance = bullet.speed * TICK_MS;
+            bullet.rect.x += vx * distance;
+            bullet.rect.y += vy * distance;
+            *age = age.saturating_add(1);
+        }
+        self.bullets
+            .retain(|(bullet, age)| *age <= MAX_BULLET_AGE && inside_field(&bullet.rect));
+    }
+
+    pub fn view(&self) -> PredictionView {
+        PredictionView {
+            tick: self.tick,
+            tank: self.tank.as_ref().map(|t| SnapTank {
+                id: t.id as u16,
+                x: t.rect.x,
+                y: t.rect.y,
+                kind: 0,
+                dir: t.dir as u8,
+                moving: t.moving,
+                tier: t.tier,
+                armor_hits: t.armor_hits.clamp(0, i32::from(u8::MAX)) as u8,
+                shielded: t.shield_ms > 0.0,
+                frozen: t.frozen_ms > 0.0,
+                blinking: t.spawn_blink_ms > 0.0,
+                flashing: t.flashing,
+            }),
+            bullets: self
+                .bullets
+                .iter()
+                .map(|(bullet, _)| SnapBullet {
+                    x: bullet.rect.x,
+                    y: bullet.rect.y,
+                    dir: bullet.dir as u8,
+                    power: bullet.power,
+                    enemy: bullet.side == Side::Enemy,
+                    owner_id: bullet.owner_id as u16,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::{SPEED_PLAYER, TICK_MS};
+    use crate::geom::Dir;
+    use crate::level::Level;
+    use crate::proto::snapshot::SnapTank;
+    use crate::tank::{create_tank, move_tank, Kind, Side};
+
+    fn player(x: f64, y: f64) -> SnapTank {
+        SnapTank {
+            id: 1,
+            x,
+            y,
+            kind: 0,
+            dir: Dir::Up as u8,
+            moving: false,
+            tier: 0,
+            armor_hits: 1,
+            shielded: false,
+            frozen: false,
+            blinking: false,
+            flashing: false,
+        }
+    }
+
+    #[test]
+    fn ruch_wolny_od_scian_jest_taki_jak_move_tank() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(10, &player(64.0, 64.0), false);
+        p.step(Some(Dir::Right), false, &[]);
+        assert_eq!(p.tick(), 11);
+
+        // Odniesienie liczone wprost fizyką rdzenia — predykcja nie ma prawa
+        // mieć własnej arytmetyki ruchu.
+        let level = Level {
+            stage: 0,
+            cells: vec![0; 676],
+            wall_cells: Vec::new(),
+        };
+        let mut reference = vec![create_tank(
+            1,
+            Side::Player,
+            Kind::Player,
+            64.0,
+            64.0,
+            Dir::Up,
+        )];
+        reference[0].move_dir = Some(Dir::Right);
+        move_tank(&mut reference, &level, 0, TICK_MS);
+        assert_eq!(reference[0].rect.x, 64.0 + SPEED_PLAYER * TICK_MS);
+        assert_eq!(p.view().tank.unwrap().x, reference[0].rect.x);
+    }
+
+    #[test]
+    fn obcy_czolg_blokuje_predykowany_ruch() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(0, &player(64.0, 64.0), false);
+        let blocker = SnapTank {
+            id: 2,
+            x: 80.0,
+            y: 64.0,
+            ..player(0.0, 0.0)
+        };
+        for _ in 0..10 {
+            p.step(Some(Dir::Right), false, &[blocker]);
+        }
+        assert!(p.view().tank.unwrap().x <= 64.0);
+    }
+
+    #[test]
+    fn strzal_pojawia_sie_w_tym_samym_ticku() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(0, &player(64.0, 64.0), false);
+        p.step(None, true, &[]);
+        assert_eq!(p.view().bullets.len(), 1);
+        assert_eq!(p.view().bullets[0].owner_id, 1);
+    }
+
+    #[test]
+    fn limit_pociskow_idzie_za_poziomem_czolgu() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(0, &player(64.0, 64.0), false);
+        p.step(None, true, &[]);
+        p.step(None, true, &[]);
+        assert_eq!(p.view().bullets.len(), 1);
+
+        p.reset(
+            0,
+            &SnapTank {
+                tier: 2,
+                ..player(64.0, 64.0)
+            },
+            false,
+        );
+        p.step(None, true, &[]);
+        p.step(None, true, &[]);
+        assert_eq!(p.view().bullets.len(), 2);
+    }
+
+    #[test]
+    fn pocisk_leci_dalej_bez_wlasnego_czolgu_i_w_koncu_znika() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(0, &player(64.0, 64.0), false);
+        p.step(None, true, &[]);
+        let start_y = p.view().bullets[0].y;
+
+        p.clear_player(5, true);
+        p.step(None, false, &[]);
+        assert_eq!(p.view().tank, None);
+        assert!(p.view().bullets[0].y < start_y, "pocisk ma lecieć dalej");
+
+        for _ in 0..MAX_BULLET_AGE {
+            p.step(None, false, &[]);
+        }
+        assert!(p.view().bullets.is_empty(), "pocisk ma wygasnąć z wieku");
+    }
+
+    #[test]
+    fn reset_odtwarza_flagi_z_migawki() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        let snap = SnapTank {
+            id: 4,
+            dir: Dir::Left as u8,
+            tier: 3,
+            shielded: true,
+            frozen: true,
+            blinking: true,
+            flashing: true,
+            ..player(32.0, 48.0)
+        };
+        p.reset(7, &snap, false);
+        assert_eq!(p.tick(), 7);
+        assert_eq!(p.view().tank, Some(snap));
+    }
+}
