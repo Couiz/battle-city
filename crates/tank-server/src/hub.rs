@@ -1170,6 +1170,39 @@ mod tests {
         assert!(saw_error && saw_close);
     }
 
+    /// Gałąź co-opu zmieniła format migawki niekompatybilnie (pancerz, właściciel
+    /// pocisku, licznik wrogów). Klient sprzed tej zmiany deklaruje wersję 1 i
+    /// musi dostać `VersionMismatch` — inaczej handshake przechodzi, a gracz
+    /// ogląda planszę bez migawek, bo każdy datagram cicho ląduje w koszu.
+    #[test]
+    fn klient_starego_protokolu_dostaje_version_mismatch() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let (tx, mut rx) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
+        hub.handle(HubCommand::Connect { id: 1, egress: tx }, 0);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::Hello {
+                    version: 1,
+                    token: None,
+                }),
+            },
+            0,
+        );
+        let mut saw_error = false;
+        while let Ok(e) = rx.try_recv() {
+            if let Egress::Reliable(b) = e {
+                if let Some(ServerMessage::Error { code }) = decode_reliable(&b) {
+                    saw_error = code == ErrorCode::VersionMismatch.as_u8();
+                }
+            }
+        }
+        assert!(
+            saw_error,
+            "serwer przyjął klienta protokołu 1 zamiast odesłać VersionMismatch"
+        );
+    }
+
     #[test]
     fn version_mismatch_ignoruje_pozniejsze_komendy_z_fifo() {
         let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);

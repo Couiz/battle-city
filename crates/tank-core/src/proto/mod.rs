@@ -7,7 +7,11 @@ pub mod input;
 pub mod messages;
 pub mod snapshot;
 
-pub const PROTOCOL_VERSION: u8 = 1;
+/// Wersja 2: co-op zmienił format migawki niekompatybilnie wobec wersji 1
+/// (pancerz czołgu, właściciel pocisku, licznik pozostałych wrogów). Klient i
+/// serwer sprzed tej zmiany muszą dostać `VersionMismatch`, a nie grę bez
+/// migawek — dlatego numer idzie w górę razem z formatem.
+pub const PROTOCOL_VERSION: u8 = 2;
 
 /// Górna granica ramki strumienia niezawodnego. Największa wiadomość to
 /// `S_FULL_STATE` z siatką 676 kafli — z zapasem mieści się poniżej limitu.

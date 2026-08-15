@@ -5,6 +5,13 @@ import { createCodec } from '../js/net/codec.js';
 
 before(loadCore);
 
+// Numer wersji jest wspólnym kontraktem serwera, WASM-a i klienta: podnosi się
+// go w tych trzech miejscach naraz, bo inaczej stary serwer i nowy klient
+// dogadują się handshakiem i dopiero migawki lecą do kosza.
+test('kodek mówi wersją protokołu 2', () => {
+  assert.equal(createCodec().protocolVersion, 2);
+});
+
 test('hello jest ramką u16 + ręcznie zakodowanym payloadem', () => {
   const codec = createCodec();
   const bytes = codec.hello(null);
@@ -91,8 +98,8 @@ test('nieznany tag wiadomości serwera daje ProtocolError', () => {
 // Ramki serwera zapisane bajt po bajcie: JS nie ma kodera, więc wzorce
 // pochodzą z bitowego układu opisanego w `crates/tank-core/src/proto`.
 const SERVER_FRAMES = Uint8Array.of(
-  // S_WELCOME: wersja 1, token bajt = 7 * indeks, slot 1
-  0x00, 0x13, 0x80, 0x01, 0x00, 0x07, 0x0E, 0x15, 0x1C, 0x23, 0x2A, 0x31,
+  // S_WELCOME: wersja 2, token bajt = 7 * indeks, slot 1
+  0x00, 0x13, 0x80, 0x02, 0x00, 0x07, 0x0E, 0x15, 0x1C, 0x23, 0x2A, 0x31,
   0x38, 0x3F, 0x46, 0x4D, 0x54, 0x5B, 0x62, 0x69, 0x01,
   // S_ROOM: kod K7XM, stage 5, slot 0, 2 graczy
   0x00, 0x08, 0x81, 0x4B, 0x37, 0x58, 0x4D, 0x05, 0x00, 0x02,
@@ -124,7 +131,7 @@ test('każda wiadomość serwera wraca jako obiekt camelCase z polem type', () =
   assert.deepEqual(codec.pushReliable(SERVER_FRAMES), [
     {
       type: 'welcome',
-      version: 1,
+      version: 2,
       token: Uint8Array.from({ length: 16 }, (_, i) => i * 7),
       slot: 1,
     },
