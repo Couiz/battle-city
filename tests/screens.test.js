@@ -1775,16 +1775,24 @@ test('ekran tytułowy dokłada pozycję multiplayera dopiero z fasadą', () => {
   const strings = online.sheet.textCalls.map((c) => c.string);
   assert.ok(strings.includes('MULTIPLAYER'), strings.join('|'));
   const cursorSolo = online.sheet.drawCalls.at(-1);
+  const soloLine = online.sheet.textCalls.find((c) => c.string === 'START');
+  const multiplayerLine = online.sheet.textCalls.find((c) => c.string === 'MULTIPLAYER');
+  // Wybór jest poziomy, więc obie pozycje stoją w jednym wierszu — inaczej
+  // kursor skakałby o trzy wiersze w dół po strzałce w bok, bez zapowiedzi.
+  assert.equal(multiplayerLine.dy, soloLine.dy, 'obie pozycje w wierszu SOLO');
+  assert.ok(multiplayerLine.dx > soloLine.dx + textWidth('START'), 'napisy się nie nachodzą');
 
   const selected = recorder();
   selected.screens.drawTitle({
     screen: 'title', hiScore: 0, startStageNumber: 1, hasMultiplayer: true, menuIndex: 1,
   });
   const cursorOnline = selected.sheet.drawCalls.at(-1);
-  assert.equal(cursorSolo.name, cursorOnline.name, 'ten sam kursor, inny wiersz');
-  assert.ok(cursorOnline.dy > cursorSolo.dy, 'kursor schodzi do pozycji multiplayera');
-  const multiplayerLine = selected.sheet.textCalls.find((c) => c.string === 'MULTIPLAYER');
-  assert.equal(cursorOnline.dy, multiplayerLine.dy - 4);
+  assert.equal(cursorSolo.name, cursorOnline.name, 'ten sam kursor, inna kolumna');
+  assert.equal(cursorOnline.dy, cursorSolo.dy, 'kursor chodzi w bok, nie w pionie');
+  assert.ok(cursorOnline.dx > cursorSolo.dx, 'kursor przesuwa się do pozycji multiplayera');
+  assert.equal(cursorOnline.dx, multiplayerLine.dx - (soloLine.dx - cursorSolo.dx),
+    'ten sam odstęp kursora od napisu, co przy SOLO');
+  assert.ok(cursorOnline.dx >= soloLine.dx + textWidth('START'), 'kursor nie zachodzi na SOLO');
 });
 
 test('nakładka pauzy online dopisuje slot, który wstrzymał grę', () => {

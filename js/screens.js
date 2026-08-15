@@ -110,9 +110,10 @@ export function createApp({ storage, rng = Math.random, multiplayer = null }) {
     },
   };
 
-  // Cokolwiek zostało w kolejce po zmianie ekranu, wciśnięto patrząc jeszcze
-  // na poprzedni. Klawisz wciśnięty już po zmianie trafia do kolejki później
-  // i zostanie odczytany normalnie.
+  // Zmiana ekranu unieważnia całą kolejkę akcji: to, co w niej zostało,
+  // wciskano patrząc jeszcze na poprzedni ekran. Cena jest świadoma — klawisz
+  // wciśnięty w oknie jednej klatki tuż PO zmianie też przepada (kolejka nie ma
+  // znaczników czasu), tak samo jak Enter dobity w chwili zejścia kurtyny.
   function dropStaleActions(input) {
     if (app.screen === handledScreen) return;
     for (const action of SCREEN_ACTIONS) input.consumeAction(action);
@@ -404,7 +405,10 @@ export function createApp({ storage, rng = Math.random, multiplayer = null }) {
 //   * zamiast pozycji „1 PLAYER / 2 PLAYERS / CONSTRUCTION" (tryb dwuosobowy
 //     i edytor plansz, których nie mamy) wypisujemy w tej samej kolumnie, tą samą
 //     czcionką i w tym samym rytmie 16 px własne pozycje: START, wybór planszy
-//     startowej i przypomnienie o wyciszeniu.
+//     startowej i przypomnienie o wyciszeniu;
+//   * w wersji z trybem sieciowym w wierszu START stoi obok druga pozycja,
+//     MULTIPLAYER. Obie są wyborem poziomym, więc kursor jeździ między nimi
+//     w bok — pion należy do wyboru planszy startowej.
 const TITLE_TOP_Y = 16;
 const TITLE_ROMAN_X = 16;
 const TITLE_LOGO = { x: 28, y: 40 };
@@ -412,6 +416,11 @@ const TITLE_MENU_X = 88;
 const TITLE_MENU_Y = 128;
 const TITLE_MENU_STEP = 16;
 const TITLE_CURSOR = { x: 64, y: 124 };
+// Druga kolumna wiersza START: za napisem „START" (kończy się na 128) zostaje
+// jeszcze kafel odstępu na kursor, a „MULTIPLAYER" domyka się na 248.
+const TITLE_ONLINE_X = 160;
+/** O tyle kursor-czołg wyprzedza swój napis. */
+const TITLE_CURSOR_GAP = TITLE_MENU_X - TITLE_CURSOR.x;
 
 // --- układ ekranu podsumowania planszy --------------------------------------
 // Zdjęty z $REF/score-tally-frame.png (klatka wideo 154×144 — służy WYŁĄCZNIE za
@@ -543,17 +552,17 @@ export function createScreenRenderer(ctx, sheet) {
       sheet.text(ctx, 'START', TITLE_MENU_X, TITLE_MENU_Y);
       sheet.text(ctx, `STAGE ${view.startStageNumber}`, TITLE_MENU_X, TITLE_MENU_Y + TITLE_MENU_STEP);
       sheet.text(ctx, 'M MUTE', TITLE_MENU_X, TITLE_MENU_Y + 2 * TITLE_MENU_STEP);
-      // Czwarta pozycja istnieje tylko w wersji z trybem sieciowym; bez fasady
-      // ekran zostaje piksel w piksel taki, jak był.
+      // Druga pozycja istnieje tylko w wersji z trybem sieciowym; bez fasady
+      // ekran zostaje piksel w piksel taki, jak był. Stoi w wierszu START, bo
+      // wybór między nimi jest poziomy — inaczej kursor skakałby o trzy wiersze
+      // w dół po strzałce w bok i nic by tego nie zapowiadało.
       if (view.hasMultiplayer) {
-        sheet.text(ctx, 'MULTIPLAYER', TITLE_MENU_X, TITLE_MENU_Y + 3 * TITLE_MENU_STEP);
+        sheet.text(ctx, 'MULTIPLAYER', TITLE_ONLINE_X, TITLE_MENU_Y);
       }
       // Kursor stoi przy pierwszej pozycji, dokładnie jak w oryginale przy „1 PLAYER".
-      // Strzałki w pionie wybierają planszę, więc między SOLO a MULTIPLAYER
-      // przeskakuje on w bok — a na ekranie po prostu zmienia wiersz.
-      const cursorRow = view.hasMultiplayer && view.menuIndex === 1 ? 3 : 0;
-      sheet.draw(ctx, 'player-0-a', TITLE_CURSOR.x,
-        TITLE_CURSOR.y + cursorRow * TITLE_MENU_STEP, DIR.RIGHT);
+      const online = view.hasMultiplayer && view.menuIndex === 1;
+      sheet.draw(ctx, 'player-0-a', (online ? TITLE_ONLINE_X : TITLE_MENU_X) - TITLE_CURSOR_GAP,
+        TITLE_CURSOR.y, DIR.RIGHT);
     },
 
     // Kurtyna: dwie szare zasłony zjeżdżają się przez pierwszą połowę czasu
