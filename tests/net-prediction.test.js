@@ -160,6 +160,42 @@ test('twardy reset kasuje niedokończone wygładzanie', () => {
   assert.equal(core.resetCalls.at(-1).keepBullets, true);
 });
 
+test('powtórzona i wsteczna migawka nie ruszają predykcji', () => {
+  const core = new FakePredictionCore(tank(0));
+  const prediction = createPredictionController({ core });
+  prediction.start(10, tank(0));
+  prediction.tick(11, { dir: 1, shoot: false }, []);
+  prediction.tick(12, { dir: 1, shoot: false }, []);
+  assert.equal(prediction.reconcile({ tick: 11, localTank: tank(0) }).hard, false);
+
+  // Historia jest już przycięta do ticków > 11: bez strażnika powtórka
+  // trafiłaby w brak checkpointu i cofnęła predykcję twardym resetem.
+  const resets = core.resetCalls.length;
+  const predictedX = prediction.view().tank.x;
+  assert.deepEqual(
+    prediction.reconcile({ tick: 11, localTank: tank(0) }),
+    { corrected: false, stale: true, errorPx: 0 },
+  );
+  assert.deepEqual(
+    prediction.reconcile({ tick: 4, localTank: tank(99) }),
+    { corrected: false, stale: true, errorPx: 0 },
+  );
+  assert.equal(core.resetCalls.length, resets);
+  assert.equal(core.clearPlayerCalls.length, 0);
+  assert.equal(prediction.view().tank.x, predictedX);
+});
+
+test('spóźniona migawka bez czołga nie kasuje żywej predykcji', () => {
+  const core = new FakePredictionCore(tank(0));
+  const prediction = createPredictionController({ core });
+  prediction.start(10, tank(0));
+  prediction.tick(11, { dir: 1, shoot: false }, []);
+  prediction.reconcile({ tick: 11, localTank: tank(1) });
+  assert.equal(prediction.reconcile({ tick: 11, localTank: undefined }).stale, true);
+  assert.equal(core.clearPlayerCalls.length, 0);
+  assert.ok(prediction.view().tank);
+});
+
 test('teren i zwolnienie idą prosto do rdzenia', () => {
   const core = new FakePredictionCore(tank(0));
   const prediction = createPredictionController({ core });

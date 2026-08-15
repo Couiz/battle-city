@@ -20,6 +20,7 @@ export function createPredictionController({
 }) {
   const history = [];
   let correction = { ...NO_CORRECTION };
+  let lastAppliedTick = -1;
 
   function remember(tick, frame, remoteTanks) {
     const view = core.view();
@@ -40,6 +41,7 @@ export function createPredictionController({
     start(tick, tank) {
       history.length = 0;
       correction = { ...NO_CORRECTION };
+      lastAppliedTick = tick;
       core.reset(tick, tank, false);
     },
 
@@ -49,6 +51,15 @@ export function createPredictionController({
     },
 
     reconcile(snapshot) {
+      // Datagramy potrafią przyjść powtórzone albo nie po kolei. Po miękkiej
+      // korekcie historia jest przycięta do ticków późniejszych niż migawka,
+      // więc powtórka trafiłaby w brak checkpointu i cofnęła predykcję
+      // twardym resetem — czyli dokładnie w widoczny rubber-band.
+      if (snapshot.tick <= lastAppliedTick) {
+        return { corrected: false, stale: true, errorPx: 0 };
+      }
+      lastAppliedTick = snapshot.tick;
+
       const authoritative = snapshot.localTank;
       if (!authoritative) {
         hardReset(snapshot.tick, undefined);
