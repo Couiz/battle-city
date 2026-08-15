@@ -576,10 +576,12 @@ test('pętla główna osłania każde wywołanie warstwy audio', () => {
 
   // Każde wywołanie warstwy audio w pętli musi iść przez osłonę — inaczej
   // `InvalidStateError` z Web Audio zabije renderowanie.
-  // Cztery wywołania: `toggleMute`, `play`, `setEngine` w rozgrywce oraz drugie
-  // `setEngine('off')` na ekranach bez stanu gry (tytuł), żeby silnik nie buczał.
+  // Sześć wywołań: `toggleMute`, `play`, `setEngine` w rozgrywce solo, drugie
+  // `setEngine('off')` na ekranach bez stanu gry (tytuł), żeby silnik nie
+  // buczał, oraz `play` i `setEngine` w kroku rysowania trybu online (widok
+  // fasady wolno pobrać raz na klatkę, więc jego dźwięki gra pętla rysowania).
   const calls = [...source.matchAll(/audio\.(play|toggleMute|setEngine)\(/g)];
-  assert.equal(calls.length, 4, 'oczekiwane dokładnie cztery wywołania audio w pętli');
+  assert.equal(calls.length, 6, 'oczekiwane dokładnie sześć wywołań audio w pętli');
   for (const match of calls) {
     const before = source.slice(Math.max(0, match.index - 16), match.index);
     assert.ok(before.endsWith('safeAudio(() => '),

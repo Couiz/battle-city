@@ -28,6 +28,15 @@ function numberX(text) {
   return NUMBERS_RIGHT - text.length * GLYPH_PX;
 }
 
+// Układ co-opu — tych pozycji oryginał jednoosobowy nie ma, więc trzymamy rytm
+// paska: etykieta slotu w wierszu 120/144, ikona z życiami kafel niżej. Wyniki
+// nie mieszczą się w pasku (sześć cyfr to trzy jego szerokości), więc stoją
+// w linii nad polem gry, każdy nad swoją połową planszy.
+const COOP_SLOT_Y = [128 - GLYPH_PX, 144];        // 120 i 144
+const COOP_SCORE_Y = 0;
+const COOP_SCORE_X = [FIELD_X, FIELD_X + 112];
+const COOP_SCORE_DIGITS = 6;
+
 export function enemyIconLayout(count) {
   const total = Math.min(count, ENEMIES_PER_STAGE);
   return Array.from({ length: total }, (_, index) => ({
@@ -37,19 +46,42 @@ export function enemyIconLayout(count) {
 }
 
 export function createHud(ctx, sheet) {
+  // Blok solo: etykieta „I P", ikona czołgu i liczba żyć — piksel w piksel
+  // jak dotąd.
+  function drawSoloLives(state) {
+    sheet.draw(ctx, 'roman-1-black', SIDEBAR_X, LABEL_Y);
+    sheet.text(ctx, 'P', SIDEBAR_X + GLYPH_PX, LABEL_Y, { color: 'black' });
+    sheet.draw(ctx, 'hud-player', SIDEBAR_X, LIVES_Y);
+    const lives = String(Math.max(0, state.lives));
+    sheet.text(ctx, lives, numberX(lives), LIVES_Y, { color: 'black' });
+  }
+
+  // Blok co-opu: po jednym liczniku żyć na slot (1P żółty, 2P zielony) oraz
+  // wyniki nad polem gry, skrócone do sześciu ostatnich cyfr.
+  function drawCoopSlots(state) {
+    const stats = [...(state.stats ?? [])].sort((a, b) => a.slot - b.slot);
+    for (const stat of stats) {
+      const y = COOP_SLOT_Y[stat.slot] ?? COOP_SLOT_Y[0];
+      sheet.text(ctx, `${stat.slot + 1}P`, SIDEBAR_X, y, { color: 'black' });
+      sheet.draw(ctx, stat.slot === 0 ? 'hud-player' : 'hud-player-green',
+        SIDEBAR_X, y + GLYPH_PX);
+      const lives = String(Math.max(0, stat.lives));
+      sheet.text(ctx, lives, numberX(lives), y + GLYPH_PX, { color: 'black' });
+      sheet.text(ctx, `${stat.slot + 1}P ${String(stat.score).slice(-COOP_SCORE_DIGITS)}`,
+        COOP_SCORE_X[stat.slot] ?? COOP_SCORE_X[0], COOP_SCORE_Y, { color: 'black' });
+    }
+  }
+
   return {
-    draw(state) {
+    draw(state, { multiplayer = false } = {}) {
       // Tła nie malujemy: `renderer.clear()` pokrywa szarością cały ekran,
       // a pole gry przycina się klipem w main.js.
       for (const icon of enemyIconLayout(state.remainingEnemies)) {
         sheet.draw(ctx, 'hud-enemy', icon.x, icon.y);
       }
 
-      sheet.draw(ctx, 'roman-1-black', SIDEBAR_X, LABEL_Y);
-      sheet.text(ctx, 'P', SIDEBAR_X + GLYPH_PX, LABEL_Y, { color: 'black' });
-      sheet.draw(ctx, 'hud-player', SIDEBAR_X, LIVES_Y);
-      const lives = String(Math.max(0, state.lives));
-      sheet.text(ctx, lives, numberX(lives), LIVES_Y, { color: 'black' });
+      if (multiplayer) drawCoopSlots(state);
+      else drawSoloLives(state);
 
       sheet.draw(ctx, 'hud-flag', SIDEBAR_X, FLAG_Y);
       const stage = String(state.stageNumber);

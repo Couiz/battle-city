@@ -6,6 +6,8 @@
   "private": true,
   "scripts": {
     "test": "node --test tests/*.test.js",
+    "test:netcode": "node --test tests/net-*.test.js",
+    "serve:client": "python3 -m http.server 8000",
     "test:core": "cargo test --manifest-path crates/tank-core/Cargo.toml",
     "server": "cargo run --release --manifest-path crates/tank-server/Cargo.toml",
     "test:rust": "cargo test --workspace",

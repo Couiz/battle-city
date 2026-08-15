@@ -270,6 +270,123 @@ test('panel nie maluje własnego tła', () => {
   assert.deepEqual(ctx.fillRectCalls, []);
 });
 
+// --- HUD dwóch graczy (co-op online) ---------------------------------------
+// Widok sieciowy niesie `stats` per slot. Prawy pasek dostaje dwa liczniki
+// żyć (1P w y=120, 2P w y=144), a wyniki stoją nad polem gry — solo zostaje
+// piksel w piksel takie, jakie było.
+
+const COOP_REF = {
+  slotRow: [120, 144],
+  scoreX: [FIELD_X, FIELD_X + 112],
+  scoreRow: 0,
+};
+
+// Kształt widoku fasady sieciowej — tylko pola czytane przez HUD.
+function networkState({ stats, left = 10, stageNumber = 1 } = {}) {
+  return {
+    remainingEnemies: left,
+    stageNumber,
+    localSlot: 0,
+    stats: stats ?? [
+      { slot: 0, tankId: 1, lives: 3, score: 1200 },
+      { slot: 1, tankId: 2, lives: 2, score: 800 },
+    ],
+  };
+}
+
+function renderCoopHud(state) {
+  const sheet = new RecordingSheet();
+  const ctx = new RecordingContext();
+  createHud(ctx, sheet).draw(state, { multiplayer: true });
+  return { sheet, ctx };
+}
+
+test('HUD online pokazuje osobne życia i wyniki obu slotów', () => {
+  const { sheet } = renderCoopHud(networkState({ stats: [
+    { slot: 0, lives: 3, score: 1200 }, { slot: 1, lives: 2, score: 800 },
+  ] }));
+  assert.ok(sheet.textCalls.some((c) => c.string === '1P 1200'));
+  assert.ok(sheet.textCalls.some((c) => c.string === '2P 800'));
+  const threeLives = textAt(sheet, '3');
+  assert.deepEqual({ x: threeLives.x, y: threeLives.y }, {
+    x: REF.numbersRight - GLYPH_W, y: COOP_REF.slotRow[0] + 8,
+  });
+  const twoLives = textAt(sheet, '2');
+  assert.deepEqual({ x: twoLives.x, y: twoLives.y }, {
+    x: REF.numbersRight - GLYPH_W, y: COOP_REF.slotRow[1] + 8,
+  });
+});
+
+test('HUD online etykietuje sloty i daje drugiemu graczowi zielony czołg', () => {
+  const { sheet } = renderCoopHud(networkState());
+
+  const first = textAt(sheet, '1P');
+  assert.deepEqual({ x: first.x, y: first.y }, { x: REF.label.x, y: COOP_REF.slotRow[0] });
+  assert.equal(first.color, 'black');
+  const second = textAt(sheet, '2P');
+  assert.deepEqual({ x: second.x, y: second.y }, { x: REF.label.x, y: COOP_REF.slotRow[1] });
+
+  assert.deepEqual(drawnAt(sheet, 'hud-player'), { x: REF.label.x, y: COOP_REF.slotRow[0] + 8 });
+  assert.deepEqual(drawnAt(sheet, 'hud-player-green'), {
+    x: REF.label.x, y: COOP_REF.slotRow[1] + 8,
+  });
+  assert.equal(
+    sheet.drawCalls.filter((c) => c.name === 'roman-1-black').length, 0,
+    'etykieta solo „I P" nie miesza się z licznikami slotów',
+  );
+});
+
+test('wyniki online stoją nad polem gry, po sześć ostatnich cyfr', () => {
+  const { sheet } = renderCoopHud(networkState({ stats: [
+    { slot: 0, lives: 3, score: 1234567 }, { slot: 1, lives: 2, score: 42 },
+  ] }));
+  const first = textAt(sheet, '1P 234567');
+  assert.deepEqual({ x: first.x, y: first.y }, { x: COOP_REF.scoreX[0], y: COOP_REF.scoreRow });
+  const second = textAt(sheet, '2P 42');
+  assert.deepEqual({ x: second.x, y: second.y }, { x: COOP_REF.scoreX[1], y: COOP_REF.scoreRow });
+});
+
+test('HUD online sortuje statystyki po slocie i nie schodzi z życiami poniżej zera', () => {
+  const { sheet } = renderCoopHud(networkState({ stats: [
+    { slot: 1, lives: -1, score: 0 }, { slot: 0, lives: 5, score: 0 },
+  ] }));
+  const zero = textAt(sheet, '0');
+  assert.equal(zero.y, COOP_REF.slotRow[1] + 8, 'ujemne życia pokazują zero w wierszu 2P');
+  const five = textAt(sheet, '5');
+  assert.equal(five.y, COOP_REF.slotRow[0] + 8);
+});
+
+test('HUD online zachowuje ikony wrogów, flagę i numer planszy', () => {
+  const { sheet } = renderCoopHud(networkState({ left: 7, stageNumber: 12 }));
+  assert.equal(sheet.drawCalls.filter((c) => c.name === 'hud-enemy').length, 7);
+  assert.deepEqual(drawnAt(sheet, 'hud-flag'), REF.flag);
+  const stage = textAt(sheet, '12');
+  assert.deepEqual({ x: stage.x, y: stage.y }, { x: REF.numbersRight - 2 * GLYPH_W, y: REF.stageRow });
+});
+
+test('HUD online używa wyłącznie znanych sprite’ów i glifów czcionki', () => {
+  const { sheet } = renderCoopHud(networkState());
+  for (const { name } of sheet.drawCalls) {
+    assert.ok(spriteBitmap(name), `nieznany sprite: ${name}`);
+  }
+  for (const { string, color } of sheet.textCalls) {
+    for (const char of string) {
+      if (char === ' ') continue;
+      assert.ok(BITMAPS[`glyph-${color}-${char}`],
+        `czcionka nie zna znaku ${char} (${color}) z napisu ${string}`);
+    }
+  }
+});
+
+test('jawne multiplayer:false rysuje dokładnie to samo, co domyślne solo', () => {
+  const state = playingState({ left: 5, lives: 2, stageIndex: 4 });
+  const implicit = renderHud(state);
+  const sheet = new RecordingSheet();
+  createHud(new RecordingContext(), sheet).draw(state, { multiplayer: false });
+  assert.deepEqual(sheet.drawCalls, implicit.sheet.drawCalls);
+  assert.deepEqual(sheet.textCalls, implicit.sheet.textCalls);
+});
+
 // Blok ikon przy pełnym komplecie wrogów musi się skończyć nad etykietą gracza.
 // Podniesienie ENEMIES_PER_STAGE wywali ten test, zamiast po cichu nasunąć bloki.
 test('blok ikon kończy się nad etykietą gracza przy pełnym komplecie wrogów', () => {

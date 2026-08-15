@@ -1254,12 +1254,17 @@ const ENEMY_ARMOR_B = [
 const FLASH_MAP = { 4: '6', g: '7' };            // #adadad→#b53121, #00424a→#5a007b
 const ARMOR_GREEN_MAP = { 4: '8', g: '9', 3: 'f' }; // →#008c31, #005200, #b5f7ce
 const ARMOR_YELLOW_MAP = { 4: '1', g: '2', 3: 'e' }; // →#e79c21, #6b6b00, #e7e794
+// Gracz 2 (slot 1) w co-opie: trójka barw żółtego kwadrantu podmieniona na
+// zielony kwadrant arkusza (0,128,128x128) — kształty są identyczne piksel
+// w piksel, różni je wyłącznie paleta (patrz nagłówek pliku).
+const PLAYER_GREEN_MAP = { 1: '8', 2: '9', e: 'f' }; // →#008c31, #005200, #b5f7ce
 
 function recolor(variants, map) {
   return variants.map((rows) => rows.map((row) => [...row]
     .map((ch) => map[ch] ?? ch).join('')));
 }
 function toFlash(variants) { return recolor(variants, FLASH_MAP); }
+const playerGreen = (variants) => recolor(variants, PLAYER_GREEN_MAP);
 
 // Pancerny sygnalizuje wytrzymałość barwą, tak jak w oryginale: pełne 4 trafienia
 // to wersja zielona (potwierdzona na zrzutach hg101-nes07/09), 3 — żółta,
@@ -1285,6 +1290,14 @@ export const TANK_DIRECTIONAL = {
   'player-2-b': PLAYER_2_B,
   'player-3-a': PLAYER_3_A,
   'player-3-b': PLAYER_3_B,
+  'player-green-0-a': playerGreen(PLAYER_0_A),
+  'player-green-0-b': playerGreen(PLAYER_0_B),
+  'player-green-1-a': playerGreen(PLAYER_1_A),
+  'player-green-1-b': playerGreen(PLAYER_1_B),
+  'player-green-2-a': playerGreen(PLAYER_2_A),
+  'player-green-2-b': playerGreen(PLAYER_2_B),
+  'player-green-3-a': playerGreen(PLAYER_3_A),
+  'player-green-3-b': playerGreen(PLAYER_3_B),
   'enemy-basic-a': ENEMY_BASIC_A,
   'enemy-basic-b': ENEMY_BASIC_B,
   'enemy-fast-a': ENEMY_FAST_A,

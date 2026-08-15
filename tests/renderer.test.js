@@ -616,7 +616,13 @@ test('drawTanks animuje pojawianie się czterema klatkami gwiazdki, nie eksplozj
 test('każda nazwa, jaką drawTanks potrafi wygenerować, istnieje w arkuszu', () => {
   const tanks = [];
   for (const treadPhase of [0, 1]) {
-    for (const tier of [0, 1, 2, 3]) tanks.push(tankStub({ side: 'player', tier, treadPhase }));
+    for (const slot of [0, 1]) {
+      for (const tier of [0, 1, 2, 3]) {
+        tanks.push(tankStub({
+          side: 'player', tier, treadPhase, slot,
+        }));
+      }
+    }
     for (const kind of ['basic', 'fast', 'power', 'armor']) {
       tanks.push(tankStub({ kind, treadPhase, flashing: true }));
       for (const armorHits of [4, 3, 2, 1]) tanks.push(tankStub({ kind, armorHits, treadPhase }));
@@ -627,4 +633,56 @@ test('każda nazwa, jaką drawTanks potrafi wygenerować, istnieje w arkuszu', (
       assert.ok(DIRECTIONAL[name], `drawTanks rysuje nieznany sprite: ${name}`);
     }
   }
+});
+
+// --- co-op: kolory slotów i wygładzanie korekt predykcji --------------------
+// Widok sieciowy nadaje czołgom `slot` oraz `renderOffsetX/Y` — przesunięcie
+// OBRAZU, którym kontroler predykcji dojeżdża do pozycji serwera. Fizyka
+// (rect) zostaje nietknięta, a solo (bez tych pól) rysuje się jak dotąd.
+
+test('slot 0 jest żółty, slot 1 zielony, a korekta zmienia tylko pozycję renderu', () => {
+  const tanks = [
+    tankStub({ side: 'player', slot: 0, rect: { x: 10, y: 20 } }),
+    tankStub({
+      side: 'player', slot: 1, rect: { x: 30, y: 20 }, renderOffsetX: -2,
+    }),
+  ];
+  const calls = drawnNames(tanks);
+  assert.equal(calls[0].name, 'player-0-a');
+  assert.equal(calls[0].dx, 10);
+  assert.equal(calls[1].name, 'player-green-0-a');
+  assert.equal(calls[1].dx, 28);
+  assert.equal(tanks[1].rect.x, 30, 'korekta nie dotyka pozycji fizyki');
+});
+
+test('renderOffsetY przesuwa render w pionie i zaokrągla się z pozycją', () => {
+  const calls = drawnNames([
+    tankStub({
+      side: 'player', slot: 1, tier: 2, treadPhase: 1, rect: { x: 8, y: 16.2 }, renderOffsetY: 1.4,
+    }),
+    tankStub({ slot: 1 }),
+  ]);
+  assert.deepEqual(calls[0], {
+    name: 'player-green-2-b', dx: 8, dy: 18, quarterTurns: 0,
+  });
+  assert.equal(calls[1].name, 'enemy-basic-a', 'slot nie przemalowuje wroga');
+});
+
+test('gwiazdka spawnu i tarcza dostają te same współrzędne renderu co czołg', () => {
+  const rect = { x: 30, y: 40 };
+  const offsets = { renderOffsetX: -2, renderOffsetY: 3 };
+  const star = drawnNames([tankStub({
+    side: 'player', slot: 1, spawnBlinkMs: 50, rect, ...offsets,
+  })])[0];
+  assert.deepEqual(star, {
+    name: 'star-0', dx: 28, dy: 43, quarterTurns: 0,
+  });
+
+  const sheet = new RecordingSheet();
+  createRenderer(new RecordingContext(), sheet).drawShields([tankStub({
+    side: 'player', slot: 0, shieldMs: 500, rect, ...offsets,
+  })], 0);
+  assert.deepEqual(sheet.drawCalls, [{
+    name: 'shield-0', dx: 28, dy: 43, quarterTurns: 0,
+  }]);
 });

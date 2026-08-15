@@ -952,11 +952,13 @@ test('pętla rysowania w main.js obsługuje każdy ekran, w który wchodzi maszy
 
 test('pętla rysowania osłania się przed brakiem stanu gry', () => {
   const body = mainDrawCallback();
-  assert.ok(/if \(!app\.state\) return;/.test(body),
+  assert.ok(/if \(!state\) return;/.test(body),
     'brak wyjścia z klatki, gdy nie ma stanu gry');
-  const guard = body.indexOf('if (!app.state) return;');
-  assert.ok(guard < body.indexOf('const state = app.state;'),
-    'osłona musi stać przed pierwszym użyciem stanu');
+  const guard = body.indexOf('if (!state) return;');
+  assert.ok(guard > body.indexOf('const state = coop ? multiplayer.view() : app.state;'),
+    'osłona stoi zaraz za wyborem źródła widoku');
+  assert.ok(guard < body.indexOf('renderer.drawTerrain('),
+    'osłona musi stać przed rysowaniem pola gry');
   assert.ok(guard > body.indexOf("view.screen === 'cleared'"),
     'ekrany bez pola gry obsługujemy wcześniej, osłona jest siatką bezpieczeństwa');
 });
@@ -1801,4 +1803,94 @@ test('nakładka pauzy online dopisuje slot, który wstrzymał grę', () => {
   const strings = sheet.textCalls.map((c) => c.string);
   assert.deepEqual(strings, ['PAUSE', '2P']);
   for (const call of sheet.textCalls) assert.ok(isCenteredInField(call));
+});
+
+// --- rozdział ekranów trybu sieciowego w pętli rysowania -------------------
+// Ten sam wzorzec pinowania źródła, co dla ekranów solo wyżej: main.js nie da
+// się zaimportować w Node, a skasowanie gałęzi coop-* nie ruszyłoby żadnego
+// testu. Zbiór ekranów bierzemy z realnych przejść maszyny, nie z ręcznej listy.
+
+async function onlineScreensVisited() {
+  const net = fakeMultiplayer();
+  const instance = coopApp(net);
+  const input = fakeInput();
+  const visited = new Set();
+  const look = () => visited.add(instance.screen);
+
+  openMultiplayerMenu(instance, input);
+  look();
+  input.queue('down');
+  instance.step(16, input);
+  input.queue('start');
+  instance.step(16, input);
+  look();
+  input.type('AB2X');
+  input.queue('start');
+  instance.step(16, input);
+  look();
+  await flush();
+  for (const status of [
+    { kind: 'lobby', code: 'K7XM', stageIndex: 0, slot: 0, peers: 2 },
+    { kind: 'playing' },
+    { kind: 'paused', bySlot: 0 },
+    { kind: 'reconnecting' },
+    { kind: 'peer-gone', slot: 1 },
+    { kind: 'cleared', rows: [] },
+    { kind: 'gameover' },
+    { kind: 'error', message: 'POKOJ JEST PELNY' },
+  ]) {
+    net.publish(status);
+    look();
+  }
+  return visited;
+}
+
+test('pętla rysowania obsługuje każdy ekran sieciowy z właściwym źródłem widoku', async () => {
+  const body = mainDrawCallback();
+  // Ekran -> metoda renderera ekranów. `coop-playing` nie ma własnej gałęzi:
+  // to ścieżka domyślna pola gry, tyle że ze stanem z fasady sesji.
+  const ONLINE_OVERLAYS = {
+    multiplayer: 'drawMultiplayer',
+    'room-code': 'drawRoomCode',
+    connecting: 'drawConnecting',
+    lobby: 'drawLobby',
+    reconnecting: 'drawReconnecting',
+    'peer-gone': 'drawPeerGone',
+    'multiplayer-error': 'drawMultiplayerError',
+    'coop-paused': 'drawPause',
+    'coop-gameover': 'drawGameOver',
+    'coop-cleared': 'drawCoopCleared',
+  };
+
+  const visited = await onlineScreensVisited();
+  assert.ok(visited.size >= 11, `maszyna odwiedziła tylko: ${[...visited].join(', ')}`);
+  for (const screen of visited) {
+    if (screen === 'coop-playing') {
+      assert.ok(body.includes('renderer.drawTerrain('), 'gra online rysuje pole jak solo');
+      continue;
+    }
+    const method = ONLINE_OVERLAYS[screen];
+    assert.ok(method, `ekran ${screen} nie ma przypisanej metody rysowania`);
+    assert.ok(body.includes(`view.screen === '${screen}'`),
+      `pętla rysowania nie rozpoznaje ekranu ${screen}`);
+    assert.ok(body.includes(`screens.${method}(`),
+      `pętla rysowania nie woła screens.${method} dla ekranu ${screen}`);
+  }
+});
+
+test('ekrany coop-* biorą stan z fasady sesji, jednym wywołaniem view() na klatkę', () => {
+  const body = mainDrawCallback();
+  assert.ok(body.includes("const coop = view.screen.startsWith('coop-');"),
+    'pętla rysowania musi odróżniać ekrany coop-* od solo');
+  assert.ok(body.includes('const state = coop ? multiplayer.view() : app.state;'),
+    'ekrany coop-* muszą brać stan z multiplayer.view(), reszta z app.state');
+  // Widok fasady zużywa dźwięki i krok wygładzania korekty, więc drugi odczyt
+  // w tej samej klatce gubiłby jedno i drugie.
+  const source = readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+  assert.equal([...source.matchAll(/multiplayer\.view\(/g)].length, 1,
+    'multiplayer.view() wolno zawołać dokładnie raz na klatkę renderu');
+  // Pomyłka źródła dla podsumowania planszy przechodzi cicho: app.view() ma
+  // puste tally, więc ekran po prostu nic by nie pokazał.
+  assert.ok(body.includes('screens.drawCoopCleared(state)'),
+    'drawCoopCleared musi dostać widok fasady, nie widok maszyny ekranów');
 });
