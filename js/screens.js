@@ -11,35 +11,77 @@ import { ink } from './sprites/palette.js';
 // z rozgrywki przesuwałyby wybór planszy po powrocie na ekran tytułowy.
 // `mute` celowo poza listą — wyciszenie jest globalne i nie należy do żadnego
 // ekranu, więc wciśnięte w trakcie przejścia musi dojść do warstwy audio.
-export const SCREEN_ACTIONS = ['start', 'up', 'down'];
+export const SCREEN_ACTIONS = ['start', 'up', 'down', 'left', 'right', 'back', 'erase'];
 
-export function createApp({ storage, rng = Math.random }) {
+/** Pozycje ekranu tytułowego: gra lokalna i wejście w tryb sieciowy. */
+const TITLE_ITEMS = 2;
+
+/** Pozycje listy multiplayera; kolejność jest ta sama, co w `drawMultiplayer`. */
+export const MULTIPLAYER_ITEMS = ['ZALOZ POKOJ', 'DOLACZ', 'WSTECZ'];
+
+/** Kod pokoju ma dokładnie tyle znaków — krótszy nie ma czego szukać na serwerze. */
+const ROOM_CODE_LENGTH = 4;
+
+// Status fasady sesji -> ekran maszyny. `idle` i `connecting` celowo poza mapą:
+// pierwszy publikuje samo `leave()` (ekran docelowy wybrał już ten, kto je
+// zawołał), drugiego pilnuje `connectThen`, żeby Escape w trakcie łączenia nie
+// wracał na ekran, z którego gracz właśnie uciekł.
+const ONLINE_SCREEN = {
+  lobby: 'lobby',
+  playing: 'coop-playing',
+  paused: 'coop-paused',
+  reconnecting: 'reconnecting',
+  'peer-gone': 'peer-gone',
+  cleared: 'coop-cleared',
+  gameover: 'coop-gameover',
+  error: 'multiplayer-error',
+};
+
+// Ekrany gry lokalnej. Status sesji nie ma prawa wyrwać gracza z gry solo —
+// po `leave()` transport jest zamknięty, ale spóźniona publikacja niczego
+// wtedy nie kosztuje, bo nie zmienia ekranu.
+const SOLO_SCREENS = new Set(['title', 'curtain', 'playing', 'paused', 'cleared', 'gameover']);
+
+const BROWSER_TOO_OLD = 'MULTIPLAYER WYMAGA NOWSZEJ PRZEGLADARKI';
+const CONNECT_FAILED = 'NIE UDALO SIE POLACZYC Z SERWEREM';
+
+export function createApp({ storage, rng = Math.random, multiplayer = null }) {
+  // Ostatni status fasady i ostatnie znane dane pokoju. Slot i obsadę czytamy
+  // wyłącznie z lobby: `peer-gone` niesie slot gracza, KTÓRY ODSZEDŁ, więc
+  // wzięcie go tutaj podmieniłoby graczowi jego własny numer.
+  let status = { kind: 'idle' };
+  let room = {
+    code: '', peers: 0, slot: null, stageIndex: 0,
+  };
+  // Ekran obsłużony w poprzednim kroku. Zmiana ekranu przychodzi też spoza
+  // `step` (status sesji), a zaległe akcje trzeba skasować, ZANIM zobaczy je
+  // nowy ekran — stąd osobny licznik zamiast porównania w środku kroku.
+  let handledScreen = 'title';
+
   const app = {
     screen: 'title',
     startStageIndex: 0,
     screenMs: 0,
     hiScore: storage.get(),
     state: null,
+    menuIndex: 0,
+    roomInput: '',
+    errorMessage: '',
     rng,
 
     step(dtMs, input) {
       app.screenMs += dtMs;
-      const from = app.screen;
-      const handlers = {
-        title: stepTitle, curtain: stepCurtain, playing: stepPlaying,
-        paused: stepPaused, cleared: stepCleared, gameover: stepGameOver,
-      };
-      handlers[app.screen](dtMs, input);
+      // Litery czytamy w każdym kroku, także poza ekranem kodu: inaczej „W"
+      // i „S" z jazdy czołgiem czekałyby w kolejce na najbliższe wejście
+      // do pokoju i same wpisałyby się w kod.
+      const typed = input.consumeText();
+      dropStaleActions(input);
+      HANDLERS[app.screen](dtMs, input, typed);
       // Rekord musi nadążać za bieżącym wynikiem. `storage.set` zapisuje go
       // dopiero na koniec gry, a ekran podsumowania gracz ogląda po każdej
       // planszy — bez tego pokazywałby HI-SCORE, który dawno pobił.
       if (app.state && app.state.score > app.hiScore) app.hiScore = app.state.score;
-      // Wyłącznie na granicy ekranów: cokolwiek zostało w kolejce, wciśnięto
-      // patrząc jeszcze na poprzedni ekran. Klawisz wciśnięty już po zmianie
-      // trafia do kolejki później i zostanie odczytany normalnie.
-      if (app.screen !== from) {
-        for (const action of SCREEN_ACTIONS) input.consumeAction(action);
-      }
+      dropStaleActions(input);
     },
 
     view() {
@@ -47,18 +89,47 @@ export function createApp({ storage, rng = Math.random }) {
         screen: app.screen,
         screenMs: app.screenMs,
         hiScore: app.hiScore,
-        startStageNumber: app.startStageIndex + 1,
+        // W lobby o planszy decyduje serwer, nie lokalny wybór z tytułu.
+        startStageNumber: (app.screen === 'lobby' ? room.stageIndex : app.startStageIndex) + 1,
         stageNumber: app.state ? stageNumber(app.state) : app.startStageIndex + 1,
         tally: app.state ? stageTally(app.state) : [],
         totalPoints: app.state ? totalPoints(app.state) : 0,
         score: app.state ? app.state.score : 0,
+        // Tryb sieciowy pokazujemy tylko wtedy, gdy fasadę w ogóle wstrzyknięto.
+        // O wsparciu przeglądarki mówi dopiero próba wejścia — inaczej gracz
+        // nie dowiedziałby się, dlaczego trybu nie ma.
+        hasMultiplayer: Boolean(multiplayer),
+        menuIndex: app.menuIndex,
+        roomCode: room.code,
+        roomInput: app.roomInput,
+        peers: room.peers,
+        localSlot: room.slot,
+        pausedBySlot: status.kind === 'paused' ? status.bySlot : null,
+        errorMessage: app.errorMessage,
       };
     },
   };
 
+  // Cokolwiek zostało w kolejce po zmianie ekranu, wciśnięto patrząc jeszcze
+  // na poprzedni. Klawisz wciśnięty już po zmianie trafia do kolejki później
+  // i zostanie odczytany normalnie.
+  function dropStaleActions(input) {
+    if (app.screen === handledScreen) return;
+    for (const action of SCREEN_ACTIONS) input.consumeAction(action);
+    handledScreen = app.screen;
+  }
+
   function goTo(screen) {
     app.screen = screen;
     app.screenMs = 0;
+  }
+
+  function startSoloGame() {
+    app.state = createGameState({
+      stageIndex: app.startStageIndex,
+      seed: (app.rng() * 2 ** 32) >>> 0,
+    });
+    goTo('curtain');
   }
 
   function stepTitle(dtMs, input) {
@@ -68,13 +139,17 @@ export function createApp({ storage, rng = Math.random }) {
     if (input.consumeAction('down')) {
       app.startStageIndex = Math.min(STAGE_COUNT - 1, app.startStageIndex + 1);
     }
-    if (input.consumeAction('start')) {
-      app.state = createGameState({
-        stageIndex: app.startStageIndex,
-        seed: (app.rng() * 2 ** 32) >>> 0,
-      });
-      goTo('curtain');
+    // Kursor tytułu chodzi w bok, bo pion od zawsze wybiera planszę startową —
+    // i wybiera ją także dla pokoju, który zakłada host.
+    if (multiplayer) {
+      if (input.consumeAction('left')) app.menuIndex = Math.max(0, app.menuIndex - 1);
+      if (input.consumeAction('right')) {
+        app.menuIndex = Math.min(TITLE_ITEMS - 1, app.menuIndex + 1);
+      }
     }
+    if (!input.consumeAction('start')) return;
+    if (multiplayer && app.menuIndex === 1) openMultiplayer();
+    else startSoloGame();
   }
 
   function stepCurtain() {
@@ -117,6 +192,194 @@ export function createApp({ storage, rng = Math.random }) {
     app.state = null;
     goTo('title');
   }
+
+  // --- tryb sieciowy -------------------------------------------------------
+
+  /**
+   * Komendy fasady są jednostronne: odrzucenie znaczy tyle, że transport padł,
+   * a to fasada zgłosi własnym statusem (`reconnecting` albo `error`). Bez tego
+   * przechwycenia nieobsłużone odrzucenie poszłoby prosto w pętlę gry.
+   */
+  const send = (promise) => { void Promise.resolve(promise).catch(() => {}); };
+
+  function fail(message) {
+    app.errorMessage = message;
+    goTo('multiplayer-error');
+  }
+
+  /** Wyjście z trybu sieciowego: fasada zwalnia sesję, kursor wraca na tytuł. */
+  function leaveToTitle() {
+    multiplayer.leave();
+    // Dane pokoju umierają razem z sesją — następne wejście zaczyna od zera.
+    room = {
+      code: '', peers: 0, slot: null, stageIndex: 0,
+    };
+    // Gracz wraca tam, skąd wszedł — kursor zostaje na pozycji MULTIPLAYER.
+    app.menuIndex = 1;
+    goTo('title');
+  }
+
+  function openMultiplayer() {
+    if (!multiplayer.available) {
+      fail(BROWSER_TOO_OLD);
+      return;
+    }
+    app.menuIndex = 0;
+    goTo('multiplayer');
+  }
+
+  /** Łączy i dopiero potem wysyła komendę pokoju — bez blokowania pętli. */
+  function connectThen(action) {
+    goTo('connecting');
+    void multiplayer.connect()
+      .then(action)
+      .catch(() => {
+        // Escape w trakcie łączenia zdążył już zabrać gracza gdzie indziej;
+        // fasada w razie prawdziwej awarii sama publikuje status błędu z
+        // własnym komunikatem, a ten tutaj jest ostatnią deską ratunku.
+        if (app.screen === 'connecting') fail(CONNECT_FAILED);
+      });
+  }
+
+  function moveMenu(input, count) {
+    if (input.consumeAction('up')) app.menuIndex = Math.max(0, app.menuIndex - 1);
+    if (input.consumeAction('down')) app.menuIndex = Math.min(count - 1, app.menuIndex + 1);
+  }
+
+  function stepMultiplayerMenu(dtMs, input) {
+    moveMenu(input, MULTIPLAYER_ITEMS.length);
+    if (input.consumeAction('back')) {
+      goTo('title');
+      return;
+    }
+    if (!input.consumeAction('start')) return;
+    if (app.menuIndex === 0) {
+      connectThen(() => multiplayer.createRoom(app.startStageIndex));
+    } else if (app.menuIndex === 1) {
+      app.roomInput = '';
+      goTo('room-code');
+    } else {
+      goTo('title');
+    }
+  }
+
+  function stepRoomCode(dtMs, input, typed) {
+    if (input.consumeAction('back')) {
+      goTo('multiplayer');
+      return;
+    }
+    if (input.consumeAction('erase')) app.roomInput = app.roomInput.slice(0, -1);
+    if (typed) app.roomInput = (app.roomInput + typed).slice(0, ROOM_CODE_LENGTH);
+    if (!input.consumeAction('start') || app.roomInput.length !== ROOM_CODE_LENGTH) return;
+    const code = app.roomInput;
+    connectThen(() => multiplayer.joinRoom(code));
+  }
+
+  function stepConnecting(dtMs, input) {
+    // Jedyne, co gracz może zrobić w trakcie łączenia, to zrezygnować.
+    if (input.consumeAction('back')) leaveToTitle();
+  }
+
+  /** Życzenie zmiany planszy; ekran idzie dopiero za echem Room od serwera. */
+  function requestStage(next) {
+    const stageIndex = Math.min(STAGE_COUNT - 1, Math.max(0, next));
+    if (stageIndex === room.stageIndex) return;
+    send(multiplayer.setStage(stageIndex));
+  }
+
+  function stepLobby(dtMs, input) {
+    if (input.consumeAction('back')) {
+      leaveToTitle();
+      return;
+    }
+    // Gość widzi kod i czeka: planszę ustawia i grę startuje wyłącznie host.
+    if (room.slot !== 0) return;
+    if (input.consumeAction('up')) requestStage(room.stageIndex - 1);
+    if (input.consumeAction('down')) requestStage(room.stageIndex + 1);
+    if (input.consumeAction('start') && room.peers === 2) send(multiplayer.start());
+  }
+
+  // Fasadowe `connect()` w trakcie backoffu porzuca grę bezpowrotnie, więc ten
+  // ekran NIE MA prawa oferować „połącz ponownie". Dozwolona jest wyłącznie
+  // jawna rezygnacja; o powrót do gry walczy sama fasada.
+  function stepReconnecting(dtMs, input) {
+    if (input.consumeAction('back')) leaveToTitle();
+  }
+
+  function stepPeerGone(dtMs, input) {
+    if (input.consumeAction('back')) {
+      leaveToTitle();
+      return;
+    }
+    if (input.consumeAction('start')) send(multiplayer.continueSolo());
+  }
+
+  function stepCoopPlaying(dtMs, input) {
+    // Escape w ogniu walki niczego nie porzuca — wyjście prowadzi przez pauzę.
+    if (input.consumeAction('start')) send(multiplayer.togglePause());
+  }
+
+  // Wznowienie idzie przez TogglePause także wtedy, gdy drugi gracz odszedł na
+  // stałe: serwer dopuszcza w tej sytuacji TogglePause, a ContinueSolo już nie.
+  function stepCoopPaused(dtMs, input) {
+    if (input.consumeAction('back')) {
+      leaveToTitle();
+      return;
+    }
+    if (input.consumeAction('start')) send(multiplayer.togglePause());
+  }
+
+  /** Podsumowanie planszy zdejmuje serwer własnym StageStart — my tylko czekamy. */
+  function stepCoopCleared(dtMs, input) {
+    if (input.consumeAction('back')) leaveToTitle();
+  }
+
+  function stepCoopGameOver(dtMs, input) {
+    if (input.consumeAction('start') || input.consumeAction('back')) leaveToTitle();
+  }
+
+  function stepMultiplayerError(dtMs, input) {
+    if (input.consumeAction('start') || input.consumeAction('back')) leaveToTitle();
+  }
+
+  const HANDLERS = {
+    title: stepTitle,
+    curtain: stepCurtain,
+    playing: stepPlaying,
+    paused: stepPaused,
+    cleared: stepCleared,
+    gameover: stepGameOver,
+    multiplayer: stepMultiplayerMenu,
+    'room-code': stepRoomCode,
+    connecting: stepConnecting,
+    lobby: stepLobby,
+    reconnecting: stepReconnecting,
+    'peer-gone': stepPeerGone,
+    'coop-playing': stepCoopPlaying,
+    'coop-paused': stepCoopPaused,
+    'coop-cleared': stepCoopCleared,
+    'coop-gameover': stepCoopGameOver,
+    'multiplayer-error': stepMultiplayerError,
+  };
+
+  // Ekran jest tylko odbiciem statusu fasady: to ona pilnuje, że `peer-gone`
+  // nigdy nie wypiera `gameover`, i to ona decyduje o powrocie do gry po
+  // reconnekcie. Maszyna ekranów nie ma własnej ścieżki, która mogłaby ten
+  // porządek odwrócić.
+  function onStatus(next) {
+    status = next;
+    if (next.kind === 'lobby') {
+      room = {
+        code: next.code, peers: next.peers, slot: next.slot, stageIndex: next.stageIndex,
+      };
+    }
+    if (next.kind === 'error') app.errorMessage = next.message ?? 'BLAD MULTIPLAYER';
+    const screen = ONLINE_SCREEN[next.kind];
+    if (!screen || SOLO_SCREENS.has(app.screen) || app.screen === screen) return;
+    goTo(screen);
+  }
+
+  if (multiplayer) multiplayer.subscribe(onStatus);
 
   return app;
 }
@@ -176,6 +439,46 @@ function tallyIcon(kind) {
   return kind === 'armor' ? 'enemy-armor-4-a' : `enemy-${kind}-a`;
 }
 
+// --- układ ekranów sieciowych ------------------------------------------------
+// Tych ekranów oryginał nie ma — nie ma czego zdejmować z referencji. Trzymamy
+// się rytmu ekranu tytułowego (tytuł u góry, pozycje co 16 px), żeby menu pokoju
+// wyglądało jak z tej samej gry. Font ma wyłącznie wielkie litery ASCII, cyfry
+// i myślnik, więc wszystkie napisy są bez polskich znaków.
+const MENU = {
+  titleY: 40, itemX: 72, itemY: 88, itemStep: 16, cursorX: 48,
+};
+
+/** Ile znaków mieści się w kadrze — dłuższy komunikat trzeba złamać. */
+const MENU_COLUMNS = Math.floor(CANVAS_W / GLYPH_PX);
+
+// Podsumowanie planszy online: dwie kolumny obok siebie, po jednej na slot.
+const COOP_TALLY = {
+  stageY: 24, columnX: [32, 144], headerY: 48, totalY: 64, rowY: 88, rowStep: 16,
+};
+
+/** Nazwy rodzajów czołgów w kolejności indeksów protokołu. */
+const TANK_KINDS = ['PLAYER', 'BASIC', 'FAST', 'POWER', 'ARMOR'];
+
+/** Łamie komunikat na słowach; słowo dłuższe niż wiersz tniemy twardo. */
+function wrapText(text, columns) {
+  const lines = [];
+  let line = '';
+  for (const word of String(text).split(' ').filter(Boolean)) {
+    if (!line) line = word;
+    else if (line.length + 1 + word.length <= columns) line += ` ${word}`;
+    else {
+      lines.push(line);
+      line = word;
+    }
+    while (line.length > columns) {
+      lines.push(line.slice(0, columns));
+      line = line.slice(columns);
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
 export function createScreenRenderer(ctx, sheet) {
   // Glify to sąsiadujące kafle 8×8, więc szerokość napisu to liczba znaków razy
   // krok kursora — bez odejmowania odstępu na końcu. `spacing` z opcji też się
@@ -201,6 +504,23 @@ export function createScreenRenderer(ctx, sheet) {
     sheet.text(ctx, text, right - textWidth(text, options), y, options);
   }
 
+  function clearFrame() {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  }
+
+  // Wspólny szkielet ekranów sieciowych: nagłówek i kolumna pozycji, opcjonalnie
+  // z kursorem-czołgiem przy wybranej — tym samym, co na ekranie tytułowym.
+  function drawMenu(title, items, selected = -1) {
+    clearFrame();
+    centeredText(title, MENU.titleY, { color: 'red' });
+    items.forEach((item, index) => {
+      const y = MENU.itemY + index * MENU.itemStep;
+      sheet.text(ctx, item, MENU.itemX, y);
+      if (index === selected) sheet.draw(ctx, 'player-0-a', MENU.cursorX, y - 4, DIR.RIGHT);
+    });
+  }
+
   return {
     drawTitle(view) {
       ctx.fillStyle = '#000';
@@ -216,8 +536,17 @@ export function createScreenRenderer(ctx, sheet) {
       sheet.text(ctx, 'START', TITLE_MENU_X, TITLE_MENU_Y);
       sheet.text(ctx, `STAGE ${view.startStageNumber}`, TITLE_MENU_X, TITLE_MENU_Y + TITLE_MENU_STEP);
       sheet.text(ctx, 'M MUTE', TITLE_MENU_X, TITLE_MENU_Y + 2 * TITLE_MENU_STEP);
+      // Czwarta pozycja istnieje tylko w wersji z trybem sieciowym; bez fasady
+      // ekran zostaje piksel w piksel taki, jak był.
+      if (view.hasMultiplayer) {
+        sheet.text(ctx, 'MULTIPLAYER', TITLE_MENU_X, TITLE_MENU_Y + 3 * TITLE_MENU_STEP);
+      }
       // Kursor stoi przy pierwszej pozycji, dokładnie jak w oryginale przy „1 PLAYER".
-      sheet.draw(ctx, 'player-0-a', TITLE_CURSOR.x, TITLE_CURSOR.y, DIR.RIGHT);
+      // Strzałki w pionie wybierają planszę, więc między SOLO a MULTIPLAYER
+      // przeskakuje on w bok — a na ekranie po prostu zmienia wiersz.
+      const cursorRow = view.hasMultiplayer && view.menuIndex === 1 ? 3 : 0;
+      sheet.draw(ctx, 'player-0-a', TITLE_CURSOR.x,
+        TITLE_CURSOR.y + cursorRow * TITLE_MENU_STEP, DIR.RIGHT);
     },
 
     // Kurtyna: dwie szare zasłony zjeżdżają się przez pierwszą połowę czasu
@@ -241,6 +570,11 @@ export function createScreenRenderer(ctx, sheet) {
     drawPause(view) {
       if (Math.floor(view.screenMs / PAUSE_BLINK_MS) % 2 === 0) return;
       centeredFieldText('PAUSE', FIELD_PX / 2 - 4, { color: 'red' });
+      // W co-opie pauzę może wcisnąć każdy — bez tej linii drugi gracz nie wie,
+      // czy to on wstrzymał grę, czy kolega.
+      if (view.pausedBySlot === 0 || view.pausedBySlot === 1) {
+        centeredFieldText(`${view.pausedBySlot + 1}P`, FIELD_PX / 2 + 8, { color: 'red' });
+      }
     },
 
     drawCleared(view) {
@@ -274,6 +608,65 @@ export function createScreenRenderer(ctx, sheet) {
       // Oryginał sumuje tu ZESTRZELONE CZOŁGI; my sumujemy punkty, bo cała kolumna
       // po lewej wypisuje punkty, a liczbę czołgów widać wiersz w wiersz obok ikon.
       rightText(String(view.totalPoints), TALLY.totalRight, TALLY.totalY);
+    },
+
+    // --- ekrany trybu sieciowego -------------------------------------------
+
+    drawMultiplayer(view) {
+      drawMenu('MULTIPLAYER', MULTIPLAYER_ITEMS, view.menuIndex);
+    },
+
+    // Puste pola kodu rysujemy myślnikami — gracz widzi, ile znaków zostało.
+    drawRoomCode(view) {
+      drawMenu('KOD POKOJU', [view.roomInput.padEnd(ROOM_CODE_LENGTH, '-')]);
+    },
+
+    drawConnecting() {
+      drawMenu('MULTIPLAYER', ['LACZENIE']);
+    },
+
+    drawLobby(view) {
+      drawMenu(`POKOJ ${view.roomCode}`, [
+        `GRACZE ${view.peers} Z 2`,
+        `STAGE ${view.startStageNumber}`,
+        view.localSlot === 0 && view.peers === 2 ? 'ENTER START' : 'CZEKANIE',
+      ]);
+    },
+
+    // Świadomie bez żadnej akcji: `connect()` w trakcie backoffu porzuciłby grę
+    // bezpowrotnie, a o powrót do slotu walczy sama fasada sesji.
+    drawReconnecting() {
+      drawMenu('UTRACONO POLACZENIE', ['PROBA POWROTU']);
+    },
+
+    drawPeerGone() {
+      drawMenu('GRACZ ODSZEDL', ['ENTER GRAJ SOLO', 'ESC MENU']);
+    },
+
+    drawMultiplayerError(view) {
+      clearFrame();
+      centeredText('BLAD MULTIPLAYER', MENU.titleY, { color: 'red' });
+      // Komunikaty fasady bywają dłuższe niż kadr, więc łamiemy je na słowach
+      // i centrujemy zamiast dosuwać do kolumny pozycji.
+      const lines = wrapText(view.errorMessage, MENU_COLUMNS);
+      lines.forEach((line, index) => centeredText(line, MENU.itemY + index * MENU.itemStep));
+      centeredText('ESC MENU', MENU.itemY + (lines.length + 1) * MENU.itemStep);
+    },
+
+    // Podsumowanie planszy w co-opie: kolumna na slot, w niej suma punktów i
+    // wiersze „ile sztuk którego czołgu". Wiersze przychodzą wprost z serwera.
+    drawCoopCleared(coop) {
+      clearFrame();
+      centeredText(`STAGE ${coop.stageNumber}`, COOP_TALLY.stageY);
+      for (const column of coop.tally) {
+        const x = COOP_TALLY.columnX[column.slot] ?? COOP_TALLY.columnX[0];
+        sheet.text(ctx, `${column.slot + 1}P`, x, COOP_TALLY.headerY, { color: 'red' });
+        sheet.text(ctx, String(column.total), x, COOP_TALLY.totalY, { color: 'orange' });
+        column.tally.forEach((row, index) => {
+          sheet.text(ctx, `${row.count} ${TANK_KINDS[row.kind] ?? row.kind}`,
+            x, COOP_TALLY.rowY + index * COOP_TALLY.rowStep);
+        });
+      }
     },
 
     drawGameOver(view, gameOverMs) {
