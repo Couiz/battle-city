@@ -685,10 +685,19 @@ impl Room {
                 tick: 0,
             },
         )];
+        for slot in 0..MAX_SLOTS as u8 {
+            out.push(Outbound {
+                target: Target::Slot(slot),
+                delivery: Delivery::Reliable,
+                bytes: encode_server(&self.full_state_for(slot)),
+            });
+        }
         // Kolejne plansze dostają ten dźwięk z rdzenia przez różnicowanie
         // (`start_stage` wstawia go do `sounds`). Pierwsza plansza nie ma
         // poprzedniego stanu, więc Fx składamy tu ręcznie — inaczej ten sam
         // moment gry brzmiałby inaczej na planszy pierwszej niż na drugiej.
+        // Idzie ZA pełnym stanem: klient buduje stan dopiero przy `Full`, a to
+        // jest pierwszy `Full` w życiu pokoju.
         if let Some(sound) = tank_core::proto::sound_id("stage-start") {
             out.push(Outbound::reliable(
                 Target::All,
@@ -697,13 +706,6 @@ impl Room {
                     sounds: vec![sound],
                 },
             ));
-        }
-        for slot in 0..MAX_SLOTS as u8 {
-            out.push(Outbound {
-                target: Target::Slot(slot),
-                delivery: Delivery::Reliable,
-                bytes: encode_server(&self.full_state_for(slot)),
-            });
         }
         out
     }
@@ -1337,6 +1339,32 @@ mod tests {
             sound_hits(&r.step(0), stage_start),
             0,
             "dźwięk startu powtórzył się w pierwszym ticku"
+        );
+    }
+
+    /// Klient tworzy stan dopiero przy `Full`. `Fx` przed pierwszym `Full` w
+    /// życiu pokoju trafiłby na pusty stan i wywrócił pierwszy dźwięk gry.
+    /// W `start_next_stage` ta kolejność jest nieszkodliwa — stan już istnieje.
+    #[test]
+    fn dzwiek_startu_pierwszej_planszy_idzie_po_pelnym_stanie() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 0, 1, 0, 60_000);
+        r.attach(0, 0);
+        r.attach(1, 0);
+
+        let out = r.on_client(0, ClientMessage::Start, 0);
+
+        let last_full = out
+            .iter()
+            .rposition(|o| o.bytes[0] == tank_core::proto::S_FULL_STATE)
+            .expect("start bez pełnego stanu");
+        let fx = out
+            .iter()
+            .position(|o| o.bytes[0] == tank_core::proto::S_FX)
+            .expect("start bez dźwięku planszy");
+        assert!(
+            fx > last_full,
+            "Fx wyprzedził pełny stan (Fx na {fx}, ostatni Full na {last_full})"
         );
     }
 
