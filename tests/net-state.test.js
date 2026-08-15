@@ -329,12 +329,14 @@ test('widok mapuje czołgi na kształt renderera', () => {
     rect: { x: 40, y: 0, w: 16, h: 16 },
     dir: 2,
     moving: true,
-    treadPhase: 1,
+    // Fazy animacji pochodzą z zegara widoku: 1000 ms to parzysta faza
+    // gąsienic i 200 ms do końca bieżącego cyklu gwiazdki.
+    treadPhase: 0,
     tier: 0,
     armorHits: 3,
     shieldMs: 1,
     frozenMs: 1,
-    spawnBlinkMs: 1,
+    spawnBlinkMs: 200,
     flashing: true,
     dead: false,
     renderOffsetX: 0,
@@ -344,6 +346,37 @@ test('widok mapuje czołgi na kształt renderera', () => {
   assert.equal(player.side, 'player');
   assert.equal(player.kind, 'player');
   assert.equal(player.slot, 0);
+});
+
+test('gwiazdka spawnu i gąsienice animują z upływem czasu widoku', () => {
+  const { state } = stateFixture({
+    tanks: [tank(1, 0), tank(2, 40, { blinking: true, moving: true })],
+  });
+  const enemyAt = (ms) => state.view(ms).tanks.find((item) => item.id === 2);
+  // Dwa odczyty w różnych oknach 100 ms muszą dać inną klatkę gwiazdki,
+  // a licznik nie może spaść do zera, póki flaga świeci.
+  const [early, late] = [enemyAt(1000), enemyAt(1100)];
+  assert.notEqual(early.spawnBlinkMs, late.spawnBlinkMs);
+  assert.notEqual(
+    Math.floor(early.spawnBlinkMs / 100) % 4,
+    Math.floor(late.spawnBlinkMs / 100) % 4,
+  );
+  assert.ok(early.spawnBlinkMs > 0 && late.spawnBlinkMs > 0);
+  assert.notEqual(enemyAt(1000).treadPhase, enemyAt(1030).treadPhase);
+});
+
+test('własny czołg z predykcji animuje gąsienice tak samo jak zdalne', () => {
+  const { state, prediction } = stateFixture();
+  prediction.viewResult.tank = tank(1, 0, { moving: true });
+  const ownAt = (ms) => state.view(ms).tanks.find((item) => item.id === 1);
+  assert.notEqual(ownAt(1000).treadPhase, ownAt(1030).treadPhase);
+});
+
+test('czołg stojący trzyma stałą fazę gąsienic', () => {
+  const { state } = stateFixture({ tanks: [tank(1, 0), tank(2, 40)] });
+  const enemyAt = (ms) => state.view(ms).tanks.find((item) => item.id === 2);
+  assert.equal(enemyAt(1000).treadPhase, 0);
+  assert.equal(enemyAt(1030).treadPhase, 0);
 });
 
 test('przed pierwszą migawką rysujemy przewidywane pociski', () => {
