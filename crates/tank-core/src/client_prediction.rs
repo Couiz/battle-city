@@ -65,6 +65,17 @@ fn flag_ms(on: bool) -> f64 {
     }
 }
 
+/// Stan czołgu, którego predykcja nie wyprowadza z wejść gracza, tylko bierze
+/// wprost z migawki.
+fn apply_flags(tank: &mut Tank, snap: &SnapTank) {
+    tank.tier = snap.tier;
+    tank.armor_hits = i32::from(snap.armor_hits);
+    tank.flashing = snap.flashing;
+    tank.shield_ms = flag_ms(snap.shielded);
+    tank.frozen_ms = flag_ms(snap.frozen);
+    tank.spawn_blink_ms = flag_ms(snap.blinking);
+}
+
 impl ClientPrediction {
     pub fn new(cells: Vec<u8>, tank_id: u16) -> Self {
         assert_cell_count(&cells);
@@ -102,16 +113,22 @@ impl ClientPrediction {
             snap.y,
             Dir::from_u8(snap.dir).unwrap_or(Dir::Up),
         );
-        tank.tier = snap.tier;
         tank.moving = snap.moving;
-        tank.armor_hits = i32::from(snap.armor_hits);
-        tank.flashing = snap.flashing;
-        tank.shield_ms = flag_ms(snap.shielded);
-        tank.frozen_ms = flag_ms(snap.frozen);
-        tank.spawn_blink_ms = flag_ms(snap.blinking);
+        apply_flags(&mut tank, snap);
         self.tank = Some(tank);
         if !keep_bullets {
             self.bullets.clear();
+        }
+    }
+
+    /// Odnawia z migawki to, czego predykcja nie umie sama policzyć — tarczę,
+    /// pancerz, poziom. Bez tego flagi przeliczone na `FLAG_MS` gasłyby po
+    /// dwóch tickach i wracały dopiero przy rozjeździe wymuszającym `reset`.
+    /// Pozycja, kierunek i tick zostają nietknięte, więc trafna predykcja nie
+    /// płaci za odświeżenie żadnym szarpnięciem.
+    pub fn refresh_flags(&mut self, snap: &SnapTank) {
+        if let Some(tank) = self.tank.as_mut() {
+            apply_flags(tank, snap);
         }
     }
 
@@ -327,6 +344,44 @@ mod tests {
             p.step(None, false, &[]);
         }
         assert!(p.view().bullets.is_empty(), "pocisk ma wygasnąć z wieku");
+    }
+
+    #[test]
+    fn odswiezenie_flag_trzyma_tarcze_bez_ruszania_pozycji() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(
+            3,
+            &SnapTank {
+                shielded: true,
+                ..player(64.0, 64.0)
+            },
+            false,
+        );
+        p.step(Some(Dir::Right), false, &[]);
+        let moved_x = p.view().tank.unwrap().x;
+
+        // Bez odświeżania flaga z migawki gaśnie po dwóch tickach.
+        p.step(None, false, &[]);
+        assert!(!p.view().tank.unwrap().shielded);
+
+        p.refresh_flags(&SnapTank {
+            shielded: true,
+            tier: 2,
+            ..player(0.0, 0.0)
+        });
+        let view = p.view();
+        assert_eq!(view.tick, 5, "odświeżenie flag nie rusza ticku");
+        assert_eq!(view.tank.unwrap().x, moved_x, "ani pozycji");
+        assert!(view.tank.unwrap().shielded);
+        assert_eq!(view.tank.unwrap().tier, 2);
+    }
+
+    #[test]
+    fn odswiezenie_flag_bez_wlasnego_czolgu_nic_nie_robi() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.clear_player(9, false);
+        p.refresh_flags(&player(64.0, 64.0));
+        assert_eq!(p.view().tank, None);
     }
 
     #[test]

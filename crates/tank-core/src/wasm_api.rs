@@ -827,6 +827,13 @@ impl PredictionCore {
         Ok(())
     }
 
+    #[wasm_bindgen(js_name = refreshFlags)]
+    pub fn refresh_flags(&mut self, tank: JsValue) -> Result<(), JsValue> {
+        let snap: JsSnapTank = serde_wasm_bindgen::from_value(tank).map_err(serde_js_error)?;
+        self.inner.refresh_flags(&snap.into());
+        Ok(())
+    }
+
     #[wasm_bindgen(js_name = clearPlayer)]
     pub fn clear_player(&mut self, tick: u32, keep_bullets: bool) {
         self.inner.clear_player(tick, keep_bullets);
