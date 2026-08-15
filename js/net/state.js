@@ -5,7 +5,9 @@
 // pociski z najświeższej migawki plus niepotwierdzona predykcja, świat obcych
 // sprzed `INTERPOLATION_DELAY_MS`, teren i statystyki wprost z serwera.
 
-import { TREAD_MS } from '../constants.js';
+import {
+  BULLET_SPEED, BULLET_SPEED_FAST, TICK_MS, TREAD_MS,
+} from '../constants.js';
 import { createSnapshotBuffer } from './interpolation.js';
 
 /** O tyle milisekund cofamy świat obcych, żeby zawsze mieć dwie próbki. */
@@ -25,6 +27,30 @@ const effectMs = (kind) => EFFECT_MS[EFFECT_KINDS.indexOf(kind)] ?? 0;
 
 /** Renderer liczy klatkę gwiazdki w oknach po 100 ms — cały cykl to 400 ms. */
 const SPAWN_STAR_CYCLE_MS = 400;
+
+/** Wektory kierunków jak `dir_vec` w rdzeniu: góra, prawo, dół, lewo. */
+const DIR_VECTORS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+
+/**
+ * Górna granica dosuwania własnych pocisków ponad pozycję z migawki. Migawki
+ * idą co dwa ticki — dwa takie odstępy pokrywają jittera dostarczenia, a przy
+ * stallu łącza pocisk ma zamarznąć, nie rozpędzać się w nieznane.
+ */
+const MAX_BULLET_LEAD_MS = 4 * TICK_MS;
+
+/**
+ * Pozycja z surowej migawki stałaby w miejscu przez ~33 ms i skakała co dwie
+ * klatki renderu — dosuwamy pocisk o wiek migawki. Lot jest prostoliniowy ze
+ * stałą prędkością, więc do zderzenia ekstrapolacja jest dokładna; prędkość
+ * wynika z `power` tą samą regułą co przy spawnie w rdzeniu (power >= 1 to
+ * szybszy pocisk — graczowi nadaje go tier, wrogowi typ Power).
+ */
+const extrapolatedBullet = (bullet, ageMs) => {
+  const [vx, vy] = DIR_VECTORS[bullet.dir] ?? [0, 0];
+  const speed = bullet.power >= 1 ? BULLET_SPEED_FAST : BULLET_SPEED;
+  const lead = Math.min(Math.max(ageMs, 0), MAX_BULLET_LEAD_MS);
+  return { ...bullet, x: bullet.x + vx * speed * lead, y: bullet.y + vy * speed * lead };
+};
 
 const emptyDynamic = () => ({ tanks: [], bullets: [], powerups: [] });
 
@@ -193,14 +219,20 @@ export function createNetworkState({ slot, prediction }) {
     // Własne pociski czytamy z NAJŚWIEŻSZEJ migawki: opóźnienie interpolacyjne
     // wygładza świat obcych, a próbka sprzed `INTERPOLATION_DELAY_MS` cofałaby
     // świeżo wystrzelony pocisk o kilkadziesiąt pikseli względem predykcji.
+    // Między migawkami (co ~2 ticki) dosuwamy je o wiek migawki, żeby przy
+    // renderze 60 Hz nie przycinały się co dwie klatki.
     // Pociski predykcji potwierdzone migawką rdzeń już usunął
     // (`confirmBullets` przy `applySnapshot`), więc reszta listy to wyłącznie
     // strzały, których serwer jeszcze nie ujął — lecą obok serwerowych aż do
     // potwierdzenia albo wygaśnięcia wiekiem.
     // Bez znanego id własnego czołgu nie odróżnimy swoich pocisków od obcych,
     // a bez wystartowanej predykcji jej pociski są równie nieaktualne jak czołg.
-    const freshest = snapshots.latest()?.dynamic ?? dynamic;
-    const serverOwnBullets = freshest.bullets.filter((bullet) => bullet.ownerId === localId);
+    const latest = snapshots.latest();
+    const freshest = latest?.snapshot.dynamic ?? dynamic;
+    const bulletAgeMs = latest ? nowMs - latest.receivedAtMs : 0;
+    const serverOwnBullets = freshest.bullets
+      .filter((bullet) => bullet.ownerId === localId)
+      .map((bullet) => extrapolatedBullet(bullet, bulletAgeMs));
     const predictedBullets = predictionStarted && localId !== undefined ? predicted.bullets : [];
     const ownBullets = [...serverOwnBullets, ...predictedBullets];
     effects = effects

@@ -57,10 +57,12 @@ export function createSnapshotBuffer({ delayMs = 100, maxSnapshots = 8 } = {}) {
 
     // Najświeższa znana migawka, bez opóźnienia interpolacyjnego — dla encji,
     // które ściga predykcja lokalna (własne pociski), próbka opóźniona
-    // cofałaby świat względem tego, co gracz już widział. Obiekt jest
-    // współdzielony z buforem: wyłącznie do odczytu.
+    // cofałaby świat względem tego, co gracz już widział. Zwraca parę
+    // `{ snapshot, receivedAtMs }`: czas odbioru pozwala odbiorcy dosunąć
+    // encje o wiek migawki. Obiekt jest współdzielony z buforem: wyłącznie
+    // do odczytu.
     latest() {
-      return items.length ? items.at(-1).snapshot : null;
+      return items.length ? items.at(-1) : null;
     },
 
     sample(nowMs) {

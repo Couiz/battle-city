@@ -440,6 +440,36 @@ test('własne pociski idą z najświeższej migawki, obce z próbki opóźnionej
   assert.deepEqual(state.view(1150).bullets.map((item) => item.x), [30, 85]);
 });
 
+test('własny pocisk płynie między migawkami zamiast stać w miejscu', () => {
+  const { state } = stateFixture();
+  // Pocisk serwera leci w prawo (dir 1); migawki idą co ~33 ms, ale render
+  // 60 Hz czyta widok częściej — pozycja ma się dosuwać o wiek migawki.
+  state.applySnapshot(snapshot({
+    tick: 20, tanks: [tank(1, 0)], bullets: [bullet(50, 1, { dir: 1 })],
+  }), 1000);
+  const xAt = (ms) => state.view(ms).bullets[0].x;
+  assert.equal(xAt(1000), 50);
+  const early = xAt(1016);
+  const late = xAt(1032);
+  assert.ok(early > 50, `pocisk ma się dosunąć: ${early}`);
+  assert.ok(late > early, `i płynąć dalej w kolejnej klatce: ${late}`);
+  // Prędkość zgodna z rdzeniem: power 1 to szybki pocisk, 0.24 px/ms.
+  assert.ok(Math.abs(early - (50 + 0.24 * 16)) < 1e-9);
+});
+
+test('stall łącza zamraża własny pocisk po dwóch odstępach migawek', () => {
+  const { state } = stateFixture();
+  state.applySnapshot(snapshot({
+    tick: 20, tanks: [tank(1, 0)], bullets: [bullet(50, 1, { dir: 1 })],
+  }), 1000);
+  const xAt = (ms) => state.view(ms).bullets[0].x;
+  // Limit dosuwu to 4 ticki (~67 ms) — dalszy brak migawek nie rozpędza
+  // pocisku w nieznane, tylko go zatrzymuje.
+  const frozen = xAt(1100);
+  assert.equal(xAt(1300), frozen);
+  assert.ok(frozen <= 50 + 0.24 * (4 * (1000 / 60)) + 1e-9, `zamrożony na ${frozen}`);
+});
+
 test('pocisk potwierdzony migawką nie cofa się do pozycji serwera z opóźnieniem', () => {
   const { state, prediction } = stateFixture();
   // Predykcja zdążyła dowieźć pocisk do 50, serwer widzi go jeszcze na 44.
