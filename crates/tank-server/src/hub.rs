@@ -2080,16 +2080,6 @@ mod tests {
         assert!(
             msgs.iter().any(|m| matches!(
                 m,
-                ServerMessage::Peer {
-                    slot: 1,
-                    event: PeerEvent::Gone
-                }
-            )),
-            "host nie dostał informacji o wygaśnięciu karencji"
-        );
-        assert!(
-            msgs.iter().any(|m| matches!(
-                m,
                 ServerMessage::Room {
                     slot: 0,
                     peers: 1,
@@ -2097,6 +2087,19 @@ mod tests {
                 }
             )),
             "host nie dostał odświeżonego stanu pokoju po zwolnieniu slotu"
+        );
+        // W lobby `Gone` byłby ślepą uliczką: ekran peer-gone prowadzi tylko do
+        // ContinueSolo, a to poza Paused zwraca BadRequest. Odświeżone `Room`
+        // niesie hostowi całą potrzebną informację.
+        assert!(
+            !msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Peer {
+                    event: PeerEvent::Gone,
+                    ..
+                }
+            )),
+            "Gone w lobby prowadzi na ekran bez wyjścia"
         );
     }
 

@@ -499,7 +499,11 @@ impl Room {
         // peer-gone. Idzie na końcu, żeby klient miał już pełny stan.
         for absent in 0..MAX_SLOTS as u8 {
             let index = usize::from(absent);
-            if absent != slot && self.gone_sent[index] && !self.abandoned[index] {
+            if absent != slot
+                && self.gone_sent[index]
+                && !self.abandoned[index]
+                && self.gone_is_actionable(slot)
+            {
                 out.push(Outbound::reliable(
                     Target::Slot(slot),
                     &ServerMessage::Peer {
@@ -594,6 +598,21 @@ impl Room {
             .get(usize::from(slot))
             .copied()
             .unwrap_or(false)
+    }
+
+    /// Czy `Peer::Gone` niesie odbiorcy realną decyzję. Ekran peer-gone planu
+    /// klienta prowadzi wyłącznie do ContinueSolo, a serwer przyjmuje je tylko
+    /// w Paused z żywą symulacją — te same warunki co [`Room::gone_slot_for`].
+    /// Poza nimi wiadomość zdejmowałaby gracza z właściwego ekranu (lobby,
+    /// koniec gry) w zamian za przycisk zwracający BadRequest.
+    fn gone_is_actionable(&self, recipient: u8) -> bool {
+        self.phase == RoomPhase::Paused
+            && self.state.is_some()
+            && self
+                .attached
+                .get(usize::from(recipient))
+                .copied()
+                .unwrap_or(false)
     }
 
     pub fn gone_slot_for(&self, requester: u8) -> Option<u8> {
@@ -731,15 +750,22 @@ impl Room {
                 && self.disconnected_at[index]
                     .is_some_and(|since| now_ms.saturating_sub(since) >= self.grace_ms)
             {
+                // Księgowanie jest bezwarunkowe — hub czeka na `newly_gone`,
+                // żeby zwolnić miejsce w rejestrze. Warunkowa jest wyłącznie
+                // wiadomość do gracza.
                 self.gone_sent[index] = true;
                 self.newly_gone.push(slot);
-                out.push(Outbound::reliable(
-                    Target::Except(slot),
-                    &ServerMessage::Peer {
-                        slot,
-                        event: PeerEvent::Gone,
-                    },
-                ));
+                for recipient in 0..MAX_SLOTS as u8 {
+                    if recipient != slot && self.gone_is_actionable(recipient) {
+                        out.push(Outbound::reliable(
+                            Target::Slot(recipient),
+                            &ServerMessage::Peer {
+                                slot,
+                                event: PeerEvent::Gone,
+                            },
+                        ));
+                    }
+                }
             }
         }
         if self.phase != RoomPhase::Playing {
@@ -2142,6 +2168,68 @@ mod tests {
                     })
                 )),
             "wracający nie poznał wygasłej karencji peera i utknie w pauzie"
+        );
+    }
+
+    /// Ekran peer-gone planu klienta prowadzi wyłącznie do ContinueSolo, a
+    /// serwer przyjmuje je tylko w Paused z żywą symulacją. Po przegranej
+    /// `Gone` zdejmowałby gracza z ekranu końca gry w zamian za przycisk
+    /// zwracający BadRequest.
+    #[test]
+    fn reconnect_po_przegranej_nie_odtwarza_wygaslej_karencji() {
+        let mut r = room_in_play();
+        r.state_mut().unwrap().eagle_alive = false;
+        r.step(0);
+        assert_eq!(r.phase(), RoomPhase::GameOver, "fixture nie dotarł do końca gry");
+        r.mark_disconnected(1, 10);
+        r.mark_disconnected(0, 20);
+        r.step(60_010);
+
+        let out = r.mark_reconnected(0, 60_010);
+
+        assert!(
+            out.iter()
+                .any(|o| matches!(decode_server(&o.bytes), Ok(ServerMessage::GameOver))),
+            "fixture nie powtórzył końca gry"
+        );
+        assert!(
+            !out.iter().any(|o| matches!(
+                decode_server(&o.bytes),
+                Ok(ServerMessage::Peer {
+                    event: PeerEvent::Gone,
+                    ..
+                })
+            )),
+            "po przegranej Gone prowadzi na ekran, z którego ContinueSolo daje BadRequest"
+        );
+    }
+
+    /// Ta sama klasa na żywo: pozostający gracz nie może zjechać z ekranu
+    /// końca gry na peer-gone. Księgowanie wygasłej karencji musi jednak
+    /// zadziałać — hub potrzebuje jej do zwolnienia miejsca w rejestrze.
+    #[test]
+    fn wygasla_karencja_po_przegranej_nie_zdejmuje_ekranu_konca_gry() {
+        let mut r = room_in_play();
+        r.state_mut().unwrap().eagle_alive = false;
+        r.step(0);
+        r.mark_disconnected(1, 10);
+
+        let out = r.step(60_010);
+
+        assert!(
+            !out.iter().any(|o| matches!(
+                decode_server(&o.bytes),
+                Ok(ServerMessage::Peer {
+                    event: PeerEvent::Gone,
+                    ..
+                })
+            )),
+            "Gone po przegranej zdjął gracza z ekranu końca gry"
+        );
+        assert_eq!(
+            r.take_newly_gone(),
+            vec![1],
+            "wygasła karencja musi trafić do huba mimo wstrzymanej wiadomości"
         );
     }
 
