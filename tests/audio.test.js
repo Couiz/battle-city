@@ -1,12 +1,14 @@
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SOUND_NAMES, createAudio } from '../js/audio.js';
-import { createGameState, tick, hitTank, shoot, startStage } from '../js/game.js';
-import { applyPowerup } from '../js/entities/powerup.js';
-import { createTank } from '../js/entities/tank.js';
-import { setTile, tileAt } from '../js/level.js';
-import { DIR, CELL, TILE, PLAYER_SPAWN, TANK_PX, ARMOR_HITS } from '../js/constants.js';
+import { createGameState, tick, startStage } from '../js/core.js';
+import { TICK_MS } from '../js/constants.js';
+import { loadCore } from './helpers/wasm.mjs';
+
+before(async () => {
+  await loadCore();
+});
 
 // Atrapa Web Audio — zapisuje, co gra próbowała odtworzyć.
 function fakeContext() {
@@ -492,286 +494,69 @@ test('przed unlock play i setEngine milczą, ale nie rzucają', () => {
   assert.throws(() => audio.play('nie-ma-takiego'), /nieznany dźwięk/i);
 });
 
-// --- Zdarzenia dźwiękowe po stronie gry -------------------------------------
+// --- Zdarzenia dźwiękowe fasady WASM ---------------------------------------
 
-test('stan gry startuje z pustą listą dźwięków, a tick ją czyści', () => {
-  const state = createGameState({ stageIndex: 0 });
-  assert.deepEqual(state.sounds, []);
-  state.sounds.push('shoot');
-  tick(state, 16);
-  assert.ok(!state.sounds.includes('shoot'), 'tick zaczyna od czyszczenia listy');
-});
+test('fasada zachowuje kolejkę dźwięków w miejscu i tick ją odświeża', () => {
+  const state = createGameState({ stageIndex: 0, seed: 42 });
+  const sounds = state.sounds;
+  state.sounds.push('pause');
 
-test('strzał i wybuchy trafiają na listę dźwięków', () => {
-  const state = createGameState({ stageIndex: 0 });
-  state.sounds.length = 0;
-  shoot(state, state.player);
+  tick(state, TICK_MS);
+  assert.strictEqual(state.sounds, sounds);
+  assert.ok(!state.sounds.includes('pause'), 'tick replaces stale presentation events');
+
+  state.controls.shoot = true;
+  tick(state, TICK_MS);
+  assert.strictEqual(state.sounds, sounds);
   assert.deepEqual(state.sounds, ['shoot']);
-
-  const enemy = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
-  state.tanks.push(enemy);
-  state.sounds.length = 0;
-  assert.equal(hitTank(state, enemy), true);
-  assert.deepEqual(state.sounds, ['explode-enemy']);
-
-  state.sounds.length = 0;
-  state.player.shieldMs = 0;
-  assert.equal(hitTank(state, state.player), true);
-  assert.deepEqual(state.sounds, ['explode-player']);
 });
 
-test('zestrzelenie pociskiem zgłasza wybuch dokładnie raz', () => {
-  const state = createGameState({ stageIndex: 0 });
-  const enemy = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
-  state.tanks.push(enemy);
+test('startStage exposes the stage-start sound through the same queue', () => {
+  const state = createGameState({ stageIndex: 0, seed: 42 });
+  const sounds = state.sounds;
 
-  state.sounds.length = 0;
-  assert.equal(hitTank(state, enemy), true);
-  assert.deepEqual(state.sounds, ['explode-enemy'], 'jedno zestrzelenie, jeden dźwięk');
-
-  // Kolejne trafienie martwego czołgu nie może dołożyć drugiego wybuchu.
-  assert.equal(hitTank(state, enemy), false);
-  assert.deepEqual(state.sounds, ['explode-enemy']);
-});
-
-test('zestrzelenie gracza zgłasza explode-player dokładnie raz', () => {
-  const state = createGameState({ stageIndex: 0 });
-  state.player.shieldMs = 0;
-  state.sounds.length = 0;
-  assert.equal(hitTank(state, state.player), true);
-  assert.deepEqual(state.sounds, ['explode-player']);
-  assert.equal(hitTank(state, state.player), false);
-  assert.deepEqual(state.sounds, ['explode-player']);
-});
-
-// Granat idzie do `destroyTank` z pominięciem `hitTank`, więc dźwięk musi
-// mieszkać we wspólnej ścieżce zabicia, nie w jednym z wołających.
-test('granat zgłasza wybuch każdego zestrzelonego wroga', () => {
-  const state = createGameState({ stageIndex: 0 });
-  for (let i = 0; i < 3; i += 1) {
-    state.tanks.push(createTank({
-      side: 'enemy', kind: 'basic', x: (2 + i) * CELL, y: 4 * CELL, dir: DIR.DOWN,
-    }));
-  }
-  state.sounds.length = 0;
-  applyPowerup(state, 'grenade');
-  assert.deepEqual(state.sounds, ['explode-enemy', 'explode-enemy', 'explode-enemy', 'powerup-take']);
-});
-
-test('granat zabija pancernego wroga i też go słychać', () => {
-  const state = createGameState({ stageIndex: 0 });
-  const armor = createTank({ side: 'enemy', kind: 'armor', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
-  state.tanks.push(armor);
-  state.sounds.length = 0;
-  applyPowerup(state, 'grenade');
-  assert.equal(armor.dead, true);
-  assert.equal(state.sounds.filter((n) => n === 'explode-enemy').length, 1);
-});
-
-test('granat nie budzi gracza ani migającego wroga', () => {
-  const state = createGameState({ stageIndex: 0 });
-  const blinking = createTank({ side: 'enemy', kind: 'basic', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
-  blinking.spawnBlinkMs = 500;
-  state.tanks.push(blinking);
-  state.player.shieldMs = 0;
-  state.sounds.length = 0;
-  applyPowerup(state, 'grenade');
-  assert.equal(state.player.dead, false);
-  assert.deepEqual(state.sounds, ['powerup-take'], 'nie ma czego wysadzać');
-});
-
-test('trafienie bez zabicia nie zgłasza wybuchu', () => {
-  const state = createGameState({ stageIndex: 0 });
-  const armor = createTank({ side: 'enemy', kind: 'armor', x: 4 * CELL, y: 4 * CELL, dir: DIR.DOWN });
-  state.tanks.push(armor);
-  state.sounds.length = 0;
-  assert.equal(hitTank(state, armor), false);
-  assert.deepEqual(state.sounds, []);
-});
-
-// Stawia wroga tuż nad graczem i zwalnia komórki między nimi, żeby pocisk
-// nie trafił po drodze w mur. Wróg stoi nieruchomo i nie strzela sam.
-function enemyAbovePlayer(state, kind) {
-  const cx = PLAYER_SPAWN.x / CELL;
-  const cy = PLAYER_SPAWN.y / CELL;
-  for (const dx of [0, 1]) {
-    for (const dy of [1, 2]) setTile(state.level, cx + dx, cy - dy, TILE.EMPTY);
-  }
-  const enemy = createTank({
-    side: 'enemy', kind, x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y - TANK_PX, dir: DIR.DOWN,
-  });
-  state.tanks.push(enemy);
-  return enemy;
-}
-
-// Kręci pętlą, aż pocisk w coś trafi. Zwraca wszystko, co było słychać.
-function runUntilHeard(state, name, steps = 40) {
-  const heard = [];
-  for (let i = 0; i < steps && !heard.includes(name); i += 1) {
-    tick(state, 16);
-    heard.push(...state.sounds);
-  }
-  return heard;
-}
-
-// Zanim pocisk zaczął zgłaszać trafienia nieśmiertelne, znikał bez śladu:
-// bez wybuchu i bez dźwięku. Na późnych planszach to kilkadziesiąt niemych
-// uderzeń w pancernego wroga na planszę, a gracz z tarczą nie wiedział, że obrywa.
-test('pocisk w pancernego wroga, który przeżył, daje wybuch i dźwięk', () => {
-  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
-  const armor = enemyAbovePlayer(state, 'armor');
-  armor.frozenMs = 10000;
-  shoot(state, state.player);
-  const heard = runUntilHeard(state, 'hit-steel');
-  assert.ok(heard.includes('hit-steel'), `nie usłyszano uderzenia: ${JSON.stringify(heard)}`);
-  assert.ok(!heard.includes('explode-enemy'), 'pancerny wróg jeszcze nie zginął');
-  assert.equal(armor.armorHits, ARMOR_HITS - 1, 'trafienie faktycznie zabrało wytrzymałość');
-  assert.ok(state.effects.some((e) => e.kind === 'boom'), 'trafienie zostawiło wybuch');
-});
-
-test('pocisk w migającego po pojawieniu się wroga daje wybuch i dźwięk', () => {
-  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
-  const blinking = enemyAbovePlayer(state, 'basic');
-  blinking.spawnBlinkMs = 10000;
-  shoot(state, state.player);
-  const heard = runUntilHeard(state, 'hit-steel');
-  assert.ok(heard.includes('hit-steel'), `nie usłyszano uderzenia: ${JSON.stringify(heard)}`);
-  assert.equal(blinking.dead, false, 'migający wróg jest nietykalny');
-  assert.ok(state.effects.some((e) => e.kind === 'boom'), 'trafienie zostawiło wybuch');
-});
-
-test('pocisk w gracza z tarczą daje wybuch i dźwięk', () => {
-  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
-  const enemy = enemyAbovePlayer(state, 'basic');
-  enemy.frozenMs = 10000;
-  assert.equal(state.player.shieldMs > 0, true, 'test setup: gracz ma tarczę startową');
-  shoot(state, enemy);
-  const heard = runUntilHeard(state, 'hit-steel');
-  assert.ok(heard.includes('hit-steel'), `nie usłyszano uderzenia: ${JSON.stringify(heard)}`);
-  assert.ok(!heard.includes('explode-player'), 'tarcza uratowała gracza');
-  assert.equal(state.player.dead, false);
-  assert.ok(state.effects.some((e) => e.kind === 'boom'), 'trafienie zostawiło wybuch');
-});
-
-// Ostatnie dwa nietknięte rozgałęzienia emisji: trafienie w stal i wystawienie
-// bonusu. Symulacja trafia w nie zbyt niepewnie, więc ustawiamy je wprost.
-test('trafienie w stal zgłasza hit-steel, a nie hit-brick', () => {
-  const state = createGameState({ stageIndex: 0 });
-  const cx = PLAYER_SPAWN.x / CELL;
-  const cy = PLAYER_SPAWN.y / CELL;
-  // Ściana ze stali tuż nad graczem, na całą szerokość czołgu.
-  for (const dx of [0, 1]) setTile(state.level, cx + dx, cy - 1, TILE.STEEL);
-  state.player.shieldMs = 0;
-
-  const heard = [];
-  shoot(state, state.player);
-  for (let i = 0; i < 40 && !heard.includes('hit-steel'); i += 1) {
-    tick(state, 16);
-    heard.push(...state.sounds);
-  }
-  assert.ok(heard.includes('hit-steel'), `nie usłyszano hit-steel: ${JSON.stringify(heard)}`);
-  assert.ok(!heard.includes('hit-brick'), 'stal nie może brzmieć jak cegła');
-  assert.equal(tileAt(state.level, cx, cy - 1), TILE.STEEL, 'stal przeżywa pocisk gracza');
-});
-
-test('wystawienie bonusu zgłasza powerup-appear dokładnie raz', () => {
-  // rng stały na 0.5 daje zawsze komórkę (12, 12) — zwalniamy pod nią miejsce,
-  // żeby `randomPowerupSpot` trafił za pierwszym razem i test był powtarzalny.
-  const state = createGameState({ stageIndex: 0, rng: () => 0.5 });
-  for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-    setTile(state.level, 12 + dx, 12 + dy, TILE.EMPTY);
-  }
-  state.pendingPowerup = true;
-  tick(state, 16);
-  assert.equal(state.powerups.length, 1, 'bonus faktycznie stanął na planszy');
-  assert.equal(state.pendingPowerup, false);
-  assert.equal(state.sounds.filter((n) => n === 'powerup-appear').length, 1);
-
-  // Zgłoszenie zgasło, więc kolejne kroki są ciche.
-  tick(state, 16);
-  assert.ok(!state.sounds.includes('powerup-appear'));
-});
-
-test('startStage zgłasza dźwięk startu planszy', () => {
-  const state = createGameState({ stageIndex: 0 });
   startStage(state, 1);
+
+  assert.strictEqual(state.sounds, sounds);
   assert.deepEqual(state.sounds, ['stage-start']);
 });
 
-test('podniesienie bonusu zgłasza dźwięk, a dodatkowe życie osobny', () => {
-  const state = createGameState({ stageIndex: 0 });
-  state.sounds.length = 0;
-  applyPowerup(state, 'star');
-  assert.deepEqual(state.sounds, ['powerup-take']);
-  state.sounds.length = 0;
-  applyPowerup(state, 'tank');
-  assert.deepEqual(state.sounds, ['extra-life']);
-});
-
-test('koniec gry zgłasza dźwięk dokładnie raz', () => {
-  const state = createGameState({ stageIndex: 0 });
-  state.eagleAlive = false;
-  tick(state, 16);
-  assert.equal(state.phase, 'gameover');
-  assert.deepEqual(state.sounds, ['game-over']);
-  tick(state, 16);
-  assert.deepEqual(state.sounds, [], 'w fazie gameover dźwięk się nie powtarza');
-});
-
-// Deterministyczny generator o pełnym rozrzucie wartości. Stałe 0.5 nie nadaje
-// się do długiej symulacji: wróg strzela z prawdopodobieństwem 1/32 na klatkę,
-// więc przy rng zwracającym wciąż 0.5 nie oddałby ani jednego strzału.
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-test('gra zgłasza wyłącznie nazwy z SOUND_NAMES', () => {
+test('WASM core emits only sound names accepted by the audio layer', () => {
   const context = recordingContext();
   const audio = createAudio({ createContext: () => context });
   audio.unlock();
-  const state = createGameState({ stageIndex: 0, rng: mulberry32(20260731) });
+  const state = createGameState({ stageIndex: 0, seed: 0xFFFFFFFF });
   const seen = new Set();
   const drain = () => {
     for (const name of state.sounds) {
+      assert.ok(SOUND_NAMES.includes(name), `core emitted unknown sound: ${name}`);
+      if (!seen.has(name)) assert.doesNotThrow(() => audio.play(name));
       seen.add(name);
-      assert.ok(SOUND_NAMES.includes(name), `gra zgłosiła nieznaną nazwę: ${name}`);
-      assert.doesNotThrow(() => audio.play(name), `dźwięk ${name} nie daje się odtworzyć`);
     }
   };
-  for (let i = 0; i < 5000; i += 1) {
-    // Spust wciskany w każdym ticku: po przejściu na strzał-zdarzenie tempo
-    // ogranicza wyłącznie limit pocisków w locie, jak w oryginale.
+
+  startStage(state, 0);
+  drain();
+  for (let i = 0; i < 6_000 && state.phase === 'playing'; i += 1) {
     state.controls.shoot = true;
-    state.controls.dir = i % 3;
-    // Po przegranej lub zaliczeniu planszy zaczynamy kolejną, żeby symulacja
-    // dotknęła też dźwięków spoza pierwszych sekund gry.
-    if (state.phase !== 'playing') {
-      state.lives = 3;
-      startStage(state, state.stageIndex + 1);
-      drain();
-    }
-    tick(state, 16);
+    tick(state, TICK_MS);
     drain();
   }
-  for (const name of ['stage-start', 'shoot', 'hit-brick', 'explode-enemy', 'base-destroyed', 'game-over']) {
-    assert.ok(seen.has(name), `symulacja nie wygenerowała dźwięku ${name}`);
-  }
+
+  assert.deepEqual([...seen].sort(), [
+    'base-destroyed', 'explode-enemy', 'game-over', 'hit-brick',
+    'hit-steel', 'powerup-appear', 'shoot', 'stage-start',
+  ]);
 });
 
 // --- Granice architektury ---------------------------------------------------
 
-test('audio.js nie dotyka DOM, a game.js nie importuje audio.js', () => {
+test('audio.js nie dotyka DOM, a core.js nie importuje audio.js', () => {
   const audioSource = readFileSync(new URL('../js/audio.js', import.meta.url), 'utf8');
   assert.ok(!/\bdocument\b/.test(audioSource), 'audio.js nie może sięgać do document');
   assert.ok(!/\bwindow\b/.test(audioSource), 'audio.js nie może sięgać do window');
 
-  for (const module of ['../js/game.js', '../js/kill.js', '../js/entities/powerup.js']) {
+  for (const module of ['../js/core.js']) {
     const source = readFileSync(new URL(module, import.meta.url), 'utf8');
     assert.ok(!/from\s+['"][^'"]*audio\.js['"]/.test(source),
       `${module} nie może importować audio.js`);

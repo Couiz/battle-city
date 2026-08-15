@@ -1,13 +1,23 @@
 # Tank 1990
 
 Reimplementacja klasycznej gry Tank 1990 (Battle City, NES 1985) działająca w przeglądarce.
-Zero zależności i zero kroku budowania: czysty JavaScript w modułach ES, cała grafika rysowana
-programowo z bitmap zapisanych w kodzie, wszystkie dźwięki syntezowane przez Web Audio.
-W repozytorium nie ma ani jednego pliku binarnego.
+Deterministyczna logika rozgrywki jest napisana w Rust i kompilowana do WebAssembly, a warstwa
+prezentacji używa modułów ES. Grafika powstaje programowo z bitmap zapisanych w kodzie,
+a dźwięki są syntezowane przez Web Audio. Repozytorium nie zawiera plików binarnych — katalog
+`pkg/` z modułem WASM jest generowany lokalnie i ignorowany przez Git.
 
 ## Uruchomienie
 
-Wystaw katalog projektu dowolnym serwerem statycznym, na przykład wbudowanym w Pythona:
+Do zbudowania rdzenia WASM są potrzebne stabilny toolchain Rust i `wasm-pack`; ten sam
+toolchain Rust jest także wymagany do uruchomienia opcjonalnego backendu multiplayer. Przed
+pierwszym uruchomieniem oraz po każdej zmianie kodu Rust wykonaj:
+
+```bash
+npm run build:wasm
+```
+
+Następnie wystaw katalog projektu dowolnym serwerem statycznym, na przykład wbudowanym
+w Pythona:
 
 ```bash
 python3 -m http.server 8000
@@ -20,14 +30,46 @@ z dysku (`file://`) przeglądarki oparte na Chromium i Firefox odmawiają ich wc
 zostaje czarna z błędem CORS w konsoli. Otwarcie `index.html` podwójnym kliknięciem zadziała
 tylko w przeglądarce, która na to pozwala (np. Safari po włączeniu w menu Develop opcji
 wyłączającej ograniczenia dla plików lokalnych). Nie jest potrzebny żaden konkretny serwer —
-wystarczy taki, który poda pliki `.js` z typem `text/javascript`.
+wystarczy taki, który poda pliki `.js` z typem `text/javascript` i pliki `.wasm` z typem
+`application/wasm`.
+
+### Backend multiplayer (przygotowanie do integracji)
+
+Obecny frontend udostępnia wyłącznie grę solo. Klient WebTransport i interfejs trybu
+kooperacji powstaną w Stage C. Poniższe polecenie uruchamia developerski backend Stage B,
+używany przez testy E2E i przygotowany do przyszłej integracji z przeglądarką:
+
+```bash
+npm run server
+```
+
+Samo `npm run server` nie włącza multiplayera w obecnym interfejsie. Backend nasłuchuje
+domyślnie na `127.0.0.1:4433` przez QUIC/UDP. Przy każdym starcie generuje nowy certyfikat
+self-signed i publikuje jego odcisk SHA-256 w `dev-cert-hash.json` w katalogu projektu. Plik
+jest przeznaczony dla przyszłego klienta przeglądarkowego, który przekaże odcisk do
+`serverCertificateHashes`; obecny frontend go nie pobiera ani nie używa. Po restarcie
+backendu przyszły klient będzie musiał odświeżyć stronę, aby wczytać hash nowego certyfikatu.
+
+Konfigurację można zmienić przez zmienne środowiskowe:
+
+- `TANK_BIND` — adres UDP, domyślnie `127.0.0.1:4433`;
+- `TANK_ROOM_TTL_MS` — czas sprzątania pustych pokoi, domyślnie 10 minut;
+- `TANK_RECONNECT_GRACE_MS` — czas na powrót rozłączonego gracza, domyślnie 60 sekund;
+- `TANK_CERT_HASH_PATH` — ścieżka pliku z hashem, domyślnie `dev-cert-hash.json`.
+
+Przyszły klient multiplayer będzie wymagał WebTransport, dostępnego w najnowszych wersjach
+głównych przeglądarek (MDN klasyfikuje go jako Baseline 2026 od marca 2026, a Safari obsługuje
+go od wersji 26.4). Starsze wersje mogą wymagać wykrywania funkcji i pozostawienia
+użytkownikowi trybu solo.
+
+Testy Rust uruchamia `npm run test:rust` albo bezpośrednio `cargo test --workspace`.
 
 ## Sterowanie
 
 | Klawisze | Działanie |
 |---|---|
 | Strzałki lub `W` `S` `A` `D` | ruch czołgu; przy dwóch wciśniętych kierunkach wygrywa ostatnio wciśnięty |
-| `Spacja` | strzał; trzymanie strzela dalej, gdy minie przerwa między strzałami (`SHOOT_COOLDOWN_MS`) i zwolni się limit pocisków w locie |
+| `Spacja` | pojedynczy strzał; kolejny jest możliwy, gdy zwolni się limit pocisków w locie |
 | `Enter` | start gry na ekranie tytułowym oraz pauza i wznowienie w trakcie rozgrywki |
 | `↑` `↓` (albo `W` `S`) na ekranie tytułowym | wybór planszy startowej z zakresu 1–35 |
 | `M` | wyciszenie i włączenie dźwięku; działa na każdym ekranie |
@@ -74,10 +116,9 @@ i sumę pod kreską. `PAUSE` i `GAME OVER` są czerwone, jak w oryginale.
 
 Mapy wszystkich 35 plansz to dane tekstowe w `js/levels-data.js` — jeden znak odpowiada jednej
 komórce 8×8 px (`#` cegła, `@` stal, `~` woda, `%` las, `-` lód, `E` baza, spacja puste).
-Obok map leży `STAGE_ENEMY_MIX`, czyli skład dwudziestu wrogów każdej planszy. Testy w
-`tests/level.test.js` pilnują formatu i grywalności każdej mapy: rozmiaru siatki, obecności
-dokładnie jednego bloku bazy, szczelnej osłony orła, wolnych punktów startowych oraz przejezdnej
-drogi od gracza do każdego punktu startu wrogów.
+Obok map leży `STAGE_ENEMY_MIX`, czyli skład dwudziestu wrogów każdej planszy. Plik pozostaje
+źródłem prawdy: po jego zmianie generator `tools/gen-levels-rs.mjs` aktualizuje dane w rdzeniu
+Rust. Walidacja formatu i grywalności map działa w testach `tank-core`.
 
 Układy wszystkich 35 plansz są odwzorowaniem komórka po komórce map oryginału — `tests/fidelity.test.js`
 zamraża je sumami SHA-256 w `tests/fidelity-manifest.json`, a osobny test pilnuje, że rodzaje terenu
@@ -87,28 +128,30 @@ debiutują na tych samych planszach co w oryginale (las na 2, woda na 4, lód na
 ## Testy
 
 ```bash
-npm test        # albo po prostu: node --test
+npm run build:wasm
+npm test
+npm run test:core
 ```
 
-Nie ma czego instalować — projekt nie ma zależności, a `npm install` nie jest do niczego
-potrzebny. Wystarczy Node.js z wbudowanym test runnerem `node --test`; zestaw weryfikowano
-na Node 22.
+Projekt nie ma zależności npm, więc `npm install` nie jest potrzebne. Testy JS wymagają
+wcześniej wygenerowanego `pkg/` i Node.js z wbudowanym runnerem `node --test`; testy natywnego
+rdzenia wymagają Cargo.
 
-Testy pokrywają logikę gry: parser i walidację plansz, kolizje, ruch czołgów, AI i spawner
-wrogów, pociski, bonusy, punktację, cykl planszy, maszynę stanów ekranów, rekord w `localStorage`,
-a także — na atrapach kontekstu 2D i `AudioContext` — co dokładnie rysuje renderer, HUD i ekrany
-oraz jakie węzły buduje warstwa dźwięku. Poza zasięgiem testów zostaje to, co da się ocenić tylko
-okiem w przeglądarce: wygląd obrazu, brzmienie dźwięku i płynność pętli klatek.
+Testy Rust pokrywają logikę gry, deterministyczne replaye i kontrakt snapshotu eksportowanego
+do WASM. Testy JS pokrywają adapter rdzenia, maszynę stanów ekranów, rekord w `localStorage`
+oraz — na atrapach kontekstu 2D i `AudioContext` — to, co rysują renderer, HUD i ekrany oraz
+jakie węzły buduje warstwa dźwięku. Poza zasięgiem automatycznych testów pozostają wygląd,
+brzmienie i płynność oceniane w przeglądarce.
 
 ## Architektura
 
-- Logika gry to zwykłe moduły ES bez jednego odwołania do DOM, więc `node --test` importuje je
-  wprost — bez przeglądarki i bez atrapy DOM.
+- Logika gry działa w crate `crates/tank-core`; `js/core.js` inicjalizuje moduł WASM i udostępnia
+  prezentacji mutowalną fasadę odświeżaną ze snapshotu po każdym kroku.
 - Moduły warstwy przeglądarki (`sprites.js`, `renderer.js`, `hud.js`, `audio.js`, `screens.js`)
   dostają obiekty przeglądarki przez wstrzyknięcie: kontekst 2D, fabrykę canvasów, `AudioContext`.
   Dzięki temu również je testujemy w Node, na atrapach nagrywających wywołania.
-- Jedynym modułem sięgającym do DOM w momencie importu jest `js/main.js` (bootstrap: canvas,
-  pętla klatek, podpięcie klawiatury). Testy analizują go jako tekst źródłowy, zamiast importować.
+- `js/main.js` czeka na inicjalizację WASM, a potem tworzy canvas, pętlę klatek i obsługę
+  klawiatury. Testy analizują bootstrap jako tekst źródłowy, zamiast importować DOM w Node.
 - Obraz ma stałe 256×224 px — pełną widoczną klatkę NES: szara ramka, w niej pole gry 208×208
   w punkcie (16, 8) i pasek HUD po prawej. Jest skalowany całkowitą
   wielokrotnością, żeby piksele zostały ostre. Logika chodzi stałym krokiem 60 Hz z limitem
@@ -122,17 +165,15 @@ okiem w przeglądarce: wygląd obrazu, brzmienie dźwięku i płynność pętli 
 ## Struktura
 
 - `index.html`, `css/style.css` — jedyny canvas i skalowanie strony
-- `js/constants.js` — wymiary, enumeracje, stałe rozgrywki
-- `js/level.js`, `js/levels-data.js` — siatka kafelków i 35 plansz
-- `js/collision.js` — kolizje prostokąt–siatka i prostokąt–prostokąt
-- `js/entities/` — czołgi, pociski, bonusy
-- `js/enemy-ai.js` — AI wrogów i spawner
-- `js/game.js` — stan gry, krok logiki, punktacja
-- `js/kill.js` — jedno miejsce, w którym czołg ginie: punkty, życia, zgłoszenie bonusu
+- `crates/tank-core/` — deterministyczna logika gry, dane plansz, replaye i eksport WASM
+- `js/core.js` — adapter `GameCore` i fasada snapshotu dla prezentacji
+- `js/constants.js` — wymiary, enumeracje i stałe używane przez prezentację
+- `js/level.js`, `js/levels-data.js` — pomocniki widoku i źródłowe dane 35 plansz
 - `js/screens.js` — maszyna stanów i ekrany
 - `js/sprites.js`, `js/renderer.js`, `js/hud.js` — grafika
 - `js/sprites/` — dane graficzne: `palette.js` (paleta NES), `font.js` (czcionka 8×8),
   `tanks.js`, `terrain.js`, `effects.js`, `powerups.js`, `title.js` (logo `BATTLE CITY`)
 - `js/audio.js` — synteza dźwięku
 - `js/input.js`, `js/main.js`, `js/storage.js` — wejście, bootstrap, rekord
-- `tests/` — zestaw testów uruchamiany przez `node --test`
+- `pkg/` — lokalny wynik `npm run build:wasm`; katalog nie jest wersjonowany
+- `tests/` — testy adaptera i prezentacji uruchamiane przez `node --test`

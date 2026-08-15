@@ -5,7 +5,6 @@ import {
 } from '../js/constants.js';
 import { enemyIconLayout, createHud } from '../js/hud.js';
 import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
-import { createGameState } from '../js/game.js';
 
 // Pasek boczny oryginału: od prawej krawędzi pola gry do prawej krawędzi ekranu.
 const SIDEBAR_LEFT = FIELD_X + FIELD_PX;   // 224
@@ -93,12 +92,13 @@ class RecordingContext {
   }
 }
 
-// Stan z prawdziwej gry, z ustaloną liczbą wrogów jeszcze do wystawienia.
+// Render-facing fields copied by the WASM facade.
 function playingState({ left = ENEMIES_PER_STAGE, lives = 3, stageIndex = 0 } = {}) {
-  const state = createGameState({ stageIndex, rng: () => 0.5 });
-  state.spawner.spawnedCount = state.spawner.queue.length - left;
-  state.lives = lives;
-  return state;
+  return {
+    remainingEnemies: left,
+    lives,
+    stageNumber: (stageIndex % 35) + 1,
+  };
 }
 
 // Sprite'y kierunkowe (czołgi) mieszkają w DIRECTIONAL — HUD rysuje je bez obrotu,
@@ -167,8 +167,7 @@ test('liczba ikon maleje razem z liczbą pozostałych wrogów', () => {
 
 test('draw przycina ikony do 20 nawet przy dłuższej kolejce wrogów', () => {
   const state = playingState();
-  state.spawner.queue = Array.from({ length: 25 }, () => 'basic');
-  state.spawner.spawnedCount = 0;
+  state.remainingEnemies = 25;
 
   const { sheet } = renderHud(state);
 

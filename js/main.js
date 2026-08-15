@@ -9,6 +9,9 @@ import { createStorage } from './storage.js';
 import { createInput } from './input.js';
 import { createHud } from './hud.js';
 import { createAudio } from './audio.js';
+import { initCore } from './core.js';
+
+await initCore();
 
 // Skaluje canvas całkowitą wielokrotnością, żeby piksele pozostały ostre.
 export function scaleCanvas(canvas, viewport = window) {

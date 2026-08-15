@@ -2,7 +2,7 @@ import {
   STAGE_COUNT, CURTAIN_MS, CLEARED_HOLD_MS, GAMEOVER_MS,
   CANVAS_W, CANVAS_H, FIELD_PX, PAUSE_BLINK_MS, GLYPH_PX, DIR,
 } from './constants.js';
-import { createGameState, tick, startStage, stageNumber, stageTally, totalPoints } from './game.js';
+import { createGameState, tick, startStage, stageNumber, stageTally, totalPoints } from './core.js';
 import { ink } from './sprites/palette.js';
 
 // Akcje jednorazowe, które przy zmianie ekranu tracą ważność. `consumeAction`
@@ -69,7 +69,10 @@ export function createApp({ storage, rng = Math.random }) {
       app.startStageIndex = Math.min(STAGE_COUNT - 1, app.startStageIndex + 1);
     }
     if (input.consumeAction('start')) {
-      app.state = createGameState({ stageIndex: app.startStageIndex, rng: app.rng });
+      app.state = createGameState({
+        stageIndex: app.startStageIndex,
+        seed: (app.rng() * 2 ** 32) >>> 0,
+      });
       goTo('curtain');
     }
   }
