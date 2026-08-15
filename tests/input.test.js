@@ -76,6 +76,67 @@ test('powtórzone zdarzenie wciśnięcia nie kolejkuje akcji dwukrotnie', () => 
   assert.equal(input.consumeAction('down'), false);
 });
 
+// --- wejście tekstowe kodu pokoju -----------------------------------------
+
+test('kod pokoju przyjmuje cztery dozwolone znaki i normalizuje litery', () => {
+  const input = createInput(fakeTarget());
+  for (const code of ['KeyA', 'KeyB', 'Digit2', 'KeyX']) input.press(code);
+  assert.equal(input.consumeText(), 'AB2X');
+  assert.equal(input.consumeText(), '', 'kolejka opróżnia się przy odczycie');
+});
+
+test('Backspace i Escape są akcjami jednorazowymi', () => {
+  const input = createInput(fakeTarget());
+  input.press('Backspace');
+  input.press('Escape');
+  assert.equal(input.consumeAction('erase'), true);
+  assert.equal(input.consumeAction('back'), true);
+  assert.equal(input.consumeAction('erase'), false);
+  assert.equal(input.consumeAction('back'), false);
+  // Klawisze akcji nie mogą wpaść do kodu pokoju jako znaki.
+  assert.equal(input.consumeText(), '');
+});
+
+// Alfabet kodu pomija znaki mylące się na ekranie: 0/O oraz 1/I.
+test('mylące znaki nie trafiają do kodu pokoju', () => {
+  const input = createInput(fakeTarget());
+  for (const code of ['Digit0', 'KeyO', 'Digit1', 'KeyI']) input.press(code);
+  assert.equal(input.consumeText(), '');
+});
+
+test('trzymany klawisz nie dopisuje znaku po raz drugi', () => {
+  const input = createInput(fakeTarget());
+  input.press('KeyK');
+  input.press('KeyK');
+  assert.equal(input.consumeText(), 'K');
+  input.release('KeyK');
+  input.press('KeyK');
+  assert.equal(input.consumeText(), 'K', 'nowe wciśnięcie to nowy znak');
+});
+
+test('utrata focusu kasuje niedokończony kod pokoju', () => {
+  const target = fakeTarget();
+  const input = createInput(target);
+  input.attach();
+  target.emit('keydown', { code: 'KeyQ', preventDefault() {} });
+  target.emit('blur', {});
+  assert.equal(input.consumeText(), '');
+  input.detach();
+});
+
+test('klawisze kodu pokoju są obsłużone, więc nie przewijają strony', () => {
+  const target = fakeTarget();
+  const input = createInput(target);
+  input.attach();
+  let prevented = 0;
+  for (const code of ['KeyQ', 'Digit7', 'Backspace', 'Escape']) {
+    target.emit('keydown', { code, preventDefault() { prevented += 1; } });
+  }
+  assert.equal(prevented, 4);
+  assert.equal(input.consumeText(), 'Q7');
+  input.detach();
+});
+
 test('attach podłącza zdarzenia klawiatury i blokuje przewijanie strony', () => {
   const target = fakeTarget();
   const input = createInput(target);
