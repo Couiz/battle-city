@@ -793,6 +793,81 @@ mod tests {
         (a, b, code, token_b)
     }
 
+    /// Jak `start_room`, ale oddaje tokeny obu graczy — testy powrotu muszą
+    /// móc wskrzesić dowolny slot, nie tylko gościa.
+    fn start_room_with_tokens(
+        hub: &mut Hub,
+    ) -> (Client, Client, RoomCode, [SessionToken; MAX_SLOTS]) {
+        let mut a = connect(hub, 1, 0);
+        let (token_a, _) = welcome_from(&receive(&mut a));
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code_bytes = room_code_from(&receive(&mut a));
+        let code = RoomCode::parse(&code_bytes).unwrap();
+        let mut b = connect(hub, 2, 0);
+        let (token_b, _) = welcome_from(&receive(&mut b));
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            0,
+        );
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::Start),
+            },
+            0,
+        );
+        let _ = (receive(&mut a), receive(&mut b));
+        (a, b, code, [token_a, token_b])
+    }
+
+    /// Wracającemu `Room` jest potrzebny — po reloadzie nie zna kodu pokoju.
+    /// Aktywnemu graczowi ta sama wiadomość znaczy „jesteś w lobby": ekran
+    /// przełącza się w trakcie gry, Start odbija się o BadRequest, a wyjście
+    /// z lobby kosztuje trwającą rozgrywkę.
+    #[test]
+    fn reconnect_w_trakcie_gry_nie_przerzuca_aktywnego_gracza_do_lobby() {
+        for returning in 0..MAX_SLOTS as u8 {
+            let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+            let (mut a, mut b, _code, tokens) = start_room_with_tokens(&mut hub);
+            let (returning_id, active) = if returning == 0 {
+                (1u64, &mut b)
+            } else {
+                (2u64, &mut a)
+            };
+            hub.handle(HubCommand::Disconnect { id: returning_id }, 10);
+            let _ = receive(active);
+
+            let mut back = connect_with_token(
+                &mut hub,
+                100 + returning_id,
+                tokens[usize::from(returning)],
+                1_000,
+            );
+
+            assert!(
+                receive(&mut back)
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::Room { .. })),
+                "wracający na slot {returning} nie poznał pokoju"
+            );
+            assert!(
+                !receive(active)
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::Room { .. })),
+                "aktywny gracz dostał Room w trakcie gry, gdy wracał slot {returning}"
+            );
+        }
+    }
+
     /// Po stallu ticker nie może odtwarzać zaległych kroków: seria ticków
     /// back-to-back zalewa kolejkę egress i zamyka sesje. Jeden natychmiastowy
     /// tick jest w porządku, drugi musi już poczekać na kolejny okres.

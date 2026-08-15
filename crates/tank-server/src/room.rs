@@ -454,7 +454,9 @@ impl Room {
         )];
         // Klient po reloadzie nie zna ani kodu pokoju, ani planszy, ani liczby
         // graczy — a w lobby nie ma pełnego stanu, który by mu to powiedział.
-        out.extend(self.room_updates());
+        // Tylko wracającemu: dla aktywnego gracza `Room` znaczy „jesteś w
+        // lobby" i zabrałoby mu trwającą rozgrywkę z ekranu.
+        out.push(self.room_update_for(slot));
         if self.state.is_some() {
             out.push(Outbound {
                 target: Target::Slot(slot),
@@ -592,24 +594,26 @@ impl Room {
         })
     }
 
-    fn room_updates(&self) -> Vec<Outbound> {
-        let peers = self.occupied() as u8;
+    /// Stan pokoju widziany oczami jednego slotu — każdy odbiorca musi poznać
+    /// własny numer, więc wiadomości nie da się rozesłać jednym `Target::All`.
+    fn room_update_for(&self, slot: u8) -> Outbound {
+        Outbound::reliable(
+            Target::Slot(slot),
+            &ServerMessage::Room {
+                code: self.code.as_bytes(),
+                stage_index: self.stage_index,
+                slot,
+                peers: self.occupied() as u8,
+            },
+        )
+    }
+
+    pub fn room_updates(&self) -> Vec<Outbound> {
         self.attached
             .iter()
             .enumerate()
             .filter(|(_, attached)| **attached)
-            .map(|(recipient, _)| {
-                let slot = recipient as u8;
-                Outbound::reliable(
-                    Target::Slot(slot),
-                    &ServerMessage::Room {
-                        code: self.code.as_bytes(),
-                        stage_index: self.stage_index,
-                        slot,
-                        peers,
-                    },
-                )
-            })
+            .map(|(recipient, _)| self.room_update_for(recipient as u8))
             .collect()
     }
 
@@ -1696,7 +1700,8 @@ mod tests {
             "fixture nie doprowadził do przejścia planszy"
         );
         assert!(
-            !out.iter().any(|o| o.bytes[0] == tank_core::proto::S_TERRAIN),
+            !out.iter()
+                .any(|o| o.bytes[0] == tank_core::proto::S_TERRAIN),
             "przejście planszy wysłało różnicę terenu przed pełnym stanem"
         );
     }
@@ -1973,6 +1978,28 @@ mod tests {
                     })
                 )),
             "wracający w lobby nie poznał kodu, planszy ani liczby graczy"
+        );
+    }
+
+    /// `Room` jest dla klienta sygnałem lobby. Wysłany aktywnemu graczowi w
+    /// trakcie rozgrywki przerzuca go na ekran lobby: Start odbija się o
+    /// BadRequest, a wyjście z ekranu kosztuje grę.
+    #[test]
+    fn reconnect_nie_wysyla_stanu_pokoju_aktywnemu_graczowi() {
+        let mut r = room_in_play();
+        r.mark_disconnected(1, 0);
+
+        let out = r.mark_reconnected(1, 1_000);
+
+        let room_targets: Vec<Target> = out
+            .iter()
+            .filter(|o| matches!(decode_server(&o.bytes), Ok(ServerMessage::Room { .. })))
+            .map(|o| o.target)
+            .collect();
+        assert_eq!(
+            room_targets,
+            vec![Target::Slot(1)],
+            "stan pokoju ma trafić wyłącznie do wracającego gracza"
         );
     }
 
