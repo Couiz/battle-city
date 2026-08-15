@@ -646,6 +646,19 @@ impl Room {
                 tick: 0,
             },
         )];
+        // Kolejne plansze dostają ten dźwięk z rdzenia przez różnicowanie
+        // (`start_stage` wstawia go do `sounds`). Pierwsza plansza nie ma
+        // poprzedniego stanu, więc Fx składamy tu ręcznie — inaczej ten sam
+        // moment gry brzmiałby inaczej na planszy pierwszej niż na drugiej.
+        if let Some(sound) = tank_core::proto::sound_id("stage-start") {
+            out.push(Outbound::reliable(
+                Target::All,
+                &ServerMessage::Fx {
+                    effects: Vec::new(),
+                    sounds: vec![sound],
+                },
+            ));
+        }
         for slot in 0..MAX_SLOTS as u8 {
             out.push(Outbound {
                 target: Target::Slot(slot),
@@ -1238,6 +1251,43 @@ mod tests {
                 .count(),
             2,
             "pełny stan idzie osobno do każdego slotu"
+        );
+    }
+
+    /// Liczy zgłoszenia jednego dźwięku we wszystkich pakietach Fx.
+    fn sound_hits(out: &[Outbound], wanted: u8) -> usize {
+        out.iter()
+            .filter_map(|o| match decode_server(&o.bytes) {
+                Ok(ServerMessage::Fx { sounds, .. }) => Some(sounds),
+                _ => None,
+            })
+            .flatten()
+            .filter(|id| *id == wanted)
+            .count()
+    }
+
+    /// Kolejne plansze grają `stage-start` przez Fx, bo rdzeń wstawia ten
+    /// dźwięk w `start_stage`. Pierwsza plansza szła w ciszy — ten sam moment
+    /// gry brzmiał inaczej zależnie od tego, którą planszę z rzędu widać.
+    #[test]
+    fn pierwsza_plansza_gra_dzwiek_startu_dokladnie_raz() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 0, 1, 0, 60_000);
+        r.attach(0, 0);
+        r.attach(1, 0);
+        let stage_start = tank_core::proto::sound_id("stage-start").expect("dźwięk w tabeli");
+
+        let out = r.on_client(0, ClientMessage::Start, 0);
+
+        assert_eq!(
+            sound_hits(&out, stage_start),
+            1,
+            "start pierwszej planszy nie zagrał dźwięku"
+        );
+        assert_eq!(
+            sound_hits(&r.step(0), stage_start),
+            0,
+            "dźwięk startu powtórzył się w pierwszym ticku"
         );
     }
 
