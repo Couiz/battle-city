@@ -598,25 +598,38 @@ impl Hub {
     /// siedzącej w lobby albo po przegranej trzymać permity bezterminowo.
     fn sweep_seated_sessions(&mut self, now_ms: u64) {
         let ttl_ms = self.opts.seated_idle_ttl_ms;
-        let expired: Vec<u64> = self
+        let expired: Vec<(u64, RoomCode, u8)> = self
             .sessions
             .iter()
             .filter(|(_, session)| !session.closing)
-            .filter(|(_, session)| {
-                session.place.is_some_and(|(code, _)| {
-                    self.rooms
-                        .get(&code)
-                        .is_none_or(|room| room.phase() != RoomPhase::Playing)
-                })
-            })
             .filter(|(_, session)| now_ms.saturating_sub(session.last_activity_ms) >= ttl_ms)
-            .map(|(id, _)| *id)
+            .filter_map(|(id, session)| session.place.map(|(code, slot)| (*id, code, slot)))
+            .filter(|(_, code, _)| {
+                self.rooms
+                    .get(code)
+                    .is_none_or(|room| room.phase() != RoomPhase::Playing)
+            })
             .collect();
-        for id in expired {
+        for (id, code, slot) in expired {
             tracing::info!(
                 id,
                 "posadzona sesja przekroczyła limit bezczynności poza grą"
             );
+            // Wyjście musi być tak samo nieodwracalne jak `Leave`. Samo
+            // zamknięcie transportu zostawiłoby token i rezerwację, a klient
+            // wraca automatycznie po ćwierć sekundy i odnawia stempel — limit
+            // byłby martwy, a permit zajęty bezterminowo.
+            self.leave(id, code, slot, now_ms);
+            // `detach` niesie tylko `Peer::Left`, a zwolnienie miejsca zmienia
+            // obsadzenie. Drugi gracz w lobby ma dostać ten sam sygnał co przy
+            // wygaśnięciu karencji.
+            let refresh = self
+                .rooms
+                .get(&code)
+                .filter(|room| room.phase() == RoomPhase::Lobby)
+                .map(|room| room.room_updates())
+                .unwrap_or_default();
+            self.dispatch(code, refresh);
             self.close_session(id);
         }
     }
@@ -1770,6 +1783,112 @@ mod tests {
         assert!(
             saw_close(&mut host),
             "bezczynna sesja w lobby przeżyła limit bezczynności"
+        );
+    }
+
+    fn opts_z_krotkim_limitem_posadzonych() -> ServerOptions {
+        ServerOptions::from_map(|k| (k == "TANK_SEATED_IDLE_TTL_MS").then(|| "1000".into())).unwrap()
+    }
+
+    /// Samo zamknięcie transportu nie wystarczy: token i rezerwacja przeżywają,
+    /// a klient planu C wraca automatycznie po ćwierć sekundy i odnawia stempel
+    /// bezczynności. Uczciwy klient AFK z zapauzowaną grą i otwartą kartą
+    /// trzymałby tak permit w nieskończoność, a limit byłby martwy.
+    #[test]
+    fn sweep_posadzonej_sesji_jest_terminalny() {
+        let mut hub = Hub::new(opts_z_krotkim_limitem_posadzonych(), 1);
+        let (mut a, mut b, code, tokens) = start_room_with_tokens(&mut hub);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::TogglePause),
+            },
+            0,
+        );
+        let _ = (saw_close(&mut a), saw_close(&mut b));
+
+        hub.step(1_000);
+
+        assert!(
+            hub.registry.reconnect(tokens[0]).is_none(),
+            "token wyrzuconej sesji dalej otwiera slot"
+        );
+        let mut returning = connect_with_token(&mut hub, 11, tokens[0], 1_250);
+        let _ = receive(&mut returning);
+        assert!(
+            hub.sessions
+                .get(&11)
+                .is_some_and(|session| session.place.is_none()),
+            "wyrzucona sesja wróciła na slot starym tokenem"
+        );
+        assert_eq!(
+            hub.seats.get(&code).map(|seats| seats[0]),
+            Some(None),
+            "miejsce po wyrzuconej sesji zostało zajęte"
+        );
+    }
+
+    /// Drugi gracz musi dostać spójny sygnał. W lobby jest nim `Peer::Left`
+    /// plus odświeżone obsadzenie — tak samo jak przy wygaśnięciu karencji.
+    #[test]
+    fn sweep_posadzonej_sesji_melduje_odejscie_drugiemu_graczowi() {
+        let mut hub = Hub::new(opts_z_krotkim_limitem_posadzonych(), 1);
+        let mut host = connect(&mut hub, 1, 0);
+        let _ = receive(&mut host);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code_bytes = room_code_from(&receive(&mut host));
+        let mut guest = connect(&mut hub, 2, 0);
+        let _ = receive(&mut guest);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            0,
+        );
+        // Host żyje, gość milczy — limit dosięga wyłącznie gościa.
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::SetStage { stage_index: 3 }),
+            },
+            900,
+        );
+        let _ = receive(&mut host);
+
+        hub.step(1_000);
+
+        let msgs = receive(&mut host);
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Peer {
+                    slot: 1,
+                    event: PeerEvent::Left
+                }
+            )),
+            "host nie poznał odejścia bezczynnego gościa"
+        );
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Room {
+                    slot: 0,
+                    peers: 1,
+                    ..
+                }
+            )),
+            "host nie dostał odświeżonego obsadzenia pokoju"
+        );
+        assert!(
+            !saw_close(&mut host),
+            "limit zabrał aktywnego hosta razem z gościem"
         );
     }
 
