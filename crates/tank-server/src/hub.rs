@@ -664,18 +664,48 @@ impl Hub {
         self.rooms.remove(&code);
     }
 
-    pub async fn run(opts: ServerOptions, mut rx: Receiver<HubCommand>) {
+    pub async fn run(opts: ServerOptions, rx: Receiver<HubCommand>) {
         let start = tokio::time::Instant::now();
+        Hub::run_with(opts, rx, simulation_ticker(), move || {
+            start.elapsed().as_millis() as u64
+        })
+        .await
+    }
+
+    /// Pętla aktora ze wstrzykniętym zegarem i tickerem. Rozdzielenie istnieje
+    /// dla testu: bez kontroli nad obydwoma nie da się odtworzyć stallu pętli.
+    async fn run_with<C: Fn() -> u64>(
+        opts: ServerOptions,
+        mut rx: Receiver<HubCommand>,
+        mut ticker: tokio::time::Interval,
+        clock: C,
+    ) {
         let mut hub = Hub::new(opts, 0x5EED_1990);
-        let mut ticker = simulation_ticker();
         loop {
-            let now_ms = start.elapsed().as_millis() as u64;
             tokio::select! {
                 cmd = rx.recv() => match cmd {
-                    Some(cmd) => hub.handle(cmd, now_ms),
+                    // Stempel czytamy dopiero po rozstrzygnięciu `select!`.
+                    // Odczyt sprzed oczekiwania postarza wejście o cały czas
+                    // spędzony w pętli, a kontrola ciszy mierzy właśnie ten
+                    // stempel wobec świeżego `now` z kroku.
+                    Some(cmd) => hub.handle(cmd, clock()),
                     None => break,
                 },
-                _ = ticker.tick() => hub.step(now_ms),
+                _ = ticker.tick() => {
+                    // Po stallu w kolejce leżą wejścia wysłane w trakcie
+                    // przerwy. Krok pilnuje ciszy, więc musi je najpierw
+                    // zobaczyć — inaczej świeży `now` spotyka stemple sprzed
+                    // przerwy i rozłącza wszystkich naraz. Drenaż jest
+                    // ograniczony pojemnością kolejki, żeby powódź komend nie
+                    // zagłodziła samego kroku.
+                    for _ in 0..HUB_QUEUE_CAPACITY {
+                        match rx.try_recv() {
+                            Ok(cmd) => hub.handle(cmd, clock()),
+                            Err(_) => break,
+                        }
+                    }
+                    hub.step(clock());
+                }
             }
         }
     }
@@ -913,6 +943,146 @@ mod tests {
                 "aktywny gracz dostał Room w trakcie gry, gdy wracał slot {returning}"
             );
         }
+    }
+
+    /// Zegar sterowany z testu. Wirtualny czas tokio napędza ticker, a ten
+    /// licznik gra rolę zegara ściennego huba — dzięki temu test może rozjechać
+    /// jedno z drugim tak, jak robi to stall pętli na prawdziwej maszynie.
+    fn test_clock() -> (
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        impl Fn() -> u64,
+    ) {
+        let cell = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let reader = cell.clone();
+        (cell, move || {
+            reader.load(std::sync::atomic::Ordering::SeqCst)
+        })
+    }
+
+    async fn settle() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn drain(rx: &mut mpsc::Receiver<Egress>) -> Vec<ServerMessage> {
+        let mut out = Vec::new();
+        while let Ok(egress) = rx.try_recv() {
+            if let Egress::Reliable(bytes) = egress {
+                if let Some(msg) = decode_reliable(&bytes) {
+                    out.push(msg);
+                }
+            }
+        }
+        out
+    }
+
+    /// Stall pętli rozjeżdżał stempel wejścia z chwilą kroku: `now_ms` czytany
+    /// przed `select!` postarzał komendę o cały czas przerwy, a krok mierzył
+    /// ten stempel świeżym zegarem. Efektem była fala rozłączeń wszystkich
+    /// grających naraz — mimo że klienci przez całą przerwę wysyłali wejścia.
+    #[tokio::test(start_paused = true)]
+    async fn stall_petli_nie_rozlacza_grajacych() {
+        let (clock, reader) = test_clock();
+        let (tx, rx) = mpsc::channel(HUB_QUEUE_CAPACITY);
+        let (egress_a, mut rx_a) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
+        let (egress_b, mut rx_b) = mpsc::channel(EGRESS_QUEUE_CAPACITY);
+        // Ticker odzywa się wyłącznie na jawne `advance` — krok huba ma paść
+        // dokładnie tam, gdzie chce test.
+        let ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+        let hub = tokio::spawn(Hub::run_with(
+            ServerOptions::from_map(|_| None).unwrap(),
+            rx,
+            ticker,
+            reader,
+        ));
+
+        let hello = |id: u64| HubCommand::Reliable {
+            id,
+            bytes: encode_client(&ClientMessage::Hello {
+                version: PROTOCOL_VERSION,
+                token: None,
+            }),
+        };
+        tx.send(HubCommand::Connect {
+            id: 1,
+            egress: egress_a,
+        })
+        .await
+        .unwrap();
+        tx.send(hello(1)).await.unwrap();
+        tx.send(HubCommand::Reliable {
+            id: 1,
+            bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+        })
+        .await
+        .unwrap();
+        settle().await;
+        let code = room_code_from(&drain(&mut rx_a));
+
+        tx.send(HubCommand::Connect {
+            id: 2,
+            egress: egress_b,
+        })
+        .await
+        .unwrap();
+        tx.send(hello(2)).await.unwrap();
+        tx.send(HubCommand::Reliable {
+            id: 2,
+            bytes: encode_client(&ClientMessage::JoinRoom { code }),
+        })
+        .await
+        .unwrap();
+        tx.send(HubCommand::Reliable {
+            id: 1,
+            bytes: encode_client(&ClientMessage::Start),
+        })
+        .await
+        .unwrap();
+        settle().await;
+        let _ = (drain(&mut rx_a), drain(&mut rx_b));
+
+        // Pętla stoi 3,5 s. Obaj klienci przez ten czas wysyłają wejścia —
+        // komendy czekają w kolejce, a nie w przeszłości.
+        clock.store(3_500, std::sync::atomic::Ordering::SeqCst);
+        let input =
+            tank_core::proto::input::encode_input(&tank_core::proto::input::InputDatagram {
+                tick: 0,
+                frames: [tank_core::proto::input::InputFrame::default();
+                    tank_core::proto::input::REDUNDANCY],
+            });
+        for id in [1, 2] {
+            tx.send(HubCommand::Datagram {
+                id,
+                bytes: input.clone(),
+            })
+            .await
+            .unwrap();
+        }
+        settle().await;
+
+        tokio::time::advance(std::time::Duration::from_secs(3_601)).await;
+        settle().await;
+
+        for (label, egress) in [("host", &mut rx_a), ("gość", &mut rx_b)] {
+            let disconnects = drain(egress)
+                .iter()
+                .filter(|m| {
+                    matches!(
+                        m,
+                        ServerMessage::Peer {
+                            event: PeerEvent::Disconnected,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(
+                disconnects, 0,
+                "stall pętli rozłączył grających — zobaczył to {label}"
+            );
+        }
+        hub.abort();
     }
 
     /// Po stallu ticker nie może odtwarzać zaległych kroków: seria ticków
