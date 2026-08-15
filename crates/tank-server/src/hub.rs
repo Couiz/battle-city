@@ -503,7 +503,7 @@ impl Hub {
         let codes: Vec<RoomCode> = self.rooms.keys().copied().collect();
         for code in codes {
             let (out, silent, freed) = if let Some(room) = self.rooms.get_mut(&code) {
-                let out = room.step(now_ms);
+                let mut out = room.step(now_ms);
                 // Rejestr liczy rezerwacje osobno od pokoju. W lobby nikt nie
                 // czeka na spóźnialskiego, więc miejsce wraca do puli — inaczej
                 // pokój widzi jednego gracza, a rejestr dwóch i nikt nie wejdzie.
@@ -511,6 +511,12 @@ impl Hub {
                 let freed = if room.phase() == RoomPhase::Lobby {
                     for slot in &freed {
                         room.release_slot(*slot);
+                    }
+                    // Zwolnienie slotu zmienia obsadzenie pokoju. Bez tego
+                    // odświeżenia host zostaje na ekranie peer-gone, z którego
+                    // w lobby nie ma wyjścia: ContinueSolo daje BadRequest.
+                    if !freed.is_empty() {
+                        out.extend(room.room_updates());
                     }
                     freed
                 } else {
@@ -1730,6 +1736,61 @@ mod tests {
             hub.rooms.get(&code).unwrap().phase(),
             crate::room::RoomPhase::Playing
         ));
+    }
+
+    /// Po wygaśnięciu karencji w lobby slot wraca do puli, ale host widział
+    /// dalej ekran peer-gone. ContinueSolo dawało tam BadRequest (pokój jest w
+    /// Lobby), więc host zostawał bez wyjścia poza opuszczeniem pokoju.
+    #[test]
+    fn wygasla_karencja_w_lobby_melduje_hostowi_pojedyncze_obsadzenie() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut host = connect(&mut hub, 1, 0);
+        let _ = receive(&mut host);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code_bytes = room_code_from(&receive(&mut host));
+        let mut guest = connect(&mut hub, 2, 0);
+        let _ = receive(&mut guest);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            0,
+        );
+        let _ = receive(&mut host);
+        hub.handle(HubCommand::Disconnect { id: 2 }, 0);
+        let _ = receive(&mut host);
+
+        hub.step(60_000);
+
+        let msgs = receive(&mut host);
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Peer {
+                    slot: 1,
+                    event: PeerEvent::Gone
+                }
+            )),
+            "host nie dostał informacji o wygaśnięciu karencji"
+        );
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Room {
+                    slot: 0,
+                    peers: 1,
+                    ..
+                }
+            )),
+            "host nie dostał odświeżonego stanu pokoju po zwolnieniu slotu"
+        );
     }
 
     #[test]
