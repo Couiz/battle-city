@@ -83,7 +83,13 @@ export function createPredictionController({
       }
 
       const errorPx = distance(checkpoint.tank, authoritative);
-      if (errorPx <= EPSILON_PX) return { corrected: false, errorPx };
+      if (errorPx <= EPSILON_PX) {
+        // Trafna predykcja też potrzebuje migawki: tarczy ani poziomu czołgu
+        // nie da się wyprowadzić z wejść gracza, a flagi w rdzeniu żyją tylko
+        // dwa ticki. Odświeżenie nie rusza pozycji, ticku ani historii.
+        core.refreshFlags(authoritative);
+        return { corrected: false, errorPx };
+      }
 
       const pending = pendingOffset();
       const before = core.view().tank;

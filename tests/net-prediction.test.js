@@ -36,6 +36,7 @@ class FakePredictionCore {
     this.resetCalls = [];
     this.clearPlayerCalls = [];
     this.stepCalls = [];
+    this.refreshFlagsCalls = [];
     this.setCellsCalls = [];
     this.freed = false;
   }
@@ -63,6 +64,11 @@ class FakePredictionCore {
       }
     }
     this.tickValue += 1;
+  }
+
+  refreshFlags(snapshotTank) {
+    this.refreshFlagsCalls.push(snapshotTank);
+    if (this.tankState) this.tankState = { ...this.tankState, shielded: snapshotTank.shielded };
   }
 
   setCells(cells) {
@@ -224,6 +230,18 @@ test('nakładające się korekty nie robią skoku obrazu', () => {
   }
 });
 
+test('zgodny checkpoint odświeża flagi bez resetu pozycji', () => {
+  const core = new FakePredictionCore(tank(10));
+  const prediction = createPredictionController({ core });
+  prediction.start(5, tank(10));
+  prediction.tick(6, { dir: 1, shoot: false }, []);
+  const authoritative = { ...tank(11), shielded: true };
+  assert.equal(prediction.reconcile({ tick: 6, localTank: authoritative }).corrected, false);
+  assert.deepEqual(core.refreshFlagsCalls, [authoritative]);
+  assert.equal(core.resetCalls.length, 1);
+  assert.equal(core.stepCalls.length, 1);
+});
+
 test('teren i zwolnienie idą prosto do rdzenia', () => {
   const core = new FakePredictionCore(tank(0));
   const prediction = createPredictionController({ core });
@@ -279,6 +297,23 @@ test('PredictionCore odrzuca kierunek spoza zakresu i złą planszę', () => {
   assert.throws(() => core.step(4, false, []), /kierunek spoza zakresu 0\.\.3/);
   assert.throws(() => core.reset(0, { id: 1 }, false), /./);
   core.free();
+});
+
+test('seria zgodnych migawek utrzymuje tarczę na prawdziwym rdzeniu', () => {
+  const core = new PredictionCore(new Uint8Array(676), 1);
+  const prediction = createPredictionController({ core });
+  const shielded = { ...tank(64, 64), shielded: true };
+  prediction.start(100, shielded);
+  // Tarcza po odrodzeniu trwa 192 ticki, a flaga w rdzeniu tylko dwa —
+  // trzyma ją wyłącznie odświeżanie przy trafnej predykcji.
+  for (let t = 101; t <= 120; t += 1) {
+    prediction.tick(t, { dir: -1, shoot: false }, []);
+    assert.equal(prediction.reconcile({ tick: t, localTank: shielded }).corrected, false);
+  }
+  const view = prediction.view();
+  assert.equal(view.tank.shielded, true);
+  assert.equal(view.tank.x, 64);
+  prediction.clear();
 });
 
 test('kontroler predykcji działa na prawdziwym rdzeniu', () => {
