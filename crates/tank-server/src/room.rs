@@ -148,6 +148,9 @@ pub struct Room {
     /// Kto wstrzymał grę — wracający w karencji musi zobaczyć autora pauzy,
     /// a nie siebie.
     pause_by: Option<u8>,
+    /// Sloty, którym karencja właśnie wygasła. Pokój nie zna rejestru, więc
+    /// zwolnienie miejsca w puli należy do huba.
+    newly_gone: Vec<u8>,
     inputs: [InputBuffer; MAX_SLOTS],
     created_at_ms: u64,
     cleared_sent: bool,
@@ -176,6 +179,7 @@ impl Room {
             abandoned: [false; MAX_SLOTS],
             grace_ms,
             pause_by: None,
+            newly_gone: Vec::new(),
             inputs: [InputBuffer::new(), InputBuffer::new()],
             created_at_ms: now_ms,
             cleared_sent: false,
@@ -522,6 +526,27 @@ impl Room {
         }
     }
 
+    /// Sloty, którym karencja wygasła od ostatniego wywołania. Każdy slot
+    /// zgłaszany jest dokładnie raz.
+    pub fn take_newly_gone(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.newly_gone)
+    }
+
+    /// Oddaje slot do puli — po wygaśnięciu karencji w lobby miejsce ma być
+    /// znów wolne dla kogokolwiek, kto wpisze kod pokoju.
+    pub fn release_slot(&mut self, slot: u8) {
+        let index = usize::from(slot);
+        if index >= MAX_SLOTS {
+            return;
+        }
+        self.attached[index] = false;
+        self.ever_attached[index] = false;
+        self.disconnected_at[index] = None;
+        self.gone_sent[index] = false;
+        self.abandoned[index] = false;
+        self.inputs[index] = InputBuffer::new();
+    }
+
     pub fn everyone_gone(&self, now_ms: u64, grace_ms: u64) -> bool {
         (0..MAX_SLOTS).all(|slot| {
             !self.ever_attached[slot]
@@ -642,6 +667,7 @@ impl Room {
                     .is_some_and(|since| now_ms.saturating_sub(since) >= self.grace_ms)
             {
                 self.gone_sent[index] = true;
+                self.newly_gone.push(slot);
                 out.push(Outbound::reliable(
                     Target::Except(slot),
                     &ServerMessage::Peer {
@@ -1692,6 +1718,27 @@ mod tests {
             })
             .expect("wracający gracz nie dostał pauzy");
         assert!(pause > full_state, "pauza musi iść po pełnym stanie");
+    }
+
+    #[test]
+    fn wygasla_karencja_raportowana_jest_raz() {
+        let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
+        let mut r = Room::new(code, 0, 1, 0, 60_000);
+        r.attach(0, 0);
+        r.attach(1, 0);
+        r.mark_disconnected(1, 0);
+
+        r.step(59_999);
+        assert!(
+            r.take_newly_gone().is_empty(),
+            "slot zgłoszony przed końcem karencji"
+        );
+        r.step(60_000);
+        assert_eq!(r.take_newly_gone(), vec![1]);
+        assert!(
+            r.take_newly_gone().is_empty(),
+            "ten sam slot zgłoszony dwa razy"
+        );
     }
 
     #[test]

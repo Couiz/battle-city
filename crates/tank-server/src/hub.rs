@@ -501,8 +501,20 @@ impl Hub {
     pub fn step(&mut self, now_ms: u64) {
         let codes: Vec<RoomCode> = self.rooms.keys().copied().collect();
         for code in codes {
-            let (out, silent) = if let Some(room) = self.rooms.get_mut(&code) {
+            let (out, silent, freed) = if let Some(room) = self.rooms.get_mut(&code) {
                 let out = room.step(now_ms);
+                // Rejestr liczy rezerwacje osobno od pokoju. W lobby nikt nie
+                // czeka na spóźnialskiego, więc miejsce wraca do puli — inaczej
+                // pokój widzi jednego gracza, a rejestr dwóch i nikt nie wejdzie.
+                let freed: Vec<u8> = room.take_newly_gone();
+                let freed = if room.phase() == RoomPhase::Lobby {
+                    for slot in &freed {
+                        room.release_slot(*slot);
+                    }
+                    freed
+                } else {
+                    Vec::new()
+                };
                 let silent = self
                     .seats
                     .get(&code)
@@ -514,12 +526,15 @@ impl Hub {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                (out, silent)
+                (out, silent, freed)
             } else {
-                (Vec::new(), Vec::new())
+                (Vec::new(), Vec::new(), Vec::new())
             };
             if !out.is_empty() {
                 self.dispatch(code, out);
+            }
+            for slot in freed {
+                self.registry.leave(code, slot);
             }
             for id in silent {
                 if let Some(session) = self.sessions.get_mut(&id) {
@@ -1575,6 +1590,67 @@ mod tests {
             3_001,
         );
         hub.step(3_001);
+        assert!(matches!(
+            hub.rooms.get(&code).unwrap().phase(),
+            crate::room::RoomPhase::Playing
+        ));
+    }
+
+    #[test]
+    /// W lobby rejestr trzymał rezerwację slotu w nieskończoność: pokój widział
+    /// jednego gracza (więc Start dawał BadRequest), a rejestr dwóch (więc każdy
+    /// nowy dostawał RoomFull). Pokój zakleszczał się do wyjścia założyciela.
+    #[test]
+    fn wygasla_karencja_w_lobby_oddaje_slot_nowemu_graczowi() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut host = connect(&mut hub, 1, 0);
+        let _ = receive(&mut host);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::CreateRoom { stage_index: 0 }),
+            },
+            0,
+        );
+        let code_bytes = room_code_from(&receive(&mut host));
+        let code = RoomCode::parse(&code_bytes).unwrap();
+        let mut guest = connect(&mut hub, 2, 0);
+        let _ = receive(&mut guest);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 2,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            0,
+        );
+        let _ = (receive(&mut host), receive(&mut guest));
+
+        hub.handle(HubCommand::Disconnect { id: 2 }, 0);
+        hub.step(60_000);
+
+        let mut newcomer = connect(&mut hub, 3, 60_000);
+        let _ = receive(&mut newcomer);
+        hub.handle(
+            HubCommand::Reliable {
+                id: 3,
+                bytes: encode_client(&ClientMessage::JoinRoom { code: code_bytes }),
+            },
+            60_000,
+        );
+        assert!(
+            receive(&mut newcomer)
+                .iter()
+                .any(|m| matches!(m, ServerMessage::Room { peers: 2, .. })),
+            "zwolniony slot nie wrócił do puli"
+        );
+
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::Start),
+            },
+            60_000,
+        );
         assert!(matches!(
             hub.rooms.get(&code).unwrap().phase(),
             crate::room::RoomPhase::Playing
