@@ -45,6 +45,10 @@ pub const RESPAWN_DELAY_MS: f64 = 1000.0;
 pub const ARMOR_HITS: i32 = 4;
 pub const CLOCK_FREEZE_MS: f64 = 640.0 * TICK_MS;
 pub const SHOVEL_MS: f64 = 1280.0 * TICK_MS;
+/// Paraliż partnera po bratobójczym trafieniu w co-opie. Oryginał zamraża
+/// trafionego gracza na kilka sekund; wobec braku pewnego źródła co do
+/// dokładnej liczby klatek przyjmujemy środek tego przedziału — 3 sekundy.
+pub const FRIENDLY_FREEZE_MS: f64 = 3000.0;
 
 pub const FLASHING_INDEXES: [usize; 3] = [4, 11, 18];
 pub const SPAWN_BLINK_MS: f64 = 1000.0;

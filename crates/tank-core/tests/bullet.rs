@@ -243,7 +243,7 @@ fn pocisk_trafia_w_czolg_przeciwnej_strony() {
 }
 
 #[test]
-fn pocisk_nie_trafia_w_czolg_wlasnej_strony_ani_we_wlasciciela() {
+fn pocisk_wroga_przelatuje_przez_wroga_i_wlasciciela() {
     let mut level = parse_level(&map_text(&[]), 1).unwrap();
     let enemy1 = create_tank(
         1,
@@ -265,6 +265,35 @@ fn pocisk_nie_trafia_w_czolg_wlasnej_strony_ani_we_wlasciciela() {
 
     let events = run_until_event(&mut bullets, 0, &mut level, &[enemy1, enemy2], 400);
     assert!(matches!(events[0], BulletEvent::Bounds));
+}
+
+#[test]
+fn pocisk_gracza_zatrzymuje_sie_na_partnerze_zdarzeniem_friendly() {
+    let mut level = parse_level(&map_text(&[]), 1).unwrap();
+    let player_a = create_tank(
+        1,
+        Side::Player,
+        Kind::Player,
+        4.0 * CELL,
+        4.0 * CELL,
+        Dir::Right,
+    );
+    let player_b = create_tank(
+        2,
+        Side::Player,
+        Kind::Player,
+        12.0 * CELL,
+        4.0 * CELL,
+        Dir::Left,
+    );
+    let mut bullets = vec![spawn_bullet_for(&player_a)];
+
+    let events = run_until_event(&mut bullets, 0, &mut level, &[player_a, player_b], 400);
+    assert!(
+        matches!(events[0], BulletEvent::FriendlyTank { tank_id: 2 }),
+        "bratobójcze trafienie ma własne zdarzenie: {events:?}"
+    );
+    assert!(bullets[0].dead);
 }
 
 #[test]

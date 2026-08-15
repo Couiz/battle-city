@@ -1,10 +1,12 @@
+use tank_core::bullet::spawn_bullet_for;
 use tank_core::collision::rects_overlap;
 use tank_core::constants::{
-    ARMOR_HITS, CELL, KILL_POINTS_BASIC, KILL_POINTS_FAST, KILL_POINTS_POWER, MAX_TIER,
-    PLAYER_LIVES, PLAYER_SPAWN, SHIELD_MS, SPAWN_SHIELD_MS, TICK_MS,
+    ARMOR_HITS, CELL, FRIENDLY_FREEZE_MS, KILL_POINTS_BASIC, KILL_POINTS_FAST, KILL_POINTS_POWER,
+    MAX_TIER, PLAYER_LIVES, PLAYER_SPAWN, SHIELD_MS, SPAWN_SHIELD_MS, TANK_PX, TICK_MS,
 };
 use tank_core::game::{
-    can_shoot, create_game_state, hit_tank, respawn_player, shoot, tick, EffectKind,
+    can_shoot, create_coop_game_state, create_game_state, hit_tank, player_tank, respawn_player,
+    shoot, tick, EffectKind, GameState,
 };
 use tank_core::geom::Dir;
 use tank_core::tank::{
@@ -199,6 +201,53 @@ fn player_with_no_lives_does_not_respawn() {
     assert_eq!(state.players[0].lives, 0);
     respawn_player(&mut state, 0);
     assert!(state.tanks[0].dead);
+}
+
+/// Co-op z graczem A wycelowanym w partnera B, bez tarcz startowych i bez
+/// spawnów wrogów — pocisk A nakrywa B w pierwszym kroku ticku.
+fn coop_state_with_bullet_at_partner() -> GameState {
+    let mut state = create_coop_game_state(0, 1, 2);
+    state.spawner.cooldown_ms = f64::MAX;
+    for tank in &mut state.tanks {
+        tank.shield_ms = 0.0;
+    }
+    state.tanks[0].rect.x = 4.0 * CELL;
+    state.tanks[0].rect.y = 8.0 * CELL;
+    state.tanks[0].dir = Dir::Right;
+    state.tanks[1].rect.x = 4.0 * CELL + TANK_PX;
+    state.tanks[1].rect.y = 8.0 * CELL;
+    state.bullets.push(spawn_bullet_for(&state.tanks[0]));
+    state
+}
+
+#[test]
+fn friendly_fire_freezes_partner_without_costing_life_or_tier() {
+    let mut state = coop_state_with_bullet_at_partner();
+    tick(&mut state, TICK_MS);
+
+    let partner = player_tank(&state, 1).unwrap();
+    assert!(!partner.dead, "partner ma przeżyć bratobójcze trafienie");
+    assert_eq!(partner.frozen_ms, FRIENDLY_FREEZE_MS);
+    assert_eq!(partner.tier, 0);
+    assert_eq!(state.players[1].lives, PLAYER_LIVES);
+    assert!(state.bullets.is_empty(), "pocisk ginie na partnerze");
+    // Efekt i dźwięk idą tą samą drogą co każde niezabójcze trafienie.
+    assert!(state
+        .effects
+        .iter()
+        .any(|effect| effect.kind == EffectKind::Boom));
+    assert!(state.sounds.contains(&"hit-steel"));
+}
+
+#[test]
+fn shielded_partner_is_not_frozen_by_friendly_fire() {
+    let mut state = coop_state_with_bullet_at_partner();
+    give_shield(&mut state.tanks[1], SHIELD_MS);
+    tick(&mut state, TICK_MS);
+
+    let partner = player_tank(&state, 1).unwrap();
+    assert_eq!(partner.frozen_ms, 0.0, "hełm chroni też przed paraliżem");
+    assert!(state.bullets.is_empty(), "pocisk i tak ginie na partnerze");
 }
 
 #[test]

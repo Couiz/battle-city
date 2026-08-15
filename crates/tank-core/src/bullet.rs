@@ -20,6 +20,9 @@ pub enum BulletEvent {
     Bounds,
     BulletClash,
     Tank { tank_id: u32 },
+    /// Pocisk gracza w czołg drugiego gracza — jak w oryginale trafiony
+    /// partner nie ginie, tylko zostaje sparaliżowany.
+    FriendlyTank { tank_id: u32 },
     Eagle,
     Brick { cells: Vec<(i32, i32)> },
     Steel,
@@ -109,15 +112,23 @@ pub fn update_bullet(
 
         let owner_id = bullets[bi].owner_id;
         let side = bullets[bi].side;
+        // Pocisk gracza zatrzymuje się też na czołgu partnera (jak w
+        // oryginalnym co-opie); pociski wrogów przelatują przez inne wrogi.
+        // W solo gałąź partnerska jest nieosiągalna — jedyny czołg gracza to
+        // właściciel pocisku, wykluczony po `owner_id`.
         let target = tanks.iter().find(|tank| {
             !tank.dead
                 && tank.id != owner_id
-                && tank.side != side
+                && (tank.side != side || side == Side::Player)
                 && rects_overlap(&rect, &tank.rect)
         });
         if let Some(tank) = target {
             bullets[bi].dead = true;
-            events.push(BulletEvent::Tank { tank_id: tank.id });
+            events.push(if tank.side == side {
+                BulletEvent::FriendlyTank { tank_id: tank.id }
+            } else {
+                BulletEvent::Tank { tank_id: tank.id }
+            });
             break;
         }
 

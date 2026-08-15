@@ -1,8 +1,9 @@
 use crate::bullet::{spawn_bullet_for, update_bullet, Bullet, BulletEvent};
 use crate::collision::rects_overlap;
 use crate::constants::{
-    CELL, KILL_POINTS_ARMOR, KILL_POINTS_BASIC, KILL_POINTS_FAST, KILL_POINTS_POWER, PLAYER_LIVES,
-    PLAYER_SPAWNS, RESPAWN_DELAY_MS, SCORE_POPUP_MS, SPAWN_SHIELD_MS, STAGE_COUNT, TANK_PX,
+    CELL, FRIENDLY_FREEZE_MS, KILL_POINTS_ARMOR, KILL_POINTS_BASIC, KILL_POINTS_FAST,
+    KILL_POINTS_POWER, PLAYER_LIVES, PLAYER_SPAWNS, RESPAWN_DELAY_MS, SCORE_POPUP_MS,
+    SPAWN_SHIELD_MS, STAGE_COUNT, TANK_PX,
 };
 use crate::enemy_ai::{create_spawner, remaining_enemies, try_spawn, update_enemy_ai, Spawner};
 use crate::geom::{Dir, Rect};
@@ -467,6 +468,27 @@ fn apply_bullet_event(
                     state.sounds.push("hit-steel");
                 }
             }
+        }
+        BulletEvent::FriendlyTank { tank_id } => {
+            // Bratobójczy strzał jak w oryginale: partner nie traci życia ani
+            // poziomu, tylko zamiera; mruganie po odrodzeniu i tarcza chronią
+            // przed paraliżem tak samo, jak chronią przed zwykłym trafieniem.
+            // Predykcja klienta nie rozstrzyga trafień, więc do potwierdzenia
+            // migawką predykowany pocisk wizualnie przelatuje przez partnera —
+            // to akceptowalny koszt netcode'u.
+            if let Some(tank) = state.tanks.iter_mut().find(|tank| tank.id == tank_id) {
+                if !tank.dead && tank.spawn_blink_ms <= 0.0 && !is_shielded(tank) {
+                    tank.frozen_ms = FRIENDLY_FREEZE_MS;
+                }
+            }
+            state.effects.push(Effect {
+                kind: EffectKind::Boom,
+                value: 0,
+                x: bullet_rect.x - 6.0,
+                y: bullet_rect.y - 6.0,
+                ms_left: 150.0,
+            });
+            state.sounds.push("hit-steel");
         }
     }
 }
