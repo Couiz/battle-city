@@ -2187,7 +2187,11 @@ mod tests {
         let mut r = room_in_play();
         r.state_mut().unwrap().eagle_alive = false;
         r.step(0);
-        assert_eq!(r.phase(), RoomPhase::GameOver, "fixture nie dotarł do końca gry");
+        assert_eq!(
+            r.phase(),
+            RoomPhase::GameOver,
+            "fixture nie dotarł do końca gry"
+        );
         r.mark_disconnected(1, 10);
         r.mark_disconnected(0, 20);
         r.step(60_010);

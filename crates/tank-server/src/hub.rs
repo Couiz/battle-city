@@ -944,9 +944,7 @@ mod tests {
 
             let returned = receive(&mut back);
             assert!(
-                returned
-                    .iter()
-                    .any(|m| matches!(m, ServerMessage::Full(_))),
+                returned.iter().any(|m| matches!(m, ServerMessage::Full(_))),
                 "wracający na slot {returning} nie dostał pełnego stanu"
             );
             assert!(
@@ -1793,7 +1791,8 @@ mod tests {
     }
 
     fn opts_z_krotkim_limitem_posadzonych() -> ServerOptions {
-        ServerOptions::from_map(|k| (k == "TANK_SEATED_IDLE_TTL_MS").then(|| "1000".into())).unwrap()
+        ServerOptions::from_map(|k| (k == "TANK_SEATED_IDLE_TTL_MS").then(|| "1000".into()))
+            .unwrap()
     }
 
     /// Samo zamknięcie transportu nie wystarczy: token i rezerwacja przeżywają,
