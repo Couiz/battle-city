@@ -153,6 +153,10 @@ export function createMultiplayerSession({
     switch (message.type) {
       case 'welcome':
         if (message.version !== codec.protocolVersion) {
+          // Token starego protokołu jest bezużyteczny: rejoin skończyłby się
+          // kolejnym VersionMismatch, a gracz i tak musi odświeżyć stronę.
+          token = null;
+          sessionStore.removeItem(TOKEN_KEY);
           publish({ kind: 'error', message: ERROR_TEXT[3] });
           break;
         }

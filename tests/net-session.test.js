@@ -361,12 +361,21 @@ test('welcome zapisuje token wyłącznie w sessionStorage', async () => {
   assert.equal(store.getItem(TOKEN_KEY), JSON.stringify([1, 2, 3, 4]));
 });
 
-test('welcome ze złą wersją protokołu to błąd aktualizacji, token leci do kosza', async () => {
+test('welcome ze złą wersją protokołu to błąd aktualizacji, zapisany token leci do kosza', async () => {
   const { session, transport, store } = fixture();
   await session.connect();
+  // Najpierw poprawny welcome MUSI zapisać token — dopiero wtedy asercja
+  // o kasowaniu ma prawdziwe pokrycie.
+  transport.emit('reliable', welcome());
+  assert.equal(store.getItem(TOKEN_KEY), JSON.stringify([1, 2, 3, 4]));
   transport.emit('reliable', welcome({ version: 2 }));
   assert.deepEqual(session.status(), { kind: 'error', message: 'ZAKTUALIZUJ GRE ODSWIEZ STRONE' });
+  // Token starego protokołu jest bezużyteczny — gracz i tak musi odświeżyć
+  // stronę, a rejoin nim skończyłby się kolejnym VersionMismatch.
   assert.equal(store.getItem(TOKEN_KEY), null);
+  // Z pamięci też znika: zerwanie łącza po tym błędzie nie próbuje reconnectu.
+  transport.emit('closed');
+  assert.equal(session.status().kind, 'error');
 });
 
 test('room publikuje lobby tylko przed pierwszym stanem gry', async () => {
