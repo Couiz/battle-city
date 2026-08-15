@@ -158,7 +158,7 @@ pub struct Room {
     shadow_cells: Vec<u8>,
     shadow_eagle: bool,
     shadow_powerups: Vec<(u8, u16, u16)>,
-    shadow_fx: Vec<(u8, u32, u16, u16)>,
+    shadow_fx: Vec<FxKey>,
     sent_stats: [Option<PlayerStats>; MAX_SLOTS],
 }
 
@@ -830,16 +830,28 @@ impl Room {
         }
         self.shadow_powerups = current;
 
-        // Efekty (różnica multizbiorów) i dźwięki (rdzeń czyści je co tick)
+        // Efekty (różnica multizbiorów) i dźwięki (rdzeń czyści je co tick).
+        // Sam rodzaj i pozycja nie wystarczą za tożsamość: ostrzał tego samego
+        // muru zapala wybuch dokładnie tam, gdzie gaśnie poprzedni, i licznik
+        // się nie zmienia. Rdzeń skraca każdy efekt o TICK_MS na krok, więc
+        // stan sprzed ticku przeliczamy na ten tick i dopiero wtedy parujemy.
         let current_fx = fx_keys(state);
-        let mut remaining = self.shadow_fx.clone();
+        let mut remaining: Vec<FxKey> = self
+            .shadow_fx
+            .iter()
+            .map(|key| FxKey {
+                ms_left: key.ms_left - TICK_MS,
+                ..*key
+            })
+            .filter(|key| key.ms_left > 0.0)
+            .collect();
         let mut added = Vec::new();
         for k in &current_fx {
             match remaining.iter().position(|p| p == k) {
                 Some(i) => {
                     remaining.remove(i);
                 }
-                None => added.push(*k),
+                None => added.push(k.effect),
             }
         }
         self.shadow_fx = current_fx;
@@ -984,11 +996,22 @@ fn powerup_keys(state: &GameState) -> Vec<(u8, u16, u16)> {
         .collect()
 }
 
-fn fx_keys(state: &GameState) -> Vec<(u8, u32, u16, u16)> {
+/// Efekt widziany przez różnicowanie. `effect` jedzie na drut, `ms_left`
+/// odróżnia dwie identycznie wyglądające instancje w tym samym miejscu.
+#[derive(Clone, Copy, PartialEq)]
+struct FxKey {
+    effect: (u8, u32, u16, u16),
+    ms_left: f64,
+}
+
+fn fx_keys(state: &GameState) -> Vec<FxKey> {
     state
         .effects
         .iter()
-        .map(|e| (e.kind as u8, e.value, quantize_pos(e.x), quantize_pos(e.y)))
+        .map(|e| FxKey {
+            effect: (e.kind as u8, e.value, quantize_pos(e.x), quantize_pos(e.y)),
+            ms_left: e.ms_left,
+        })
         .collect()
 }
 
@@ -1367,6 +1390,46 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    /// Liczy zgłoszenia jednego efektu we wszystkich pakietach Fx.
+    fn fx_hits(out: &[Outbound], wanted: (u8, u32, u16, u16)) -> usize {
+        out.iter()
+            .filter_map(|o| match decode_server(&o.bytes) {
+                Ok(ServerMessage::Fx { effects, .. }) => Some(effects),
+                _ => None,
+            })
+            .flatten()
+            .filter(|e| *e == wanted)
+            .count()
+    }
+
+    #[test]
+    fn kolejne_wybuchy_w_tym_samym_miejscu_zglaszane_sa_kazdy_z_osobna() {
+        let mut r = room_in_play();
+        r.step(0);
+        let (x, y) = (40.0, 40.0);
+        let wanted = (0u8, 0u32, quantize_pos(x), quantize_pos(y));
+
+        // Kolejny wybuch zapala się w tym samym kroku, w którym gaśnie
+        // poprzedni: licznik efektów w stanie ani drgnie, a klucz jest ten sam.
+        let rounds = 10;
+        let hold = 8;
+        let mut hits = 0;
+        for _ in 0..rounds {
+            r.state_mut().unwrap().effects.push(game::Effect {
+                kind: game::EffectKind::Boom,
+                value: 0,
+                x,
+                y,
+                ms_left: 150.0,
+            });
+            for _ in 0..hold {
+                hits += fx_hits(&r.step(0), wanted);
+            }
+        }
+
+        assert_eq!(hits, rounds, "różnicowanie zgubiło świeże wybuchy");
     }
 
     #[test]
