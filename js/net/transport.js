@@ -3,48 +3,79 @@
 // przetestować bez przeglądarki. Transport nie interpretuje treści wiadomości —
 // oddaje to, co zwrócił kodek, jako zdarzenia.
 //
-// Zdarzenia: `reliable`, `snapshot`, `droppedDatagram`, `closed`, `error`.
+// Zdarzenia: `reliable`, `snapshot`, `droppedDatagram`, `closed`, `error`,
+// `listenerError`.
+//
+// Każde połączenie dostaje własną epokę. Wszystko, co żyje dłużej niż sesja
+// (pompy odczytu, obietnica `closed`), przepuszcza zdarzenie tylko wtedy, gdy
+// jego epoka jest wciąż bieżąca — inaczej reconnect potrafiłby wystrzelić
+// `closed` ze starej sesji w twarz świeżemu połączeniu.
 
 export function createTransport({ url, certificateHash, createWebTransport, codec }) {
   const listeners = new Map();
+  let sessionEpoch = 0;
   let session;
   let reliableWriter;
   let datagramWriter;
-  let stopped = false;
 
+  // Wyjątek słuchacza to bug konsumenta, nie błąd protokołu — nie wolno mu ani
+  // ubić pompy, ani podszyć się pod `error`/`droppedDatagram`. Zgłaszamy go
+  // osobno; wyjątek ze słuchacza `listenerError` nie ma już gdzie pójść.
   const emit = (type, value) => {
-    for (const listener of listeners.get(type) ?? []) listener(value);
+    for (const listener of listeners.get(type) ?? []) {
+      try {
+        listener(value);
+      } catch (error) {
+        if (type !== 'listenerError') emit('listenerError', { type, error });
+      }
+    }
+  };
+
+  /** Zamyka bieżącą sesję i unieważnia jej epokę. */
+  const closeSession = (reason) => {
+    sessionEpoch += 1;
+    reliableWriter?.releaseLock();
+    datagramWriter?.releaseLock();
+    session?.close({ closeCode: 0, reason });
+    reliableWriter = undefined;
+    datagramWriter = undefined;
+    session = undefined;
   };
 
   // Błąd kodeka na kanale niezawodnym jest fatalny: czytnik ramek jest po nim
   // zatruty, więc przerywamy pompę i zgłaszamy `error` zamiast czytać dalej.
-  async function pumpReliable(reader) {
+  async function pumpReliable(reader, epoch) {
+    const alive = () => epoch === sessionEpoch;
     try {
-      while (!stopped) {
+      while (alive()) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || !alive()) break;
         for (const message of codec.pushReliable(value)) emit('reliable', message);
       }
     } catch (error) {
-      if (!stopped) emit('error', error);
+      if (alive()) emit('error', error);
     }
   }
 
   // Datagramy są zawodne z definicji: zniekształcona migawka leci do kosza
   // jako `droppedDatagram`, a pompa czyta dalej.
-  async function pumpDatagrams(reader) {
+  async function pumpDatagrams(reader, epoch) {
+    const alive = () => epoch === sessionEpoch;
     try {
-      while (!stopped) {
+      while (alive()) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || !alive()) break;
+        let snapshot;
         try {
-          emit('snapshot', codec.decodeSnapshot(value));
+          snapshot = codec.decodeSnapshot(value);
         } catch (error) {
           emit('droppedDatagram', error);
+          continue;
         }
+        emit('snapshot', snapshot);
       }
     } catch (error) {
-      if (!stopped) emit('error', error);
+      if (alive()) emit('error', error);
     }
   }
 
@@ -59,20 +90,28 @@ export function createTransport({ url, certificateHash, createWebTransport, code
 
     /** Nawiązuje sesję, otwiera kanał niezawodny i wysyła Hello. */
     async connect(token) {
-      stopped = false;
-      const options = certificateHash
+      closeSession('client reconnect');
+      const epoch = sessionEpoch;
+      // Sesję trzymamy też lokalnie: `close()` w trakcie łączenia zeruje pole
+      // modułowe, a my musimy dokończyć na własnej referencji i zawieść jawnie.
+      const current = createWebTransport(url, certificateHash
         ? { serverCertificateHashes: [{ algorithm: 'sha-256', value: certificateHash }] }
-        : undefined;
-      session = createWebTransport(url, options);
-      await session.ready;
-      const stream = await session.createBidirectionalStream();
+        : undefined);
+      session = current;
+      const abortIfStale = () => {
+        if (epoch !== sessionEpoch) throw new Error('transport zamknięty w trakcie łączenia');
+      };
+      await current.ready;
+      abortIfStale();
+      const stream = await current.createBidirectionalStream();
+      abortIfStale();
       reliableWriter = stream.writable.getWriter();
-      datagramWriter = session.datagrams.writable.getWriter();
-      void pumpReliable(stream.readable.getReader());
-      void pumpDatagrams(session.datagrams.readable.getReader());
-      session.closed
-        .then(() => { if (!stopped) emit('closed'); })
-        .catch((error) => { if (!stopped) emit('error', error); });
+      datagramWriter = current.datagrams.writable.getWriter();
+      void pumpReliable(stream.readable.getReader(), epoch);
+      void pumpDatagrams(current.datagrams.readable.getReader(), epoch);
+      current.closed
+        .then(() => { if (epoch === sessionEpoch) emit('closed'); })
+        .catch((error) => { if (epoch === sessionEpoch) emit('error', error); });
       await reliableWriter.write(codec.hello(token));
     },
 
@@ -90,13 +129,7 @@ export function createTransport({ url, certificateHash, createWebTransport, code
 
     /** Zamyka sesję po naszej stronie; dalsze zdarzenia są tłumione. */
     close() {
-      stopped = true;
-      reliableWriter?.releaseLock();
-      datagramWriter?.releaseLock();
-      session?.close({ closeCode: 0, reason: 'client leave' });
-      reliableWriter = undefined;
-      datagramWriter = undefined;
-      session = undefined;
+      closeSession('client leave');
     },
   };
 }

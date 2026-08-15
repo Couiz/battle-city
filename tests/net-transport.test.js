@@ -3,18 +3,26 @@ import assert from 'node:assert/strict';
 import { createTransport } from '../js/net/transport.js';
 import { FakeWebTransport } from './helpers/fake-webtransport.mjs';
 
-/** Buduje transport podpięty do świeżej atrapy sesji. */
-function setup(codecOverrides = {}) {
-  const fake = new FakeWebTransport();
+/**
+ * Buduje transport podpięty do atrap sesji. Kolejne wywołania `connect()`
+ * dostają kolejne atrapy z `sessions` — tak testujemy reconnect.
+ */
+function setup(codecOverrides = {}, sessionCount = 1) {
+  const sessions = Array.from({ length: sessionCount }, () => new FakeWebTransport());
+  const fake = sessions[0];
   const codec = fake.codec(codecOverrides);
   const options = [];
+  let next = 0;
   const transport = createTransport({
     url: 'https://localhost:4433',
     certificateHash: new Uint8Array(32),
-    createWebTransport: (url, opts) => { options.push([url, opts]); return fake; },
+    createWebTransport: (url, opts) => {
+      options.push([url, opts]);
+      return sessions[next++];
+    },
     codec,
   });
-  return { fake, codec, transport, options };
+  return { fake, sessions, codec, transport, options };
 }
 
 test('connect otwiera dokładnie jeden strumień bi i wysyła Hello', async () => {
@@ -164,6 +172,92 @@ test('on zwraca funkcję odsubskrybowania', async () => {
   fake.pushReliable(Uint8Array.of(2));
   await fake.flush();
   assert.equal(messages.length, 1);
+  transport.close();
+});
+
+test('reconnect po close nie emituje closed ze starej sesji', async () => {
+  const { sessions, transport } = setup({}, 2);
+  const events = [];
+  transport.on('closed', () => events.push('closed'));
+  transport.on('error', (value) => events.push(value));
+  await transport.connect(null);
+  transport.close();
+  await transport.connect(null);
+  await sessions[1].flush();
+  assert.deepEqual(events, [], 'obietnica closed starej sesji nie może ruszyć świeżej');
+  sessions[1].pushReliable(Uint8Array.of(1));
+  await sessions[1].flush();
+  assert.deepEqual(events, []);
+  transport.close();
+});
+
+test('drugi connect zamyka poprzednią sesję i ucisza jej pompy', async () => {
+  const { sessions, transport } = setup({}, 2);
+  const messages = [];
+  const events = [];
+  transport.on('reliable', (value) => messages.push(value));
+  transport.on('closed', () => events.push('closed'));
+  transport.on('error', (value) => events.push(value));
+  await transport.connect(null);
+  // Ramka w locie: dotarła przed reconnectem, pompa odczyta ją już po nim.
+  sessions[0].pushReliable(Uint8Array.of(9));
+  await transport.connect(null);
+  await sessions[0].flush();
+  assert.equal(sessions[0].closeCalls.length, 1, 'porzucona sesja musi zostać zamknięta');
+  assert.deepEqual(messages, [], 'martwa sesja nie może już nic emitować');
+  assert.deepEqual(events, [], 'zamknięcie porzuconej sesji to nie zdarzenie dla konsumenta');
+  sessions[1].pushReliable(Uint8Array.of(1));
+  await sessions[1].flush();
+  assert.deepEqual(messages, [{ type: 'test', bytes: [1] }]);
+  transport.close();
+});
+
+test('close w trakcie connect daje kontrolowany błąd, nie TypeError', async () => {
+  const { fake, transport } = setup();
+  let resolveReady;
+  fake.ready = new Promise((resolve) => { resolveReady = resolve; });
+  const pending = transport.connect(null);
+  transport.close();
+  resolveReady();
+  await assert.rejects(pending, /transport zamknięty w trakcie łączenia/);
+  assert.equal(fake.closeCalls.length, 1);
+});
+
+test('wyjątek słuchacza reliable nie ubija pompy ani nie udaje błędu protokołu', async () => {
+  const { fake, transport } = setup();
+  const seen = [];
+  const listenerErrors = [];
+  const errors = [];
+  transport.on('reliable', () => { throw new Error('bug konsumenta'); });
+  transport.on('reliable', (value) => seen.push(value));
+  transport.on('listenerError', (value) => listenerErrors.push(value));
+  transport.on('error', (value) => errors.push(value));
+  await transport.connect(null);
+  fake.pushReliable(Uint8Array.of(1));
+  await fake.flush();
+  fake.pushReliable(Uint8Array.of(2));
+  await fake.flush();
+  assert.equal(seen.length, 2, 'pompa reliable ma przeżyć wyjątek słuchacza');
+  assert.deepEqual(errors, [], 'błąd konsumenta to nie błąd protokołu');
+  assert.equal(listenerErrors.length, 2);
+  assert.equal(listenerErrors[0].type, 'reliable');
+  assert.match(listenerErrors[0].error.message, /bug konsumenta/);
+  transport.close();
+});
+
+test('wyjątek słuchacza snapshot nie liczy się jako droppedDatagram', async () => {
+  const { fake, transport } = setup();
+  const dropped = [];
+  const listenerErrors = [];
+  transport.on('snapshot', () => { throw new Error('bug konsumenta'); });
+  transport.on('droppedDatagram', (value) => dropped.push(value));
+  transport.on('listenerError', (value) => listenerErrors.push(value));
+  await transport.connect(null);
+  fake.pushDatagram(Uint8Array.of(0x02, 0, 0, 0, 3));
+  await fake.flush();
+  assert.deepEqual(dropped, []);
+  assert.equal(listenerErrors.length, 1);
+  assert.equal(listenerErrors[0].type, 'snapshot');
   transport.close();
 });
 
