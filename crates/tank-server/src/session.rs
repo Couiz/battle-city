@@ -1,7 +1,7 @@
 //! Jedna sesja WebTransport: pompa między połączeniem a hubem.
 //! Nie zna reguł gry — tylko przekłada bajty na komendy i z powrotem.
 
-use crate::hub::{Egress, HubCommand, EGRESS_QUEUE_CAPACITY};
+use crate::hub::{Egress, HubCommand, DATAGRAM_RATE_LIMIT, EGRESS_QUEUE_CAPACITY};
 use std::future::Future;
 use std::time::Duration;
 use tank_core::proto::messages::FrameReader;
@@ -98,9 +98,65 @@ async fn cleanup_session<F: Future>(
     io_with_timeout(finish).await.is_some()
 }
 
-fn try_forward_datagram(hub: &mpsc::Sender<HubCommand>, id: u64, bytes: Vec<u8>) -> bool {
+/// Budżet datagramów jednej sesji. Limit tempa huba jest sprawdzany dopiero
+/// PO wstawieniu komendy do globalnej kolejki, więc jej nie chroni: powódź z
+/// jednej sesji wypycha stamtąd komendy wszystkich pozostałych. Wiadro odcina
+/// nadmiar, zanim datagram w ogóle dotknie kolejki, a odrzucenia liczy —
+/// dotąd znikały bez śladu.
+struct DatagramBudget {
+    tokens: f64,
+    last_refill: Instant,
+    dropped_over_rate: u64,
+    dropped_queue_full: u64,
+}
+
+impl DatagramBudget {
+    fn new(now: Instant) -> Self {
+        Self {
+            tokens: f64::from(DATAGRAM_RATE_LIMIT),
+            last_refill: now,
+            dropped_over_rate: 0,
+            dropped_queue_full: 0,
+        }
+    }
+
+    /// Pobiera jeden token. `false` znaczy: datagram poza budżetem.
+    fn take(&mut self, now: Instant) -> bool {
+        let elapsed = now
+            .saturating_duration_since(self.last_refill)
+            .as_secs_f64();
+        self.last_refill = now;
+        // Zapas jest skończony: cisza nie kumuluje prawa do dowolnie długiej
+        // powodzi, bo pojemność wiadra równa się porcji na sekundę.
+        self.tokens = (self.tokens + elapsed * f64::from(DATAGRAM_RATE_LIMIT))
+            .min(f64::from(DATAGRAM_RATE_LIMIT));
+        if self.tokens < 1.0 {
+            self.dropped_over_rate += 1;
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
+}
+
+fn try_forward_datagram(
+    hub: &mpsc::Sender<HubCommand>,
+    id: u64,
+    bytes: Vec<u8>,
+    budget: &mut DatagramBudget,
+    now: Instant,
+) -> bool {
+    if !budget.take(now) {
+        // Nadmiar odrzucamy po cichu, tak jak robi to hub — zrywanie sesji
+        // karałoby klienta za skok tempa, którego mógł nie zawinić.
+        return true;
+    }
     match hub.try_send(HubCommand::Datagram { id, bytes }) {
-        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            budget.dropped_queue_full += 1;
+            true
+        }
         Err(mpsc::error::TrySendError::Closed(_)) => false,
     }
 }
@@ -136,6 +192,7 @@ pub async fn run_session(id: u64, connection: Connection, hub: mpsc::Sender<HubC
     let mut buf = vec![0u8; 4096];
     let mut emergency = false;
     let mut watchdog = ReliableWatchdog::new(Instant::now());
+    let mut budget = DatagramBudget::new(Instant::now());
 
     'session: loop {
         let reliable_deadline = watchdog.next_timeout();
@@ -198,7 +255,8 @@ pub async fn run_session(id: u64, connection: Connection, hub: mpsc::Sender<HubC
             // Wejście datagramowe.
             datagram = connection.receive_datagram() => match datagram {
                 Ok(datagram) => {
-                    if !try_forward_datagram(&hub, id, datagram.payload().to_vec()) {
+                    let payload = datagram.payload().to_vec();
+                    if !try_forward_datagram(&hub, id, payload, &mut budget, Instant::now()) {
                         emergency = true;
                         break;
                     }
@@ -212,7 +270,12 @@ pub async fn run_session(id: u64, connection: Connection, hub: mpsc::Sender<HubC
     if !finished {
         connection.close(VarInt::from_u32(0), b"session I/O timeout");
     }
-    tracing::info!(id, "sesja zamknięta");
+    tracing::info!(
+        id,
+        dropped_over_rate = budget.dropped_over_rate,
+        dropped_queue_full = budget.dropped_queue_full,
+        "sesja zamknięta"
+    );
 }
 
 #[cfg(test)]
@@ -274,12 +337,21 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pelny_ingress_dropuje_datagram_bez_blokowania() {
+    #[tokio::test(start_paused = true)]
+    async fn pelny_ingress_dropuje_datagram_bez_blokowania() {
         let (hub, mut rx) = mpsc::channel(1);
         hub.try_send(HubCommand::Disconnect { id: 7 }).unwrap();
+        let now = Instant::now();
+        let mut budget = DatagramBudget::new(now);
 
-        assert!(try_forward_datagram(&hub, 1, vec![1, 2, 3]));
+        assert!(try_forward_datagram(
+            &hub,
+            1,
+            vec![1, 2, 3],
+            &mut budget,
+            now
+        ));
+
         assert!(matches!(
             rx.try_recv(),
             Ok(HubCommand::Disconnect { id: 7 })
@@ -288,6 +360,56 @@ mod tests {
             rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
+        assert_eq!(
+            budget.dropped_queue_full, 1,
+            "drop przy pełnej kolejce musi być policzony"
+        );
+    }
+
+    /// Limit tempa huba działa dopiero PO globalnej kolejce, więc jej nie
+    /// chroni: powódź z jednej sesji wypycha stamtąd komendy wszystkich
+    /// pozostałych. Wiadro odcina nadmiar, zanim datagram dotknie kolejki.
+    #[tokio::test(start_paused = true)]
+    async fn wiadro_tokenow_odcina_nadmiar_i_odnawia_sie_w_czasie() {
+        let start = Instant::now();
+        let mut budget = DatagramBudget::new(start);
+
+        for i in 0..DATAGRAM_RATE_LIMIT {
+            assert!(
+                budget.take(start),
+                "datagram {i} odrzucony wewnątrz budżetu"
+            );
+        }
+        assert!(!budget.take(start), "nadmiar przeszedł przez wiadro");
+        assert_eq!(budget.dropped_over_rate, 1);
+
+        // Wiadro napełnia się w tempie limitu, więc pół sekundy to pół porcji.
+        let later = start + Duration::from_millis(500);
+        for i in 0..DATAGRAM_RATE_LIMIT / 2 {
+            assert!(budget.take(later), "datagram {i} po odnowie odrzucony");
+        }
+        assert!(!budget.take(later), "odnowa dała więcej niż upłynęło czasu");
+    }
+
+    /// Wiadro ma zapas na skok, ale skończony — cisza nie kumuluje prawa do
+    /// dowolnie długiej powodzi.
+    #[tokio::test(start_paused = true)]
+    async fn dluga_cisza_nie_kumuluje_nieograniczonego_zapasu() {
+        let start = Instant::now();
+        let mut budget = DatagramBudget::new(start);
+        for _ in 0..DATAGRAM_RATE_LIMIT {
+            budget.take(start);
+        }
+
+        let much_later = start + Duration::from_secs(3_600);
+        for _ in 0..DATAGRAM_RATE_LIMIT {
+            assert!(budget.take(much_later));
+        }
+
+        assert!(
+            !budget.take(much_later),
+            "godzina ciszy dała zapas ponad jedną porcję"
+        );
     }
 
     #[tokio::test(start_paused = true)]
