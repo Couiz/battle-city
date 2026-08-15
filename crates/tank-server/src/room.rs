@@ -613,6 +613,26 @@ impl Room {
             .collect()
     }
 
+    /// Zrównuje kopie z poprzedniego ticku z bieżącym stanem. Po każdej wymianie
+    /// planszy różnicowanie musi startować od zera — inaczej pierwszy
+    /// `emit_diffs` zgłasza całą nową planszę jako zmianę terenu, choć zaraz
+    /// potem i tak leci `Full` z pełną siatką.
+    fn sync_shadows(&mut self) {
+        let (cells, eagle, powerups, fx) = {
+            let state = self.state.as_ref().expect("stan istnieje");
+            (
+                state.level.cells.clone(),
+                state.eagle_alive,
+                powerup_keys(state),
+                fx_keys(state),
+            )
+        };
+        self.shadow_cells = cells;
+        self.shadow_eagle = eagle;
+        self.shadow_powerups = powerups;
+        self.shadow_fx = fx;
+    }
+
     fn rearm_playing(&mut self, now_ms: u64) {
         for slot in 0..MAX_SLOTS {
             if self.attached[slot] && self.disconnected_at[slot].is_none() {
@@ -625,12 +645,6 @@ impl Room {
     fn start_stage_fresh(&mut self, now_ms: u64) -> Vec<Outbound> {
         let mut state =
             game::create_coop_game_state(u32::from(self.stage_index), self.seed, MAX_SLOTS);
-        // Migawki cieni ustawiamy na stan początkowy, żeby pierwszy tick nie
-        // zgłosił całej planszy jako „zmiany terenu".
-        self.shadow_cells = state.level.cells.clone();
-        self.shadow_eagle = state.eagle_alive;
-        self.shadow_powerups = powerup_keys(&state);
-        self.shadow_fx = fx_keys(&state);
         self.sent_stats = [None; MAX_SLOTS];
         self.tick = 0;
         self.cleared_sent = false;
@@ -638,6 +652,7 @@ impl Room {
         self.rearm_playing(now_ms);
         state.sounds.clear();
         self.state = Some(state);
+        self.sync_shadows();
 
         let mut out = vec![Outbound::reliable(
             Target::All,
@@ -771,6 +786,7 @@ impl Room {
         let next = (u32::from(self.stage_index) + 1) % tank_core::constants::STAGE_COUNT;
         self.stage_index = next as u8;
         game::start_stage(self.state.as_mut().expect("stan istnieje"), next);
+        self.sync_shadows();
         let mut out = vec![Outbound::reliable(
             Target::All,
             &ServerMessage::StageStart {
@@ -1653,6 +1669,36 @@ mod tests {
         );
         assert_eq!(cleared_messages, 1, "StageCleared wysłane więcej niż raz");
         assert_eq!(r.state().unwrap().stage_index, 1);
+    }
+
+    /// Przy przejściu planszy klient i tak dostaje `Full` z całą siatką.
+    /// Różnica terenu policzona ze starej, ostrzelanej planszy wobec nowej to
+    /// setki zmian wysłanych strumieniem niezawodnym tuż przed nadpisaniem.
+    #[test]
+    fn start_kolejnej_planszy_nie_wysyla_roznicy_terenu() {
+        let mut r = room_in_play();
+        tank_core::level::set_tile(&mut r.state_mut().unwrap().level, 2, 2, 0);
+        r.step(0);
+
+        {
+            let st = r.state_mut().unwrap();
+            st.spawner.spawned_count = st.spawner.queue.len();
+            st.tanks.retain(|t| t.side == tank_core::tank::Side::Player);
+        }
+        r.step(0);
+        r.state_mut().unwrap().phase_ms = CLEARED_HOLD_MS;
+
+        let out = r.step(0);
+
+        assert!(
+            out.iter()
+                .any(|o| o.bytes[0] == tank_core::proto::S_STAGE_START),
+            "fixture nie doprowadził do przejścia planszy"
+        );
+        assert!(
+            !out.iter().any(|o| o.bytes[0] == tank_core::proto::S_TERRAIN),
+            "przejście planszy wysłało różnicę terenu przed pełnym stanem"
+        );
     }
 
     #[test]
