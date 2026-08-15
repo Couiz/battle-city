@@ -399,7 +399,7 @@ impl Hub {
             self.send_msg(
                 id,
                 &ServerMessage::Error {
-                    code: ErrorCode::RoomFull.as_u8(),
+                    code: ErrorCode::GameInProgress.as_u8(),
                 },
             );
             return;
@@ -1252,9 +1252,9 @@ mod tests {
 
         assert!(
             receive(&mut c).iter().any(
-                |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomFull.as_u8())
+                |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::GameInProgress.as_u8())
             ),
-            "pokój poza Lobby musi odrzucić nowego gracza"
+            "pokój poza Lobby musi odrzucić nowego gracza kodem trwającej gry"
         );
         assert_eq!(
             hub.seats.get(&code).unwrap(),
@@ -1278,7 +1278,7 @@ mod tests {
         );
         assert!(
             receive(&mut d).iter().any(
-                |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::RoomFull.as_u8())
+                |m| matches!(m, ServerMessage::Error { code } if *code == ErrorCode::GameInProgress.as_u8())
             ),
             "druga próba dołączenia też musi zostać odrzucona"
         );

@@ -69,6 +69,9 @@ pub enum ErrorCode {
     BadRequest = 4,
     NotHost = 5,
     RoomClosed = 6,
+    /// Pokój istnieje i ma wolne miejsce w rejestrze, ale wyszedł już z lobby.
+    /// Odrębny od `RoomFull`, bo klient pokazuje inny komunikat.
+    GameInProgress = 7,
 }
 
 impl ErrorCode {
@@ -84,6 +87,7 @@ impl ErrorCode {
             4 => Some(ErrorCode::BadRequest),
             5 => Some(ErrorCode::NotHost),
             6 => Some(ErrorCode::RoomClosed),
+            7 => Some(ErrorCode::GameInProgress),
             _ => None,
         }
     }
@@ -157,9 +161,18 @@ mod tests {
             ErrorCode::BadRequest,
             ErrorCode::NotHost,
             ErrorCode::RoomClosed,
+            ErrorCode::GameInProgress,
         ] {
             assert_eq!(ErrorCode::from_u8(code.as_u8()), Some(code));
         }
         assert_eq!(ErrorCode::from_u8(0), None);
+    }
+
+    /// Odmowa wejścia do trwającej rozgrywki ma własny kod. `RoomFull` kłamał:
+    /// klient widział komplet graczy tam, gdzie po `Leave` bywa wolne miejsce.
+    #[test]
+    fn trwajaca_rozgrywka_ma_wlasny_kod_bledu() {
+        assert_eq!(ErrorCode::from_u8(7), Some(ErrorCode::GameInProgress));
+        assert_eq!(ErrorCode::GameInProgress.as_u8(), 7);
     }
 }
