@@ -1596,7 +1596,6 @@ mod tests {
         ));
     }
 
-    #[test]
     /// W lobby rejestr trzymał rezerwację slotu w nieskończoność: pokój widział
     /// jednego gracza (więc Start dawał BadRequest), a rejestr dwóch (więc każdy
     /// nowy dostawał RoomFull). Pokój zakleszczał się do wyjścia założyciela.
