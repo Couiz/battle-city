@@ -69,9 +69,25 @@ function createFakePrediction(localTankId = 1) {
       bullets: [],
       visualCorrection: { x: 0, y: 0 },
     },
+    confirmCalls: [],
     start(tick, startTank) { this.startCalls.push({ tick, tank: startTank }); },
     tick(tick, frame, remoteTanks) { this.tickCalls.push({ tick, frame, remoteTanks }); },
     reconcile(snap) { this.reconcileCalls.push(snap); return { corrected: false }; },
+    // Atrapa powtarza kontrakt rdzenia: potwierdzony bliźniak (ten sam
+    // kierunek, najbliższy przestrzennie) znika z listy predykcji na zawsze.
+    confirmBullets(serverBullets) {
+      this.confirmCalls.push(serverBullets);
+      for (const server of serverBullets) {
+        let best = -1;
+        let bestDistance2 = Infinity;
+        this.viewResult.bullets.forEach((item, index) => {
+          if (item.dir !== server.dir) return;
+          const distance2 = (item.x - server.x) ** 2 + (item.y - server.y) ** 2;
+          if (distance2 < bestDistance2) { best = index; bestDistance2 = distance2; }
+        });
+        if (best >= 0) this.viewResult.bullets.splice(best, 1);
+      }
+    },
     applyTerrain(cells) { this.terrainCalls.push(cells); },
     view() { return this.viewResult; },
     clear() { this.clearCalls += 1; },
@@ -409,6 +425,57 @@ test('migawka bez własnego pocisku wraca do predykcji', () => {
     bullets: [bullet(80, 2, { enemy: true })],
   }), 1000);
   assert.deepEqual(state.view(1000).bullets.map((item) => item.x), [30, 80]);
+});
+
+test('własne pociski idą z najświeższej migawki, obce z próbki opóźnionej', () => {
+  const { state } = stateFixture();
+  state.applySnapshot(snapshot({
+    tick: 20, tanks: [tank(1, 0)], bullets: [bullet(10, 1), bullet(80, 2, { enemy: true })],
+  }), 1000);
+  state.applySnapshot(snapshot({
+    tick: 22, tanks: [tank(1, 0)], bullets: [bullet(30, 1), bullet(90, 2, { enemy: true })],
+  }), 1100);
+  // Cel interpolacji (1150 - 100 ms) leży w połowie między migawkami: obcy
+  // pocisk jest zlepiony, własny bierze pozycję prosto z nowszej migawki.
+  assert.deepEqual(state.view(1150).bullets.map((item) => item.x), [30, 85]);
+});
+
+test('pocisk potwierdzony migawką nie cofa się do pozycji serwera z opóźnieniem', () => {
+  const { state, prediction } = stateFixture();
+  // Predykcja zdążyła dowieźć pocisk do 50, serwer widzi go jeszcze na 44.
+  prediction.viewResult.bullets = [bullet(50, 1)];
+  state.applySnapshot(snapshot({
+    tick: 20, tanks: [tank(1, 0)], bullets: [bullet(44, 1)],
+  }), 1000);
+  assert.equal(prediction.confirmCalls.length, 1);
+  assert.deepEqual(prediction.confirmCalls[0].map((item) => item.x), [44]);
+  // Jeden pocisk w widoku — serwerowy z najświeższej migawki, bez duplikatu
+  // i bez skoku do próbki sprzed `INTERPOLATION_DELAY_MS`.
+  assert.deepEqual(state.view(1000).bullets.map((item) => item.x), [44]);
+});
+
+test('po śmierci pocisku serwera bliźniak z predykcji nie wraca jako duch', () => {
+  const { state, prediction } = stateFixture();
+  prediction.viewResult.bullets = [bullet(50, 1)];
+  state.applySnapshot(snapshot({
+    tick: 20, tanks: [tank(1, 0)], bullets: [bullet(44, 1)],
+  }), 1000);
+  // Pocisk serwera w coś trafił i zniknął z migawki — potwierdzony bliźniak
+  // został już zapomniany, więc widok nie ma czego wskrzeszać.
+  state.applySnapshot(snapshot({ tick: 22, tanks: [tank(1, 0)], bullets: [] }), 1033);
+  assert.deepEqual(state.view(1033).bullets, []);
+});
+
+test('dwa pociski w locie: potwierdzony serwerowy obok świeżej predykcji', () => {
+  const { state, prediction } = stateFixture();
+  // Tier 2: pierwszy strzał doleciał do 60, drugi dopiero opuścił lufę.
+  prediction.viewResult.bullets = [bullet(60, 1), bullet(20, 1)];
+  state.applySnapshot(snapshot({
+    tick: 20, tanks: [tank(1, 0)], bullets: [bullet(55, 1)],
+  }), 1000);
+  // Serwer zna na razie tylko pierwszy pocisk — parowanie zdejmuje jego
+  // bliźniaka, drugi zostaje widoczny bez zamiany miejscami.
+  assert.deepEqual(state.view(1000).bullets.map((item) => item.x), [55, 20]);
 });
 
 test('tick oddaje predykcji świeżą listę obcych czołgów bez lokalnego', () => {

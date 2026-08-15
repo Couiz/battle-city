@@ -55,6 +55,14 @@ export function createSnapshotBuffer({ delayMs = 100, maxSnapshots = 8 } = {}) {
       while (items.length > maxSnapshots) items.shift();
     },
 
+    // Najświeższa znana migawka, bez opóźnienia interpolacyjnego — dla encji,
+    // które ściga predykcja lokalna (własne pociski), próbka opóźniona
+    // cofałaby świat względem tego, co gracz już widział. Obiekt jest
+    // współdzielony z buforem: wyłącznie do odczytu.
+    latest() {
+      return items.length ? items.at(-1).snapshot : null;
+    },
+
     sample(nowMs) {
       if (!items.length) return null;
       const target = nowMs - delayMs;

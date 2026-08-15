@@ -121,6 +121,13 @@ export function createPredictionController({
       core.setCells(cells);
     },
 
+    // Pociski ujęte w migawce przechodzą na własność serwera — rdzeń zapomina
+    // ich predykowane bliźniaki, żeby po śmierci pocisku serwera nie wracały
+    // do widoku jako duchy.
+    confirmBullets(serverBullets) {
+      core.confirmBullets(serverBullets);
+    },
+
     view() {
       const view = core.view();
       const visual = { x: 0, y: 0 };

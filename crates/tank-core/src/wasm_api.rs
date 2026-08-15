@@ -354,6 +354,19 @@ impl From<proto_snapshot::SnapBullet> for JsSnapBullet {
     }
 }
 
+impl From<JsSnapBullet> for proto_snapshot::SnapBullet {
+    fn from(b: JsSnapBullet) -> Self {
+        Self {
+            x: b.x,
+            y: b.y,
+            dir: b.dir,
+            power: b.power,
+            enemy: b.enemy,
+            owner_id: b.owner_id,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JsSnapPowerup {
@@ -861,6 +874,16 @@ impl PredictionCore {
     #[wasm_bindgen(js_name = setCells)]
     pub fn set_cells(&mut self, cells: Vec<u8>) {
         self.inner.set_cells(cells);
+    }
+
+    #[wasm_bindgen(js_name = confirmBullets)]
+    pub fn confirm_bullets(&mut self, bullets: JsValue) -> Result<(), JsValue> {
+        let bullets: Vec<JsSnapBullet> =
+            serde_wasm_bindgen::from_value(bullets).map_err(serde_js_error)?;
+        let bullets: Vec<proto_snapshot::SnapBullet> =
+            bullets.into_iter().map(Into::into).collect();
+        self.inner.confirm_bullets(&bullets);
+        Ok(())
     }
 
     pub fn view(&self) -> Result<JsValue, JsValue> {

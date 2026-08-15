@@ -54,6 +54,19 @@ test('pusty bufor nie próbkuje niczego', () => {
   assert.equal(buffer.sample(1000), null);
 });
 
+test('latest oddaje najnowszą migawkę bez opóźnienia', () => {
+  const buffer = createSnapshotBuffer({ delayMs: 100 });
+  assert.equal(buffer.latest(), null);
+  buffer.push(snapshotAt(10, 5), 1000);
+  buffer.push(snapshotAt(12, 25), 1100);
+  // Próbka do rysowania obcych wciąż jest opóźniona, ale `latest` widzi już
+  // stan z ticku 12 — z niego czyta się własne pociski.
+  assert.equal(buffer.latest().tick, 12);
+  assert.equal(buffer.latest().dynamic.tanks[0].x, 25);
+  buffer.clear();
+  assert.equal(buffer.latest(), null);
+});
+
 test('próbka sprzed pierwszej migawki nie ekstrapoluje w tył', () => {
   const buffer = createSnapshotBuffer({ delayMs: 100 });
   buffer.push(snapshotAt(10, 5), 1000);

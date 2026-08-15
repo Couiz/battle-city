@@ -38,6 +38,7 @@ class FakePredictionCore {
     this.stepCalls = [];
     this.refreshFlagsCalls = [];
     this.setCellsCalls = [];
+    this.confirmBulletsCalls = [];
     this.freed = false;
   }
 
@@ -73,6 +74,10 @@ class FakePredictionCore {
 
   setCells(cells) {
     this.setCellsCalls.push(cells);
+  }
+
+  confirmBullets(serverBullets) {
+    this.confirmBulletsCalls.push(serverBullets);
   }
 
   view() {
@@ -252,6 +257,14 @@ test('teren i zwolnienie idą prosto do rdzenia', () => {
   assert.equal(core.freed, true);
 });
 
+test('potwierdzenie pocisków idzie prosto do rdzenia', () => {
+  const core = new FakePredictionCore(tank(0));
+  const prediction = createPredictionController({ core });
+  const serverBullets = [{ x: 8, y: 4, dir: 0, power: 0, enemy: false, ownerId: 1 }];
+  prediction.confirmBullets(serverBullets);
+  assert.equal(core.confirmBulletsCalls.at(-1), serverBullets);
+});
+
 // --- Prawdziwy rdzeń WASM --------------------------------------------------
 
 test('PredictionCore przyjmuje migawki z JS i oddaje widok w pikselach', () => {
@@ -288,6 +301,19 @@ test('PredictionCore strzela własnym pociskiem i czyści ducha', () => {
   assert.equal(view.tick, 5);
   assert.ok(!view.tank);
   assert.deepEqual(view.bullets, []);
+  core.free();
+});
+
+test('PredictionCore zapomina potwierdzony pocisk i nie wskrzesza go', () => {
+  const core = new PredictionCore(new Uint8Array(676), 1);
+  core.reset(0, tank(64, 64), false);
+  core.step(-1, true, []);
+  const [bullet] = core.view().bullets;
+  // Migawkowy bliźniak lekko w tyle za predykcją — jak przy realnym RTT.
+  core.confirmBullets([{ ...bullet, y: bullet.y + 6 }]);
+  assert.deepEqual(core.view().bullets, []);
+  core.step(-1, false, []);
+  assert.deepEqual(core.view().bullets, [], 'bliźniak nie wraca w kolejnych tickach');
   core.free();
 });
 

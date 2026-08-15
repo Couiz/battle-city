@@ -1,8 +1,9 @@
 // Autorytatywny model rozgrywki po stronie klienta. Trwałe wiadomości aplikuje
 // w kolejności strumienia (teren, bonusy, statystyki, faza), migawki trzyma
 // osobno w buforze interpolacji, a `view(nowMs)` skleja z tego jeden obiekt w
-// kształcie, jakiego oczekuje renderer solo: własny czołg z predykcji, świat
-// obcych sprzed `INTERPOLATION_DELAY_MS`, teren i statystyki wprost z serwera.
+// kształcie, jakiego oczekuje renderer solo: własny czołg z predykcji, własne
+// pociski z najświeższej migawki plus niepotwierdzona predykcja, świat obcych
+// sprzed `INTERPOLATION_DELAY_MS`, teren i statystyki wprost z serwera.
 
 import { TREAD_MS } from '../constants.js';
 import { createSnapshotBuffer } from './interpolation.js';
@@ -157,6 +158,11 @@ export function createNetworkState({ slot, prediction }) {
     // zabiera nam czołg dokładnie tak samo.
     predictionStarted = Boolean(localTank);
     prediction.reconcile({ tick: snapshot.tick, localTank });
+    // Własny pocisk widoczny w migawce ma już autorytatywnego bliźniaka —
+    // predykcja go zapomina, żeby po zestrzeleniu pocisku serwera nie wracał
+    // do widoku jako duch.
+    const ownBullets = snapshot.dynamic.bullets.filter((bullet) => bullet.ownerId === localId);
+    if (ownBullets.length) prediction.confirmBullets(ownBullets);
     remainingEnemies = snapshot.remainingEnemies;
     return true;
   }
@@ -184,14 +190,19 @@ export function createNetworkState({ slot, prediction }) {
         renderOffsetY: predicted.visualCorrection.y,
       }]
       : [];
-    // Po pierwszej migawce z własnym pociskiem rządzi serwer — inaczej przez
-    // czas RTT rysowalibyśmy ten sam pocisk dwa razy.
+    // Własne pociski czytamy z NAJŚWIEŻSZEJ migawki: opóźnienie interpolacyjne
+    // wygładza świat obcych, a próbka sprzed `INTERPOLATION_DELAY_MS` cofałaby
+    // świeżo wystrzelony pocisk o kilkadziesiąt pikseli względem predykcji.
+    // Pociski predykcji potwierdzone migawką rdzeń już usunął
+    // (`confirmBullets` przy `applySnapshot`), więc reszta listy to wyłącznie
+    // strzały, których serwer jeszcze nie ujął — lecą obok serwerowych aż do
+    // potwierdzenia albo wygaśnięcia wiekiem.
     // Bez znanego id własnego czołgu nie odróżnimy swoich pocisków od obcych,
     // a bez wystartowanej predykcji jej pociski są równie nieaktualne jak czołg.
-    const serverOwnBullets = sampled.bullets.filter((bullet) => bullet.ownerId === localId);
-    const ownBullets = !predictionStarted || localId === undefined || serverOwnBullets.length
-      ? serverOwnBullets
-      : predicted.bullets;
+    const freshest = snapshots.latest()?.dynamic ?? dynamic;
+    const serverOwnBullets = freshest.bullets.filter((bullet) => bullet.ownerId === localId);
+    const predictedBullets = predictionStarted && localId !== undefined ? predicted.bullets : [];
+    const ownBullets = [...serverOwnBullets, ...predictedBullets];
     effects = effects
       .filter((effect) => effect.expiresAt > nowMs)
       .map((effect) => ({ ...effect, msLeft: effect.expiresAt - nowMs }));

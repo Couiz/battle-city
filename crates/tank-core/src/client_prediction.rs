@@ -5,7 +5,7 @@
 
 use crate::bullet::{spawn_bullet_for, Bullet};
 use crate::collision::inside_field;
-use crate::constants::{GRID, TICK_MS};
+use crate::constants::{BULLET_SPEED_FAST, GRID, TICK_MS};
 use crate::geom::{dir_vec, Dir};
 use crate::level::Level;
 use crate::proto::snapshot::{SnapBullet, SnapTank};
@@ -22,6 +22,11 @@ const MAX_BULLET_AGE: u8 = 12;
 /// Migawka bez informacji, ile timera zostało, niesie tylko flagę. Dwa ticki
 /// wystarczą, by efekt przetrwał do kolejnego uzgodnienia i ani chwili dłużej.
 const FLAG_MS: f64 = TICK_MS * 2.0;
+
+/// Promień parowania pocisku predykcji z pociskiem migawki. Predykcja
+/// wyprzedza serwer najwyżej o życie pocisku (`MAX_BULLET_AGE` ticków
+/// najszybszego pocisku) — większy rozjazd to już inny pocisk.
+const CONFIRM_RADIUS_PX: f64 = MAX_BULLET_AGE as f64 * TICK_MS * BULLET_SPEED_FAST;
 
 #[derive(Clone, Debug)]
 pub struct PredictionView {
@@ -182,6 +187,35 @@ impl ClientPrediction {
         self.tank = Some(tanks.remove(0));
     }
 
+    /// Pociski potwierdzone migawką przechodzą na własność serwera: parujemy
+    /// je z predykowanymi po kierunku i bliskości (jak `blendBullets` po
+    /// stronie JS) i usuwamy bliźniaki NA ZAWSZE. Bez tego po śmierci pocisku
+    /// serwera bliźniak wracałby do widoku jako duch aż do wygaśnięcia wieku.
+    /// Predykowany pocisk bez pary zostaje — serwer mógł go jeszcze nie ująć
+    /// w migawce.
+    pub fn confirm_bullets(&mut self, server: &[SnapBullet]) {
+        for snap in server {
+            if snap.owner_id != self.tank_id {
+                continue;
+            }
+            let best = self
+                .bullets
+                .iter()
+                .enumerate()
+                .filter(|(_, (bullet, _))| bullet.dir as u8 == snap.dir)
+                .map(|(index, (bullet, _))| {
+                    let dx = bullet.rect.x - snap.x;
+                    let dy = bullet.rect.y - snap.y;
+                    (index, dx * dx + dy * dy)
+                })
+                .filter(|&(_, distance2)| distance2 <= CONFIRM_RADIUS_PX * CONFIRM_RADIUS_PX)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((index, _)) = best {
+                self.bullets.remove(index);
+            }
+        }
+    }
+
     /// Lot bez rozstrzygania trafień — zostaje wyłącznie granica planszy.
     fn advance_bullets(&mut self) {
         for (bullet, age) in &mut self.bullets {
@@ -234,7 +268,7 @@ mod tests {
     use crate::constants::{SPEED_PLAYER, TICK_MS};
     use crate::geom::Dir;
     use crate::level::Level;
-    use crate::proto::snapshot::SnapTank;
+    use crate::proto::snapshot::{SnapBullet, SnapTank};
     use crate::tank::{create_tank, move_tank, Kind, Side};
 
     fn player(x: f64, y: f64) -> SnapTank {
@@ -344,6 +378,72 @@ mod tests {
             p.step(None, false, &[]);
         }
         assert!(p.view().bullets.is_empty(), "pocisk ma wygasnąć z wieku");
+    }
+
+    /// Migawkowy odpowiednik predykowanego pocisku, przesunięty o zadany
+    /// dystans wzdłuż osi Y (pocisk domyślnego gracza leci w górę).
+    fn server_twin(bullet: &SnapBullet, lag_px: f64, owner_id: u16) -> SnapBullet {
+        SnapBullet {
+            y: bullet.y + lag_px,
+            owner_id,
+            ..*bullet
+        }
+    }
+
+    #[test]
+    fn potwierdzony_pocisk_znika_na_zawsze() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(0, &player(64.0, 64.0), false);
+        p.step(None, true, &[]);
+        let twin = server_twin(&p.view().bullets[0], 8.0, 1);
+        p.confirm_bullets(&[twin]);
+        assert!(p.view().bullets.is_empty(), "bliźniak ma zniknąć z predykcji");
+        p.step(None, false, &[]);
+        assert!(p.view().bullets.is_empty(), "i nie wracać w kolejnych tickach");
+    }
+
+    #[test]
+    fn parowanie_wymaga_kierunku_bliskosci_i_wlasciciela() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(0, &player(64.0, 64.0), false);
+        p.step(None, true, &[]);
+        let bullet = p.view().bullets[0];
+
+        let mut wrong_dir = server_twin(&bullet, 0.0, 1);
+        wrong_dir.dir = Dir::Right as u8;
+        p.confirm_bullets(&[wrong_dir]);
+        assert_eq!(p.view().bullets.len(), 1, "inny kierunek to inny pocisk");
+
+        p.confirm_bullets(&[server_twin(&bullet, CONFIRM_RADIUS_PX + 1.0, 1)]);
+        assert_eq!(p.view().bullets.len(), 1, "poza promieniem to inny pocisk");
+
+        p.confirm_bullets(&[server_twin(&bullet, 8.0, 9)]);
+        assert_eq!(p.view().bullets.len(), 1, "cudzy pocisk nie zdejmuje naszych");
+    }
+
+    #[test]
+    fn potwierdzenie_zdejmuje_tylko_najblizszy_z_dwoch_pociskow() {
+        let mut p = ClientPrediction::new(vec![0; 676], 1);
+        p.reset(
+            0,
+            &SnapTank {
+                tier: 2,
+                ..player(64.0, 64.0)
+            },
+            false,
+        );
+        p.step(None, true, &[]);
+        p.step(None, true, &[]);
+        let bullets = p.view().bullets.clone();
+        assert_eq!(bullets.len(), 2);
+
+        // Serwer zna dopiero pierwszy (dalszy) pocisk — drugi ma przeżyć.
+        // Opóźnienie mniejsze niż odstęp między pociskami, żeby parowanie
+        // po bliskości było jednoznaczne.
+        p.confirm_bullets(&[server_twin(&bullets[0], 1.0, 1)]);
+        let left = p.view().bullets.clone();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].y, bullets[1].y, "zostaje świeższy pocisk");
     }
 
     #[test]
