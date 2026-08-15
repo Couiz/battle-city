@@ -75,7 +75,10 @@ export function createNetworkState({ slot, prediction }) {
       case 'full':
         level = { stage: message.state.stageIndex, cells: new Uint8Array(message.state.cells) };
         stats = message.state.stats;
-        dynamic = message.state.dynamic;
+        // Wiadomość należy do wołającego — może ją zatrzymać na rejoin albo
+        // diagnostykę. Bonusy podmieniamy przy każdym `powerup`, więc bierzemy
+        // własny obiekt i własną listę bonusów zamiast referencji.
+        dynamic = { ...message.state.dynamic, powerups: [...message.state.dynamic.powerups] };
         eagleAlive = message.state.eagleAlive;
         // Do licznika HUD-u liczą się i wrogowie w kolejce, i ci już na planszy.
         remainingEnemies = message.state.remainingKinds.length

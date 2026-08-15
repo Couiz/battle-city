@@ -203,6 +203,17 @@ test('spawn i zniknięcie bonusu zmieniają widok', () => {
   assert.equal(state.view(1010).powerups.length, 0);
 });
 
+test('model nie mutuje wiadomości full wołającego', () => {
+  const prediction = createFakePrediction();
+  const state = createNetworkState({ slot: 0, prediction });
+  const message = fullMessage();
+  const before = structuredClone(message.state.dynamic);
+  state.applyReliable(message, 1000);
+  state.applyReliable({ type: 'powerup', spawned: true, kind: 0, x: 64, y: 80 }, 1010);
+  assert.deepEqual(message.state.dynamic, before);
+  assert.equal(state.view(1010).powerups.length, 1);
+});
+
 test('powtórzony spawn bonusu nie dubluje pola', () => {
   const state = stateAfterFull();
   const event = { type: 'powerup', spawned: true, kind: 0, x: 64, y: 80 };
