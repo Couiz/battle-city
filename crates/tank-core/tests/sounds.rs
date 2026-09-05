@@ -296,3 +296,24 @@ fn pocisk_w_baze_emituje_base_destroyed_przed_game_over_dokladnie_raz() {
     tick(&mut state, TICK_MS);
     assert!(state.sounds.is_empty());
 }
+
+#[test]
+fn metadane_strzalow_rejestruja_tylko_akceptacje_i_czyszcza_sie_co_tick_oraz_plansze() {
+    let mut state = isolated_state();
+    assert!(shoot(&mut state, 0).is_some());
+    assert!(shoot(&mut state, 0).is_none());
+    assert_eq!(state.accepted_shots, [1]);
+    assert_eq!(state.sounds, ["shoot"]);
+    state.tanks.push(enemy(7, Kind::Basic, 4.0 * CELL));
+    assert!(shoot(&mut state, 1).is_some());
+    assert_eq!(state.accepted_shots, [1, 7]);
+    assert_eq!(state.sounds, ["shoot", "shoot"]);
+    state.phase = Phase::Cleared;
+    tick(&mut state, TICK_MS);
+    assert!(state.accepted_shots.is_empty());
+    state.bullets.clear();
+    assert!(shoot(&mut state, 0).is_some());
+    start_stage(&mut state, 1);
+    assert!(state.accepted_shots.is_empty());
+    assert_eq!(state.sounds, ["stage-start"]);
+}

@@ -3,6 +3,8 @@ import { createSnapshotBuffer } from './interpolation.js';
 const TANK_KINDS = Object.freeze(['player', 'basic', 'fast', 'power', 'armor']);
 const POWERUP_KINDS = Object.freeze(['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank']);
 const EFFECT_MS = Object.freeze({ boom: 150, bigboom: 400, score: 600 });
+const MAX_PENDING_SHOT_SOUNDS = 64;
+const shotKey = (ownerId, tick) => `${ownerId}:${tick}`;
 const emptyDynamic = () => ({ tanks: [], bullets: [], powerups: [] });
 const rect = (item, size) => ({ x: item.x, y: item.y, w: size, h: size });
 const tankView = (tank, statsByTank) => ({
@@ -32,6 +34,8 @@ export function createNetworkState({ slot, prediction }) {
   let tally = [];
   let lastSnapshotTick = null;
   let disposed = false;
+  const pendingShotSounds = new Map();
+  const queuedShotSounds = new Set();
 
   function requireOpen() {
     if (disposed) throw new Error('network state is disposed');
@@ -49,6 +53,9 @@ export function createNetworkState({ slot, prediction }) {
     resetMotion();
     effects = [];
     sounds = [];
+    // Anulowana kolejka nie była słyszana; jej potwierdzenia nadal mają zagrać.
+    for (const key of queuedShotSounds) pendingShotSounds.delete(key);
+    queuedShotSounds.clear();
     return lastSnapshotTick;
   }
   function reset() {
@@ -63,6 +70,8 @@ export function createNetworkState({ slot, prediction }) {
     phase = 'waiting';
     tally = [];
     lastSnapshotTick = null;
+    pendingShotSounds.clear();
+    queuedShotSounds.clear();
     resetTimeline();
   }
 
@@ -81,6 +90,8 @@ export function createNetworkState({ slot, prediction }) {
         tally = [];
         lastSnapshotTick = message.tick;
         prediction.applyTerrain(level.cells);
+        pendingShotSounds.clear();
+        queuedShotSounds.clear();
         resetTimeline();
         break;
       case 'terrain':
@@ -99,8 +110,20 @@ export function createNetworkState({ slot, prediction }) {
         if (!level) break;
         effects = effects.filter(effect => effect.expiresAt > nowMs);
         effects.push(...message.effects.map(effect => ({ ...effect, expiresAt: nowMs + EFFECT_MS[effect.kind] })));
-        // Fx nie ma właściciela dźwięku: zachowujemy zdarzenia serwera, bez zgadywania deduplikacji.
         sounds.push(...message.sounds);
+        for (const ownerId of message.shooterIds) {
+          const key = shotKey(ownerId, message.tick);
+          if (!pendingShotSounds.delete(key)) sounds.push('shoot');
+          queuedShotSounds.delete(key);
+        }
+        // Dopiero późniejszy tick na reliable dowodzi, że wcześniejsze potwierdzenie
+        // już nie przyjdzie. Snapshot może wyprzedzić ten strumień i nie zwalnia kluczy.
+        for (const [key, tick] of pendingShotSounds) {
+          if (((message.tick - tick) | 0) > 0) {
+            pendingShotSounds.delete(key);
+            queuedShotSounds.delete(key);
+          }
+        }
         break;
       case 'eagle': if (level) eagleAlive = false; break;
       case 'stats': if (level) stats = structuredClone(message.stats); break;
@@ -140,7 +163,16 @@ export function createNetworkState({ slot, prediction }) {
     requireOpen();
     if (!level || phase !== 'playing') return null;
     const result = prediction.tick(tick, frame, dynamic.tanks.filter(tank => tank.id !== localId()));
-    sounds.push(...result.events.map(() => 'shoot'));
+    for (const { ownerId, tick } of result.events) {
+      const key = shotKey(ownerId, tick);
+      // Pełny bufor nie wyrzuca nierozliczonych strzałów. Dalsze audio poczeka
+      // na reliable, zachowując pojedyncze odtworzenie przy długiej zaległości.
+      if (!pendingShotSounds.has(key) && pendingShotSounds.size < MAX_PENDING_SHOT_SOUNDS) {
+        pendingShotSounds.set(key, tick);
+        queuedShotSounds.add(key);
+        sounds.push('shoot');
+      }
+    }
     return result;
   }
 
@@ -174,7 +206,12 @@ export function createNetworkState({ slot, prediction }) {
       prediction.advanceRender();
       effects = effects.filter(effect => effect.expiresAt > nowMs);
     },
-    drainSounds() { const result = sounds; sounds = []; return result; },
+    drainSounds() {
+      const result = sounds;
+      sounds = [];
+      queuedShotSounds.clear();
+      return result;
+    },
     dispose() {
       if (disposed) return;
       reset();

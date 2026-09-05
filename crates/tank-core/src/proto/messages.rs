@@ -120,6 +120,8 @@ pub enum ServerMessage {
         y: u16,
     },
     Fx {
+        tick: u32,
+        shooter_ids: Vec<u16>,
         effects: Vec<(u8, u32, u16, u16)>,
         sounds: Vec<u8>,
     },
@@ -388,8 +390,18 @@ pub fn encode_server(msg: &ServerMessage) -> Vec<u8> {
             w.write(u32::from(*x), 16);
             w.write(u32::from(*y), 16);
         }
-        ServerMessage::Fx { effects, sounds } => {
+        ServerMessage::Fx {
+            tick,
+            shooter_ids,
+            effects,
+            sounds,
+        } => {
             w.write(u32::from(S_FX), 8);
+            w.write(*tick, 32);
+            w.write(shooter_ids.len() as u32, 8);
+            for id in shooter_ids {
+                w.write(u32::from(*id), 16);
+            }
             w.write(effects.len() as u32, 8);
             for (kind, value, x, y) in effects {
                 w.write(u32::from(*kind), 2);
@@ -516,6 +528,12 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, ProtoError> {
             y: r.read(16)? as u16,
         },
         S_FX => {
+            let tick = r.read(32)?;
+            let count = r.read(8)? as usize;
+            let mut shooter_ids = Vec::with_capacity(count);
+            for _ in 0..count {
+                shooter_ids.push(r.read(16)? as u16);
+            }
             let n = r.read(8)? as usize;
             let mut effects = Vec::with_capacity(n);
             for _ in 0..n {
@@ -529,7 +547,12 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, ProtoError> {
             let m = r.read(8)? as usize;
             let mut sounds = vec![0u8; m];
             r.read_bytes(&mut sounds)?;
-            ServerMessage::Fx { effects, sounds }
+            ServerMessage::Fx {
+                tick,
+                shooter_ids,
+                effects,
+                sounds,
+            }
         }
         S_EAGLE => ServerMessage::Eagle,
         S_STATS => ServerMessage::Stats(read_stats(&mut r)?),
@@ -682,8 +705,10 @@ mod tests {
                 y: 640,
             },
             ServerMessage::Fx {
+                tick: 0xffff_fffe,
+                shooter_ids: vec![1, 0xbeef],
                 effects: vec![(2, 500, 100, 200), (0, 0, 10, 20)],
-                sounds: vec![1, 2],
+                sounds: vec![2, 3],
             },
             ServerMessage::Eagle,
             ServerMessage::Stats(stats.clone()),
@@ -716,6 +741,32 @@ mod tests {
                 "rozjazd dla {m:?}"
             );
         }
+    }
+
+    #[test]
+    fn fx_golden_niesie_tick_i_tozsamosci_strzalow() {
+        let message = ServerMessage::Fx {
+            tick: 0xffff_fffe,
+            shooter_ids: vec![1, 0xbeef],
+            effects: vec![],
+            sounds: vec![3],
+        };
+        let bytes = [0x87, 0xff, 0xff, 0xff, 0xfe, 2, 0, 1, 0xbe, 0xef, 0, 1, 3];
+        assert_eq!(encode_server(&message), bytes);
+        assert_eq!(decode_server(&bytes).unwrap(), message);
+        for end in 0..bytes.len() {
+            assert!(
+                decode_server(&bytes[..end]).is_err(),
+                "zaakceptowano urwany Fx: {end}"
+            );
+        }
+        let empty = ServerMessage::Fx {
+            tick: 0,
+            shooter_ids: vec![],
+            effects: vec![],
+            sounds: vec![],
+        };
+        assert_eq!(decode_server(&encode_server(&empty)).unwrap(), empty);
     }
 
     #[test]

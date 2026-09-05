@@ -18,9 +18,9 @@ const full = (extra = {}) => ({ type: 'full', tick: 0, stageIndex: 0,
   stats, dynamic: dynamic(), ...extra });
 const snapshot = (tick, state = dynamic()) => ({ tick, remainingEnemies: 4, dynamic: state });
 const right = { dir: 1, shoot: false };
-function setup(t, message = full()) {
-  const prediction = createPredictionController({ core: new wasm.PredictionCore(new Uint8Array(676), 1) });
-  const state = createNetworkState({ slot: 0, prediction });
+function setup(t, message = full(), slot = 0) {
+  const prediction = createPredictionController({ core: new wasm.PredictionCore(new Uint8Array(676), slot + 1) });
+  const state = createNetworkState({ slot, prediction });
   t.after(() => state.dispose());
   if (message) state.applyReliable(message, 0);
   return { state, prediction };
@@ -133,7 +133,7 @@ test('odczyty widoku nie wygaszają korekty ani dźwięków; replay nie odtwarza
 });
 test('FX ma serwerowe czasy życia i jednokrotnie opróżnianą kolejkę dźwięków', t => {
   const { state } = setup(t);
-  state.applyReliable({ type: 'fx', effects: ['boom', 'bigboom', 'score'].map(kind => ({ kind, x: 10, y: 20, value: 100 })), sounds: ['explode-enemy'] }, 1000);
+  state.applyReliable({ type: 'fx', tick: 0, shooterIds: [], effects: ['boom', 'bigboom', 'score'].map(kind => ({ kind, x: 10, y: 20, value: 100 })), sounds: ['explode-enemy'] }, 1000);
   assert.deepEqual(state.view(1001).effects.map(v => v.msLeft), [149, 399, 599]);
   assert.deepEqual(state.view(1150).effects.map(v => v.kind), ['bigboom', 'score']);
   assert.equal(state.view(1600).effects.length, 0);
@@ -143,7 +143,7 @@ test('FX ma serwerowe czasy życia i jednokrotnie opróżnianą kolejkę dźwię
 test('Full bez gracza czyści efekty, pociski, korektę i historię, a respawn zmienia ID', t => {
   const { state, prediction } = setup(t);
   state.tick({ tick: 0, frame: { shoot: true } }, 0);
-  state.applyReliable({ type: 'fx', effects: [{ kind: 'boom', x: 0, y: 0 }], sounds: ['pause'] }, 1);
+  state.applyReliable({ type: 'fx', tick: 0, shooterIds: [], effects: [{ kind: 'boom', x: 0, y: 0 }], sounds: ['pause'] }, 1);
   state.applyReliable(full({ tick: 50, dynamic: dynamic([]) }), 2);
   assert.equal(prediction.view().tank, null);
   assert.equal(prediction.view().tick, 50);
@@ -214,7 +214,7 @@ test('checkpoint sesji odzwierciedla krok, replay i twardy reset z luki', t => {
 test('koniec gry i tally zachowują poprzedzający je autorytatywny wybuch oraz dźwięk', t => {
   for (const message of [{ type: 'gameOver' }, { type: 'stageCleared', rows: [] }]) {
     const { state } = setup(t);
-    state.applyReliable({ type: 'fx', effects: [{ kind: 'bigboom', x: 64, y: 64, value: 0 }], sounds: ['explode-player'] }, 100);
+    state.applyReliable({ type: 'fx', tick: 0, shooterIds: [], effects: [{ kind: 'bigboom', x: 64, y: 64, value: 0 }], sounds: ['explode-player'] }, 100);
     state.applyReliable(message, 101);
     assert.equal(state.view(101).effects[0]?.kind, 'bigboom');
     assert.deepEqual(state.drainSounds(), ['explode-player']);
@@ -233,4 +233,104 @@ test('ruch i spekulacyjny strzał nie rozstrzygają bonusu, terenu, statystyk an
   assert.equal(v.stats[0].lives, 3);
   assert.equal(v.eagleAlive, true);
   assert.equal(v.phase, 'playing');
+});
+
+const shotFx = (tick, shooterIds, sounds = []) => ({ type: 'fx', tick, shooterIds, effects: [], sounds });
+test('potwierdzenie własnego strzału gra raz, strzał obcy nadal jest słyszalny', t => {
+  const { state } = setup(t);
+  state.tick({ tick: 0, frame: { shoot: true } }, 0);
+  assert.deepEqual(state.drainSounds(), ['shoot']);
+  state.applyReliable(shotFx(0, [1, 2], ['hit-steel']), 100);
+  assert.deepEqual(state.drainSounds(), ['hit-steel', 'shoot']);
+});
+test('zaakceptowany nieprzewidziany własny strzał nadal gra z reliable', t => {
+  const { state } = setup(t, full({ dynamic: dynamic([tank()], [{ ownerId: 1, x: 64, y: 10, dir: 0, power: 0, enemy: false }]) }));
+  state.tick({ tick: 0, frame: { shoot: true } }, 0);
+  assert.deepEqual(state.drainSounds(), []);
+  state.applyReliable(shotFx(0, [1]), 100);
+  assert.deepEqual(state.drainSounds(), ['shoot']);
+});
+test('snapshot wyprzedzający Fx nie usuwa tożsamości dźwięku, nawet po 64 tickach i wrap', t => {
+  for (const start of [0, 0xffffffff]) {
+    const { state } = setup(t, full({ tick: start }));
+    state.tick({ tick: start, frame: { shoot: true } }, 0);
+    assert.deepEqual(state.drainSounds(), ['shoot']);
+    state.applySnapshot(snapshot((start + 100) >>> 0), 100);
+    state.applyReliable({ type: 'pause', paused: true }, 101);
+    state.applyReliable({ type: 'pause', paused: false }, 102);
+    state.resetTimeline();
+    state.applyReliable(shotFx(start, [1, 2]), 1000);
+    assert.deepEqual(state.drainSounds(), ['shoot']);
+    state.applyReliable(shotFx((start + 1) >>> 0, [1]), 1100);
+    assert.deepEqual(state.drainSounds(), ['shoot']);
+  }
+});
+test('64 oczekujące tożsamości zachowują potwierdzenia, saturacja opóźnia dalsze audio i odzyskuje miejsce', t => {
+  const { state } = setup(t);
+  for (let n = 0; n < 64; n++) {
+    if (n) state.applySnapshot(snapshot(n * 2), n * 30);
+    state.tick({ tick: n * 2, frame: { shoot: true } }, n * 30);
+    assert.deepEqual(state.drainSounds(), ['shoot']);
+  }
+  state.applySnapshot(snapshot(128), 2000);
+  state.tick({ tick: 128, frame: { shoot: true } }, 2000);
+  assert.equal(state.view(2000).bullets.length, 1);
+  assert.deepEqual(state.drainSounds(), []);
+  state.applyReliable(shotFx(0, [1]), 2100);
+  assert.deepEqual(state.drainSounds(), []);
+  state.applySnapshot(snapshot(130), 2200);
+  state.tick({ tick: 130, frame: { shoot: true } }, 2200);
+  assert.deepEqual(state.drainSounds(), ['shoot']);
+  state.applyReliable(shotFx(128, [1]), 2300);
+  assert.deepEqual(state.drainSounds(), ['shoot']);
+  state.applyReliable(shotFx(130, [1]), 2400);
+  assert.deepEqual(state.drainSounds(), []);
+});
+test('późniejszy tick reliable zwalnia odrzucone predykcje, bez oczekiwania na nieistniejące potwierdzenia', t => {
+  for (const start of [0, 0xffffff81]) {
+    const { state } = setup(t, full({ tick: start }));
+    for (let n = 0; n < 64; n++) {
+      const tick = (start + n * 2) >>> 0;
+      if (n) state.applySnapshot(snapshot(tick), n * 30);
+      state.tick({ tick, frame: { shoot: true } }, n * 30);
+      state.drainSounds();
+    }
+    state.applyReliable(shotFx((start + 127) >>> 0, [], ['hit-steel']), 2000);
+    assert.deepEqual(state.drainSounds(), ['hit-steel']);
+    const tick = (start + 128) >>> 0;
+    state.applySnapshot(snapshot(tick), 2100);
+    state.tick({ tick, frame: { shoot: true } }, 2100);
+    assert.deepEqual(state.drainSounds(), ['shoot']);
+  }
+});
+test('Full i reset czyszczą epokę potwierdzeń, resetTimeline nie tłumi nieodtworzonego dźwięku', t => {
+  const { state } = setup(t);
+  state.tick({ tick: 0, frame: { shoot: true } }, 0);
+  state.resetTimeline();
+  state.applyReliable(shotFx(0, [1]), 1);
+  assert.deepEqual(state.drainSounds(), ['shoot']);
+  state.applyReliable(full(), 2);
+  state.tick({ tick: 0, frame: { shoot: true } }, 3);
+  state.drainSounds();
+  state.applyReliable(full(), 4);
+  state.applyReliable(shotFx(0, [1]), 5);
+  assert.deepEqual(state.drainSounds(), ['shoot']);
+  state.reset();
+  state.applyReliable(full(), 6);
+  state.applyReliable(shotFx(0, [1]), 7);
+  assert.deepEqual(state.drainSounds(), ['shoot']);
+});
+
+test('oba sloty konsumują dźwięk kolejnej planszy z sekwencji StageStart Full Fx dokładnie raz', t => {
+  for (const slot of [0, 1]) {
+    const { state } = setup(t, full(), slot);
+    state.applyReliable({ type: 'stageCleared', rows: [] }, 100);
+    state.applyReliable({ type: 'stageStart', stageIndex: 1, tick: 500 }, 200);
+    state.applyReliable(full({ stageIndex: 1, tick: 500, dynamic: dynamic([tank(), tank(2, 100)]) }), 200);
+    state.applyReliable(shotFx(500, [], ['stage-start']), 200);
+    assert.equal(state.view(200).stageNumber, 2);
+    assert.deepEqual(state.drainSounds(), ['stage-start']);
+    state.applySnapshot(snapshot(501), 210);
+    assert.deepEqual(state.drainSounds(), []);
+  }
 });

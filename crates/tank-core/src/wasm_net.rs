@@ -289,6 +289,8 @@ enum JsServerMessage {
         y: f64,
     },
     Fx {
+        tick: u32,
+        shooter_ids: Vec<u16>,
         effects: Vec<JsEffect>,
         sounds: Vec<&'static str>,
     },
@@ -397,7 +399,14 @@ impl From<ServerMessage> for JsServerMessage {
                 x: dequantize_pos(x),
                 y: dequantize_pos(y),
             },
-            ServerMessage::Fx { effects, sounds } => Self::Fx {
+            ServerMessage::Fx {
+                tick,
+                shooter_ids,
+                effects,
+                sounds,
+            } => Self::Fx {
+                tick,
+                shooter_ids,
                 effects: effects
                     .into_iter()
                     .map(|(kind, value, x, y)| JsEffect {

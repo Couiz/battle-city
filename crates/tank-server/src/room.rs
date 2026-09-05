@@ -732,6 +732,8 @@ impl Room {
             out.push(Outbound::reliable(
                 Target::All,
                 &ServerMessage::Fx {
+                    tick: self.tick,
+                    shooter_ids: Vec::new(),
                     effects: Vec::new(),
                     sounds: vec![sound],
                 },
@@ -807,7 +809,7 @@ impl Room {
         game::tick(self.state.as_mut().expect("stan istnieje"), TICK_MS);
         self.tick = self.tick.wrapping_add(1);
 
-        out.extend(self.emit_diffs(core_ticked));
+        out.extend(self.emit_diffs(core_ticked, tick));
 
         // `game::tick` mógł właśnie doprowadzić licznik fazy do granicy.
         // Przejście wykonujemy w tym samym kroku pokoju, bez dodatkowego ticku.
@@ -868,8 +870,6 @@ impl Room {
         )];
         self.cleared_sent = false;
         self.rearm_playing(now_ms);
-        // Od `sync_shadows` nie było kroku rdzenia, więc nic się nie postarzało.
-        out.extend(self.emit_diffs(false));
         for slot in 0..MAX_SLOTS as u8 {
             out.push(Outbound {
                 target: Target::Slot(slot),
@@ -877,6 +877,9 @@ impl Room {
                 bytes: encode_server(&self.full_state_for(slot)),
             });
         }
+        // StageStart resetuje także istniejącego klienta. Fx musi przyjść po Full.
+        // Od sync_shadows nie było kroku rdzenia, więc nic się nie postarzało.
+        out.extend(self.emit_diffs(false, self.tick));
         out
     }
 
@@ -886,7 +889,7 @@ impl Room {
     /// `core_ticked` mówi, czy `game::tick` naprawdę przeliczył logikę fazy
     /// Playing. Poza nią rdzeń wraca przed dekrementem `ms_left`, więc efekty
     /// stoją w miejscu i cienia nie wolno postarzać.
-    fn emit_diffs(&mut self, core_ticked: bool) -> Vec<Outbound> {
+    fn emit_diffs(&mut self, core_ticked: bool, input_tick: u32) -> Vec<Outbound> {
         let mut out = Vec::new();
         let state = self.state.as_ref().expect("stan istnieje");
 
@@ -976,12 +979,17 @@ impl Room {
         let sounds: Vec<u8> = state
             .sounds
             .iter()
+            .filter(|name| **name != "shoot")
             .filter_map(|name| tank_core::proto::sound_id(name))
             .collect();
-        if !added.is_empty() || !sounds.is_empty() {
+        // Shoot ma osobną tożsamość; sounds rdzenia pozostaje bez zmian dla solo.
+        let shooter_ids: Vec<u16> = state.accepted_shots.iter().map(|id| *id as u16).collect();
+        if !added.is_empty() || !sounds.is_empty() || !shooter_ids.is_empty() {
             out.push(Outbound::reliable(
                 Target::All,
                 &ServerMessage::Fx {
+                    tick: input_tick,
+                    shooter_ids,
                     effects: added,
                     sounds,
                 },
@@ -1465,7 +1473,7 @@ mod tests {
 
     /// Klient tworzy stan dopiero przy `Full`. `Fx` przed pierwszym `Full` w
     /// życiu pokoju trafiłby na pusty stan i wywrócił pierwszy dźwięk gry.
-    /// W `start_next_stage` ta kolejność jest nieszkodliwa — stan już istnieje.
+    /// Taka sama kolejność obowiązuje po StageStart kolejnych plansz, który resetuje klienta.
     #[test]
     fn dzwiek_startu_pierwszej_planszy_idzie_po_pelnym_stanie() {
         let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
@@ -1526,6 +1534,46 @@ mod tests {
         // Gracz 1 nie dostał wejścia — stoi.
         let p1 = tank_core::game::player_tank(r.state().unwrap(), 1).unwrap();
         assert_eq!(p1.rect.x, tank_core::constants::PLAYER_SPAWNS[1].0);
+    }
+
+    #[test]
+    fn fx_strzalow_niesie_wlascicieli_i_tick_skonsumowanego_wejscia_takze_po_zawinieciu() {
+        for input_tick in [0, u32::MAX] {
+            let mut r = room_in_play();
+            r.tick = input_tick;
+            let state = r.state_mut().unwrap();
+            state.level.cells.fill(0);
+            state.spawner.cooldown_ms = f64::MAX;
+            r.on_input(0, input(input_tick, None, true));
+            r.on_input(1, input(input_tick, None, true));
+            let out = r.step(0);
+            let shots: Vec<_> = out
+                .iter()
+                .filter_map(|item| {
+                    let ServerMessage::Fx {
+                        tick,
+                        shooter_ids,
+                        sounds,
+                        ..
+                    } = decode_server(&item.bytes).ok()?
+                    else {
+                        return None;
+                    };
+                    assert!(!sounds.contains(&tank_core::proto::sound_id("shoot").unwrap()));
+                    (!shooter_ids.is_empty()).then_some((tick, shooter_ids))
+                })
+                .collect();
+            assert_eq!(shots, [(input_tick, vec![1, 2])]);
+            assert_eq!(r.tick, input_tick.wrapping_add(1));
+            assert_eq!(r.state().unwrap().sounds, ["shoot", "shoot"]);
+            r.on_input(0, input(r.tick, None, true));
+            r.on_input(1, input(r.tick, None, true));
+            let next = r.step(0);
+            assert!(next.iter().all(|item| match decode_server(&item.bytes) {
+                Ok(ServerMessage::Fx { shooter_ids, .. }) => shooter_ids.is_empty(),
+                _ => true,
+            }));
+        }
     }
 
     #[test]
@@ -1898,6 +1946,35 @@ mod tests {
     /// Przy przejściu planszy klient i tak dostaje `Full` z całą siatką.
     /// Różnica terenu policzona ze starej, ostrzelanej planszy wobec nowej to
     /// setki zmian wysłanych strumieniem niezawodnym tuż przed nadpisaniem.
+    #[test]
+    fn kolejna_plansza_wysyla_full_przed_fx_dla_obu_slotow() {
+        let mut r = room_in_play();
+        r.state_mut().unwrap().phase = Phase::Cleared;
+        r.state_mut().unwrap().phase_ms = CLEARED_HOLD_MS;
+        let out = r.step(0);
+        let start_sound = tank_core::proto::sound_id("stage-start").unwrap();
+        for slot in 0..MAX_SLOTS as u8 {
+            let messages: Vec<_> = out
+                .iter()
+                .filter(|item| item.target == Target::All || item.target == Target::Slot(slot))
+                .filter_map(|item| decode_server(&item.bytes).ok())
+                .collect();
+            let full = messages
+                .iter()
+                .position(|message| matches!(message, ServerMessage::Full(_)))
+                .unwrap();
+            let fx = messages
+                .iter()
+                .position(|message| {
+                    matches!(message,
+                ServerMessage::Fx { sounds, .. } if sounds.contains(&start_sound))
+                })
+                .unwrap();
+            assert!(full < fx, "slot {slot}: Fx startu musi przyjść po Full");
+        }
+        assert_eq!(sound_hits(&out, start_sound), 1);
+    }
+
     #[test]
     fn start_kolejnej_planszy_nie_wysyla_roznicy_terenu() {
         let mut r = room_in_play();

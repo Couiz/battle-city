@@ -153,8 +153,8 @@ test('pozostałe wiadomości reliable mają kompletne kształty camelCase', () =
   const codec = createCodec();
   const fixture = hexBytes(
     '0008814b37584d05010200038201000003820101000382010200038201030003820104'
-    + '000683051020304000088500020000102a32000686c0280030000019870300000048007010000026'
-    + '00300807d00e8011000c040c2c000a8911beef0000300cffc000158a051120000400000190c0004000'
+    + '000683051020304000088500020000102a32000686c02800300000228701020304020001beef0300000048007010000026'
+    + '00300807d00e8011000c080c2c000a8911beef0000300cffc000158a051120000400000190c0004000'
     + '0064000000960000028c8100028d07',
   );
   assert.deepEqual(codec.pushReliable(fixture), [
@@ -169,12 +169,14 @@ test('pozostałe wiadomości reliable mają kompletne kształty camelCase', () =
     { type: 'powerup', spawned: true, kind: 4, x: 32, y: 40 },
     {
       type: 'fx',
+      tick: 0x01020304,
+      shooterIds: [1, 0xbeef],
       effects: [
         { kind: 'boom', value: 0, x: 10, y: 20 },
         { kind: 'bigboom', value: 0, x: 30, y: 40 },
         { kind: 'score', value: 500, x: 50, y: 60 },
       ],
-      sounds: ['shoot', 'hit-steel', 'game-over'],
+      sounds: ['hit-brick', 'hit-steel', 'game-over'],
     },
     {
       type: 'stats',
@@ -223,5 +225,12 @@ test('zniekształcona migawka daje ProtocolError', () => {
     () => codec.decodeSnapshot(Uint8Array.of(0x02)),
     (error) => error instanceof ProtocolError && /ramka urwana/.test(error.message),
   );
+  codec.free();
+});
+
+test('Fx dekoduje golden tick skonsumowanego wejścia i shooterIds przez rzeczywisty WASM', () => {
+  const codec = createCodec();
+  assert.deepEqual(codec.pushReliable(Uint8Array.of(0, 13, 0x87, 0xff, 0xff, 0xff, 0xfe, 2, 0, 1, 0xbe, 0xef, 0, 1, 3)),
+    [{ type: 'fx', tick: 0xfffffffe, shooterIds: [1, 0xbeef], effects: [], sounds: ['hit-steel'] }]);
   codec.free();
 });
