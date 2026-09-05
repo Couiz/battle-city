@@ -620,16 +620,6 @@ impl Hub {
             // wraca automatycznie po ćwierć sekundy i odnawia stempel — limit
             // byłby martwy, a permit zajęty bezterminowo.
             self.leave(id, code, slot, now_ms);
-            // `detach` niesie tylko `Peer::Left`, a zwolnienie miejsca zmienia
-            // obsadzenie. Drugi gracz w lobby ma dostać ten sam sygnał co przy
-            // wygaśnięciu karencji.
-            let refresh = self
-                .rooms
-                .get(&code)
-                .filter(|room| room.phase() == RoomPhase::Lobby)
-                .map(|room| room.room_updates())
-                .unwrap_or_default();
-            self.dispatch(code, refresh);
             self.close_session(id);
         }
     }

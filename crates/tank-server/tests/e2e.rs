@@ -281,7 +281,8 @@ async fn open_room(server: &TestServer) -> (Client, Client, RoomCodeBytes) {
         }
     ));
 
-    a.send_message(&ClientMessage::SetStage { stage_index: 0 }).await;
+    a.send_message(&ClientMessage::SetStage { stage_index: 0 })
+        .await;
     for (client, expected_slot) in [(&mut a, 0), (&mut b, 1)] {
         let room = client.next_message("Room po SetStage").await;
         assert!(matches!(
@@ -380,6 +381,101 @@ async fn dwoje_graczy_gra_razem_przez_prawdziwy_webtransport() {
                 .count(),
             2
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn lobby_odswieza_obsadzenie_po_rozlaczeniu_powrocie_i_wyjsciu() {
+    within_test_timeout(async {
+        let server = TestServer::start();
+        let (mut host, guest, code) = open_room(&server).await;
+        let token = guest.token;
+        guest.disconnect();
+        host.wait_for("jeden gracz po rozłączeniu", |msg| {
+            matches!(
+                msg,
+                ServerMessage::Room {
+                    slot: 0,
+                    peers: 1,
+                    ..
+                }
+            )
+        })
+        .await;
+
+        host.send_message(&ClientMessage::SetStage { stage_index: 3 })
+            .await;
+        host.wait_for("zmiana planszy podczas nieobecności gościa", |msg| {
+            matches!(
+                msg,
+                ServerMessage::Room {
+                    stage_index: 3,
+                    peers: 1,
+                    ..
+                }
+            )
+        })
+        .await;
+
+        let mut back = Client::connect(server.addr(), server.hash(), Some(token)).await;
+        assert_eq!(back.token, token);
+        assert_eq!(back.slot, 1);
+        for (client, slot) in [(&mut host, 0), (&mut back, 1)] {
+            let update = client
+                .wait_for("dwoje graczy po powrocie", |msg| {
+                    matches!(msg, ServerMessage::Room { peers: 2, .. })
+                })
+                .await;
+            assert_eq!(
+                update,
+                ServerMessage::Room {
+                    code,
+                    stage_index: 3,
+                    slot,
+                    peers: 2,
+                }
+            );
+        }
+
+        back.send_message(&ClientMessage::Leave).await;
+        host.wait_for("jeden gracz po jawnym wyjściu", |msg| {
+            matches!(
+                msg,
+                ServerMessage::Room {
+                    slot: 0,
+                    peers: 1,
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // Zwolnione miejsce może zająć nowy gracz i host może zacząć grę.
+        let mut replacement = Client::connect(server.addr(), server.hash(), None).await;
+        replacement
+            .send_message(&ClientMessage::JoinRoom { code })
+            .await;
+        host.wait_for("dwoje graczy po ponownym dołączeniu", |msg| {
+            matches!(
+                msg,
+                ServerMessage::Room {
+                    slot: 0,
+                    peers: 2,
+                    ..
+                }
+            )
+        })
+        .await;
+        host.send_message(&ClientMessage::Start).await;
+        for client in [&mut host, &mut replacement] {
+            let full = client
+                .wait_for("pełny stan po starcie lobby", |msg| {
+                    matches!(msg, ServerMessage::Full(_))
+                })
+                .await;
+            assert!(matches!(full, ServerMessage::Full(state) if state.stage_index == 3));
+        }
     })
     .await;
 }

@@ -256,6 +256,9 @@ impl Room {
                 event: PeerEvent::Left,
             },
         )];
+        if self.phase == RoomPhase::Lobby {
+            out.extend(self.room_updates());
+        }
         if self.state.is_some() {
             if let Some(stats) = self.emit_stats_if_changed() {
                 out.push(stats);
@@ -407,6 +410,9 @@ impl Room {
                 event: PeerEvent::Disconnected,
             },
         )];
+        if self.phase == RoomPhase::Lobby {
+            out.extend(self.room_updates());
+        }
         if self.phase == RoomPhase::Playing {
             self.phase = RoomPhase::Paused;
             self.pause_by = Some(slot);
@@ -456,8 +462,10 @@ impl Room {
         // graczy, a w lobby nie ma pełnego stanu, który by mu to powiedział.
         // Wyłącznie tam: `Room` znaczy dla klienta „jesteś w lobby", a w
         // rozpoczętej grze te same dane niesie `Welcome` razem z `Full`.
-        if self.state.is_none() {
-            out.push(self.room_update_for(slot));
+        // Pozostający gracz też potrzebuje aktualnej liczby graczy, od której
+        // klient uzależnia możliwość startu. Sam Peer::Reconnected jej nie niesie.
+        if self.phase == RoomPhase::Lobby {
+            out.extend(self.room_updates());
         }
         if self.state.is_some() {
             out.push(Outbound {
@@ -1122,6 +1130,66 @@ fn fx_keys(state: &GameState) -> Vec<FxKey> {
 mod tests {
     use super::*;
     use tank_core::geom::Dir;
+
+    fn lobby_occupancy(out: &[Outbound]) -> Vec<(u8, u8)> {
+        out.iter()
+            .filter_map(|o| match decode_server(&o.bytes).unwrap() {
+                ServerMessage::Room { slot, peers, .. } => {
+                    assert_eq!(o.target, Target::Slot(slot));
+                    assert_eq!(o.delivery, Delivery::Reliable);
+                    Some((slot, peers))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn disconnect_w_lobby_odswieza_obsadzenie_pozostajacemu_graczowi() {
+        for departing in 0..2 {
+            let mut r = Room::new(RoomCode::parse(b"ABCD").unwrap(), 0, 1, 0, 60_000);
+            r.attach(0, 0);
+            r.attach(1, 0);
+
+            let out = r.mark_disconnected(departing, 10);
+
+            assert_eq!(lobby_occupancy(&out), [(1 - departing, 1)]);
+        }
+    }
+
+    #[test]
+    fn wyjscie_z_lobby_odswieza_obsadzenie_pozostajacemu_graczowi() {
+        for departing in 0..2 {
+            let mut r = Room::new(RoomCode::parse(b"ABCD").unwrap(), 0, 1, 0, 60_000);
+            r.attach(0, 0);
+            r.attach(1, 0);
+
+            let out = r.detach(departing, 10);
+
+            assert_eq!(lobby_occupancy(&out), [(1 - departing, 1)]);
+        }
+    }
+
+    #[test]
+    fn reconnect_w_lobby_odswieza_obsadzenie_obu_graczom() {
+        for returning in 0..2 {
+            let mut r = Room::new(RoomCode::parse(b"ABCD").unwrap(), 0, 1, 0, 60_000);
+            r.attach(0, 0);
+            r.attach(1, 0);
+            r.mark_disconnected(returning, 10);
+            if returning == 1 {
+                let changed = r.on_client(0, ClientMessage::SetStage { stage_index: 3 }, 20);
+                assert_eq!(lobby_occupancy(&changed), [(0, 1)]);
+            }
+
+            let out = r.mark_reconnected(returning, 30);
+
+            assert_eq!(lobby_occupancy(&out), [(0, 2), (1, 2)]);
+            let started = r.on_client(0, ClientMessage::Start, 40);
+            assert_eq!(r.phase(), RoomPhase::Playing);
+            assert!(lobby_occupancy(&started).is_empty());
+        }
+    }
 
     fn room_in_play() -> Room {
         let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
@@ -1875,7 +1943,10 @@ mod tests {
 
         assert!(started, "kolejna plansza nie wystartowała po holdzie");
         assert_eq!(r.phase(), RoomPhase::Playing);
-        assert!(r.is_attached(0) && r.is_attached(1), "hold rozłączył gracza");
+        assert!(
+            r.is_attached(0) && r.is_attached(1),
+            "hold rozłączył gracza"
+        );
     }
 
     #[test]
