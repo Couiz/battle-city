@@ -17,16 +17,76 @@ before(async () => {
 // Atrapa wejścia: kolejkuje akcje do skonsumowania w kolejnym kroku.
 function fakeInput() {
   const queued = new Set();
+  let typed = '';
   return {
     queue(name) { queued.add(name); },
+    queueText(value) { typed += value; },
     consumeAction(name) {
       if (!queued.has(name)) return false;
       queued.delete(name);
       return true;
     },
+    consumeText() {
+      const value = typed;
+      typed = '';
+      return value;
+    },
     direction() { return null; },
   };
 }
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function fakeMultiplayer({ available = true, connectResult = { restored: false }, coop = null } = {}) {
+  const listeners = new Set();
+  const calls = {
+    connect: 0, createRoom: [], joinRoom: [], setStage: [], start: 0,
+    togglePause: 0, continueSolo: 0, leave: 0,
+  };
+  const results = new Map();
+  let currentStatus = { kind: 'idle' };
+  return {
+    available,
+    calls,
+    setResult(name, value) { results.set(name, value); },
+    emit(value) {
+      currentStatus = value;
+      for (const listener of listeners) listener({ ...value });
+    },
+    connect() { calls.connect += 1; return connectResult?.promise ?? Promise.resolve(connectResult); },
+    createRoom(stage) { calls.createRoom.push(stage); return commandResult('createRoom'); },
+    joinRoom(code) { calls.joinRoom.push(code); return commandResult('joinRoom'); },
+    setStage(stage) { calls.setStage.push(stage); return commandResult('setStage'); },
+    start() { calls.start += 1; return commandResult('start'); },
+    togglePause() { calls.togglePause += 1; return commandResult('togglePause'); },
+    continueSolo() { calls.continueSolo += 1; return commandResult('continueSolo'); },
+    leave() { calls.leave += 1; return Promise.resolve(); },
+    status() { return { ...currentStatus }; },
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    view() { return coop; },
+  };
+
+  function commandResult(name) {
+    const value = results.has(name) ? results.get(name) : true;
+    if (value instanceof Error) return Promise.reject(value);
+    return Promise.resolve(value);
+  }
+}
+
+function openMultiplayer(instance, input) {
+  input.queue('right');
+  instance.step(16, input);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'multiplayer');
+}
+
+const settlePromises = () => new Promise(resolve => setImmediate(resolve));
 
 function memoryStorage() {
   let best = 0;
@@ -92,6 +152,228 @@ test('Enter na ekranie tytułowym zaczyna kurtynę, a potem rozgrywkę', () => {
   advance(instance, input, CURTAIN_MS + 32);
   assert.equal(instance.screen, 'playing');
   assert.equal(instance.state.lives, PLAYER_LIVES);
+});
+
+test('lewo i prawo wybiera tryb na title, a domyślny Enter nadal uruchamia solo', () => {
+  const multiplayer = fakeMultiplayer();
+  const instance = createApp({ storage: memoryStorage(), rng: () => 0.5, multiplayer });
+  const input = fakeInput();
+
+  assert.equal(instance.menuIndex, 0);
+  input.queue('right');
+  instance.step(16, input);
+  assert.equal(instance.menuIndex, 1);
+  input.queue('left');
+  instance.step(16, input);
+  assert.equal(instance.menuIndex, 0);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'curtain');
+  assert.equal(multiplayer.calls.connect, 0);
+});
+
+test('litery są opróżniane w każdym kroku i nie przeciekają do późniejszego kodu pokoju', () => {
+  const multiplayer = fakeMultiplayer();
+  const instance = createApp({ storage: memoryStorage(), multiplayer });
+  const input = fakeInput();
+  input.queueText('AB2X');
+  instance.step(16, input);
+  openMultiplayer(instance, input);
+  input.queue('down');
+  instance.step(16, input);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'room-code');
+  assert.equal(instance.view().roomInput, '');
+});
+
+test('W S i M wpisują kod bez nawigacji ani wyciszenia, a limit pozostaje równy cztery', async () => {
+  const multiplayer = fakeMultiplayer();
+  const instance = createApp({ storage: memoryStorage(), multiplayer });
+  const input = fakeInput();
+  openMultiplayer(instance, input);
+  input.queue('down');
+  instance.step(16, input);
+  input.queue('start');
+  instance.step(16, input);
+
+  input.queueText('WSM2X');
+  for (const action of ['up', 'down', 'mute']) input.queue(action);
+  instance.step(16, input);
+  assert.equal(instance.view().roomInput, 'WSM2');
+  assert.equal(instance.screen, 'room-code');
+  assert.equal(input.consumeAction('mute'), false, 'M nie może przeciec do globalnego audio');
+
+  input.queue('erase');
+  instance.step(16, input);
+  input.queueText('9');
+  instance.step(16, input);
+  input.queue('start');
+  instance.step(16, input);
+  await settlePromises();
+  assert.deepEqual(multiplayer.calls.joinRoom, ['WSM9']);
+});
+
+test('Escape anuluje oczekujące łączenie, a późny connect i status nie zmieniają title', async () => {
+  const pending = deferred();
+  const multiplayer = fakeMultiplayer({ connectResult: pending });
+  const instance = createApp({ storage: memoryStorage(), multiplayer });
+  const input = fakeInput();
+  openMultiplayer(instance, input);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'connecting');
+
+  input.queue('back');
+  instance.step(16, input);
+  assert.equal(instance.screen, 'title');
+  assert.equal(multiplayer.calls.leave, 1);
+  pending.resolve({ restored: false });
+  await settlePromises();
+  multiplayer.emit({ kind: 'lobby', code: 'AB2X', stageIndex: 0, slot: 0, peers: 1 });
+  assert.deepEqual(multiplayer.calls.createRoom, []);
+  assert.equal(instance.screen, 'title');
+});
+
+test('przywrócone połączenie pomija createRoom i czeka na autorytatywny status', async () => {
+  const coop = { phase: 'playing', stageNumber: 4, level: { cells: new Uint8Array(0) } };
+  const multiplayer = fakeMultiplayer({ connectResult: { restored: true }, coop });
+  const instance = createApp({ storage: memoryStorage(), multiplayer });
+  const input = fakeInput();
+  openMultiplayer(instance, input);
+  input.queue('start');
+  instance.step(16, input);
+  await settlePromises();
+
+  assert.equal(instance.screen, 'connecting');
+  assert.deepEqual(multiplayer.calls.createRoom, []);
+  multiplayer.emit({ kind: 'playing' });
+  instance.step(0, input);
+  assert.equal(instance.screen, 'coop-playing');
+  assert.equal(instance.state, null, 'app.state pozostaje wyłącznie stanem solo');
+  assert.equal(instance.view().coop, coop);
+  assert.equal(instance.view().stageNumber, 4);
+});
+
+test('false i odrzucenie komendy prowadzą do czytelnego błędu multiplayer', async () => {
+  for (const failure of [false, new Error('serwer odmówił')]) {
+    const multiplayer = fakeMultiplayer();
+    multiplayer.setResult('createRoom', failure);
+    const instance = createApp({ storage: memoryStorage(), multiplayer });
+    const input = fakeInput();
+    openMultiplayer(instance, input);
+    input.queue('start');
+    instance.step(16, input);
+    await settlePromises();
+    instance.step(0, input);
+    assert.equal(instance.screen, 'multiplayer-error');
+    assert.ok(instance.view().errorMessage.length > 0);
+  }
+});
+
+test('lobby pozwala tylko hostowi wybrać stage i wystartować przy dwóch graczach', async () => {
+  const multiplayer = fakeMultiplayer({ connectResult: { restored: true } });
+  const instance = createApp({ storage: memoryStorage(), multiplayer });
+  const input = fakeInput();
+  openMultiplayer(instance, input);
+  input.queue('start');
+  instance.step(16, input);
+  await settlePromises();
+  multiplayer.emit({ kind: 'lobby', code: 'AB2X', stageIndex: 0, slot: 0, peers: 1 });
+  instance.step(0, input);
+
+  input.queue('down');
+  instance.step(16, input);
+  assert.deepEqual(multiplayer.calls.setStage, [1]);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.start, 0, 'jeden gracz nie może wystartować');
+
+  multiplayer.emit({ kind: 'lobby', code: 'AB2X', stageIndex: 1, slot: 0, peers: 2 });
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.start, 0, 'Enter z niepełnego lobby nie przecieka po dołączeniu gracza');
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.start, 1);
+  multiplayer.emit({ kind: 'lobby', code: 'AB2X', stageIndex: 1, slot: 1, peers: 2 });
+  instance.step(0, input);
+  input.queue('down');
+  input.queue('start');
+  instance.step(16, input);
+  assert.deepEqual(multiplayer.calls.setStage, [1], 'gość nie zmienia planszy');
+  assert.equal(multiplayer.calls.start, 1, 'gość nie startuje pokoju');
+});
+
+test('Enter wznawia pauzę i tylko zapauzowane tally; Gone zachowuje powrót do cleared', async () => {
+  const rows = [{ slot: 0, tally: [{ kind: 0, count: 3 }], total: 300 }];
+  const multiplayer = fakeMultiplayer({ connectResult: { restored: true }, coop: { stageNumber: 2, tally: rows } });
+  const instance = createApp({ storage: memoryStorage(), multiplayer });
+  const input = fakeInput();
+  openMultiplayer(instance, input);
+  input.queue('start');
+  instance.step(16, input);
+  await settlePromises();
+
+  multiplayer.emit({ kind: 'paused', bySlot: 1 });
+  instance.step(0, input);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.togglePause, 1);
+  multiplayer.emit({ kind: 'cleared', rows, paused: true, bySlot: 1 });
+  instance.step(0, input);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.togglePause, 2, 'Enter wznawia zapauzowane tally');
+  multiplayer.emit({ kind: 'cleared', rows, paused: false, bySlot: 1 });
+  instance.step(0, input);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.togglePause, 2, 'tally bez pauzy nie rozpoczyna nowej pauzy');
+  multiplayer.emit({ kind: 'cleared', rows, paused: true, bySlot: 1 });
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.togglePause, 2, 'Enter z niepauzowanego tally nie przecieka do późniejszej pauzy');
+
+  multiplayer.emit({ kind: 'peer-gone', slot: 1 });
+  instance.step(0, input);
+  assert.equal(instance.screen, 'peer-gone');
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.continueSolo, 1);
+  multiplayer.emit({ kind: 'cleared', rows, paused: false, bySlot: 1 });
+  instance.step(0, input);
+  assert.equal(instance.screen, 'coop-cleared');
+  assert.deepEqual(instance.view().coopTally, rows);
+});
+
+test('predicate wejścia tekstowego wyznacza guard mute dla Task 8', () => {
+  const instance = createApp({ storage: memoryStorage(), multiplayer: fakeMultiplayer() });
+  const input = fakeInput();
+  assert.equal(instance.consumesTextInput(), false);
+  openMultiplayer(instance, input);
+  input.queue('down');
+  instance.step(16, input);
+  input.queue('start');
+  instance.step(16, input);
+  assert.equal(instance.consumesTextInput(), true);
+  input.queue('back');
+  instance.step(16, input);
+  assert.equal(instance.consumesTextInput(), false);
+});
+
+test('akcja z connecting jest czyszczona na granicy statusu lobby', async () => {
+  const pending = deferred();
+  const multiplayer = fakeMultiplayer({ connectResult: pending });
+  const instance = createApp({ storage: memoryStorage(), multiplayer });
+  const input = fakeInput();
+  openMultiplayer(instance, input);
+  input.queue('start');
+  instance.step(16, input);
+  input.queue('start');
+  multiplayer.emit({ kind: 'lobby', code: 'AB2X', stageIndex: 0, slot: 0, peers: 2 });
+  instance.step(16, input);
+  assert.equal(multiplayer.calls.start, 0, 'Enter naciśnięty podczas łączenia nie startuje lobby');
+  pending.resolve({ restored: true });
+  await settlePromises();
 });
 
 test('rozgrywka startuje od wybranej planszy', () => {
@@ -329,8 +611,9 @@ test('każdy napis ekranu tytułowego składa się ze znanych znaków', () => {
 const TITLE_REF = {
   roman: { x: 16, y: 16 },
   logo: { x: 28, y: 40 },
-  cursor: { x: 64, y: 124 },
-  menuX: 88,
+  cursorX: [32, 88],
+  modeX: [56, 112],
+  detailsX: 88,
   menuY: [128, 144, 160],
 };
 
@@ -345,13 +628,14 @@ test('ekran tytułowy czyści canvas i odtwarza układ oryginału', () => {
   // Górna linia: „I- 00  HI- <rekord>". Rzymska jedynka to osobny kafel, nie litera I,
   // więc napis zaczyna się od myślnika w kaflu obok.
   assert.deepEqual(sheet.textCalls.map((c) => c.string), [
-    '-    00 HI- 12300', 'START', 'STAGE 7', 'M MUTE',
+    '-    00 HI- 12300', 'SOLO', 'MULTIPLAYER', 'STAGE 7', 'M MUTE',
   ]);
   assert.deepEqual(sheet.textCalls.map((c) => [c.dx, c.dy]), [
     [TITLE_REF.roman.x + GLYPH_PX, TITLE_REF.roman.y],
-    [TITLE_REF.menuX, TITLE_REF.menuY[0]],
-    [TITLE_REF.menuX, TITLE_REF.menuY[1]],
-    [TITLE_REF.menuX, TITLE_REF.menuY[2]],
+    [TITLE_REF.modeX[0], TITLE_REF.menuY[0]],
+    [TITLE_REF.modeX[1], TITLE_REF.menuY[0]],
+    [TITLE_REF.detailsX, TITLE_REF.menuY[1]],
+    [TITLE_REF.detailsX, TITLE_REF.menuY[2]],
   ]);
   for (const call of sheet.textCalls) {
     assert.deepEqual(unknownChars(call.string), [], `nieznany znak w "${call.string}"`);
@@ -362,8 +646,18 @@ test('ekran tytułowy czyści canvas i odtwarza układ oryginału', () => {
   assert.deepEqual(sheet.drawCalls, [
     { name: 'roman-1-white', dx: 16, dy: 16, quarterTurns: 0 },
     { name: 'title-logo', dx: 28, dy: 40, quarterTurns: 0 },
-    { name: 'player-0-a', dx: 64, dy: 124, quarterTurns: DIR.RIGHT },
+    { name: 'player-0-a', dx: TITLE_REF.cursorX[0], dy: 124, quarterTurns: DIR.RIGHT },
   ]);
+});
+
+test('ekran tytułowy pokazuje oba tryby i przesuwa kursor do multiplayer', () => {
+  const { sheet, screens } = recorder();
+  screens.drawTitle({ hiScore: 0, startStageNumber: 1, menuIndex: 1 });
+  assert.ok(sheet.textCalls.some(call => call.string === 'SOLO'));
+  assert.ok(sheet.textCalls.some(call => call.string === 'MULTIPLAYER'));
+  assert.deepEqual(sheet.drawCalls.at(-1), {
+    name: 'player-0-a', dx: TITLE_REF.cursorX[1], dy: 124, quarterTurns: DIR.RIGHT,
+  });
 });
 
 test('logo tytułowe mieści się w kadrze i nie zachodzi na linię rekordu ani na menu', () => {
@@ -371,7 +665,66 @@ test('logo tytułowe mieści się w kadrze i nie zachodzi na linię rekordu ani 
   assert.ok(TITLE_REF.logo.x + w <= CANVAS_W, 'logo nie wychodzi poza prawą krawędź');
   assert.ok(TITLE_REF.logo.y + h <= CANVAS_H, 'logo nie wychodzi poza dolną krawędź');
   assert.ok(TITLE_REF.logo.y >= TITLE_REF.roman.y + GLYPH_PX, 'logo pod linią rekordu');
-  assert.ok(TITLE_REF.logo.y + h <= TITLE_REF.cursor.y, 'logo nad kursorem menu');
+  assert.ok(TITLE_REF.logo.y + h <= TITLE_REF.menuY[0] - 4, 'logo nad kursorem menu');
+});
+
+test('ekrany pokoju rysują czytelne menu, kod, lobby i stan reconnect', () => {
+  const cases = [
+    ['drawMultiplayer', { menuIndex: 1 }, ['MULTIPLAYER', 'ZALOZ POKOJ', 'DOLACZ', 'WSTECZ']],
+    ['drawRoomCode', { roomInput: 'AB2X' }, ['KOD POKOJU', 'AB2X']],
+    ['drawConnecting', {}, ['MULTIPLAYER', 'LACZENIE']],
+    ['drawLobby', { roomCode: 'AB2X', peers: 2, localSlot: 0, startStageNumber: 7 },
+      ['POKOJ AB2X', 'GRACZE 2 Z 2', 'STAGE 7', 'ENTER START']],
+    ['drawReconnecting', {}, ['UTRACONO POLACZENIE', 'PROBA POWROTU']],
+    ['drawPeerGone', {}, ['GRACZ ODSZEDL', 'ENTER GRAJ SOLO', 'ESC MENU']],
+  ];
+  for (const [method, view, expected] of cases) {
+    const { ctx, sheet, screens } = recorder();
+    screens[method](view);
+    assert.deepEqual(sheet.textCalls.map(call => call.string), expected, method);
+    assert.deepEqual(ctx.fillRectCalls, [{ x: 0, y: 0, w: CANVAS_W, h: CANVAS_H, fillStyle: '#000' }]);
+    for (const call of sheet.textCalls) {
+      assert.deepEqual(unknownChars(call.string), [], `nieznany znak w ${method}: ${call.string}`);
+      assert.ok(call.dx >= 0 && call.dx + textWidth(call.string) <= CANVAS_W, `${method}: napis w kadrze`);
+    }
+  }
+});
+
+test('błąd multiplayer jest ASCII i zawija każdą linię do szerokości canvasu', () => {
+  const { sheet, screens } = recorder();
+  screens.drawMultiplayerError({
+    errorMessage: 'Serwer odmówił połączenia, ponieważ żądanie było niepoprawne oraz zbyt długie. '.repeat(12),
+  });
+  assert.equal(sheet.textCalls[0].string, 'BLAD MULTIPLAYER');
+  assert.ok(sheet.textCalls.length >= 4, 'długi komunikat jest rozbity na kilka linii');
+  for (const call of sheet.textCalls) {
+    assert.deepEqual(unknownChars(call.string), [], `komunikat używa tylko glifów ASCII: ${call.string}`);
+    assert.ok(call.dx >= 0 && call.dx + textWidth(call.string) <= CANVAS_W, `linia mieści się: ${call.string}`);
+  }
+  assert.ok(sheet.textCalls.slice(1, -1).every(call => call.dy < 176), 'komunikat nie zachodzi na ESC MENU');
+});
+
+test('tally coop mapuje rodzaje 0-3 bez przesunięcia i mieści dwie kolumny', () => {
+  const { sheet, screens } = recorder();
+  screens.drawCoopCleared({
+    stageNumber: 12,
+    paused: true,
+    coopTally: [
+      { slot: 0, total: 12300, tally: [
+        { kind: 0, count: 1 }, { kind: 1, count: 2 }, { kind: 2, count: 3 }, { kind: 3, count: 4 },
+      ] },
+      { slot: 1, total: 900, tally: [{ kind: 3, count: 2 }] },
+    ],
+  });
+  const strings = sheet.textCalls.map(call => call.string);
+  for (const expected of ['STAGE 12', '1P', '2P', '1 BASIC', '2 FAST', '3 POWER', '4 ARMOR', 'ENTER WZNOW']) {
+    assert.ok(strings.includes(expected), `brak ${expected}`);
+  }
+  assert.ok(!strings.some(value => value.includes('PLAYER')), 'kind 0 nie może być przesunięty na PLAYER');
+  for (const call of sheet.textCalls) {
+    assert.deepEqual(unknownChars(call.string), []);
+    assert.ok(call.dx >= 0 && call.dx + textWidth(call.string) <= CANVAS_W, `napis w kadrze: ${call.string}`);
+  }
 });
 
 test('kurtyna zasuwa się w pierwszej połowie, a numer planszy pokazuje po zamknięciu', () => {
