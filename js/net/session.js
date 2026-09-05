@@ -182,13 +182,18 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
       case 'pause': case 'stageCleared': case 'gameOver':
         if (!ready) break;
         state.applyReliable(message, time); resetTimeline(time); restoredRoomReady();
-        if (message.type === 'pause') publish({ kind: message.paused ? 'paused' : 'playing', bySlot: message.bySlot });
-        else if (message.type === 'stageCleared') publish({ kind: 'cleared', rows: message.rows });
-        else publish({ kind: 'gameover' });
+        if (message.type === 'pause') {
+          const view = state.view(time);
+          publish(view.phase === 'cleared'
+            ? { kind: 'cleared', rows: view.tally, paused: view.paused, bySlot: message.bySlot }
+            : { kind: message.paused ? 'paused' : 'playing', bySlot: message.bySlot });
+        } else if (message.type === 'stageCleared') {
+          publish({ kind: 'cleared', rows: message.rows, paused: state.view(time).paused, bySlot: status.bySlot });
+        } else publish({ kind: 'gameover' });
         break;
       case 'peer':
         if (message.event === 'gone') {
-          if (ready && status.kind === 'paused') publish({ kind: 'peer-gone', slot: message.slot });
+          if (ready && (status.kind === 'paused' || (status.kind === 'cleared' && status.paused))) publish({ kind: 'peer-gone', slot: message.slot });
         } else publish({ ...status, peerEvent: message });
         break;
       default: if (ready) state.applyReliable(message, time);
@@ -280,7 +285,7 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
     joinRoom: code => command('joinRoom', code, status.kind === 'lobby' && !inRoom),
     setStage: stage => command('setStage', stage, status.kind === 'lobby' && inRoom && slot === 0),
     start: () => command('start', undefined, status.kind === 'lobby' && inRoom && slot === 0),
-    togglePause: () => command('togglePause', undefined, ready && ['playing', 'paused'].includes(status.kind)),
+    togglePause: () => command('togglePause', undefined, ready && ['playing', 'paused', 'cleared'].includes(status.kind)),
     continueSolo: () => command('continueSolo', undefined, status.kind === 'peer-gone'),
     tick,
     view: (time = now()) => state?.view(time) ?? null,

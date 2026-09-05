@@ -372,3 +372,22 @@ test('Full usuwa rozliczoną granicę poprzedniej epoki', t => {
   state.tick({ tick: 0, frame: { shoot: true } }, 2);
   assert.deepEqual(state.drainSounds(), ['shoot']);
 });
+
+test('Pause i wznowienie są niezależne od cleared oraz nie usuwają tally', t => {
+  const { state } = setup(t);
+  const rows = [{ slot: 0, tally: [{ kind: 0, count: 3 }], total: 300 }];
+  state.applyReliable({ type: 'pause', paused: true, bySlot: 1 }, 0);
+  state.applyReliable({ type: 'stageCleared', rows }, 1);
+  assert.equal(state.view(1).phase, 'cleared'); assert.equal(state.view(1).paused, true);
+  for (const paused of [false, true, false]) {
+    state.applyReliable({ type: 'pause', paused, bySlot: 0 }, 2);
+    assert.equal(state.view(2).phase, 'cleared'); assert.equal(state.view(2).paused, paused);
+    assert.deepEqual(state.view(2).tally, rows);
+    assert.equal(state.tick({ tick: state.checkpointTick, frame: { dir: 1, shoot: true } }, 3), null);
+    assert.deepEqual(state.drainSounds(), []);
+  }
+  state.applyReliable({ type: 'stageStart', tick: 50, stageIndex: 1 }, 4);
+  state.applyReliable(full({ tick: 50 }), 5);
+  assert.equal(state.view(5).phase, 'playing'); assert.equal(state.view(5).paused, false);
+  assert.deepEqual(state.view(5).tally, []);
+});

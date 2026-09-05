@@ -31,6 +31,7 @@ export function createNetworkState({ slot, prediction }) {
   let remainingEnemies = 0;
   let stageIndex = 0;
   let phase = 'waiting';
+  let paused = false;
   let tally = [];
   let lastSnapshotTick = null;
   let disposed = false;
@@ -69,6 +70,7 @@ export function createNetworkState({ slot, prediction }) {
     remainingEnemies = 0;
     stageIndex = 0;
     phase = 'waiting';
+    paused = false;
     tally = [];
     lastSnapshotTick = null;
     pendingShotSounds.clear();
@@ -89,6 +91,7 @@ export function createNetworkState({ slot, prediction }) {
         remainingEnemies = message.remainingKinds.length + dynamic.tanks.filter(tank => tank.kind !== 0).length;
         stageIndex = message.stageIndex;
         phase = 'playing';
+        paused = false;
         tally = [];
         lastSnapshotTick = message.tick;
         prediction.applyTerrain(level.cells);
@@ -145,7 +148,12 @@ export function createNetworkState({ slot, prediction }) {
         if (level) { phase = 'gameover'; resetMotion(); }
         break;
       case 'pause':
-        if (level) { phase = message.paused ? 'paused' : 'playing'; resetTimeline(); }
+        if (level) {
+          paused = message.paused;
+          // Pauza pokoju nie zmienia podsumowania rozstrzygniętej planszy.
+          if (phase !== 'cleared') phase = paused ? 'paused' : 'playing';
+          resetTimeline();
+        }
         break;
       case 'stageStart':
         reset();
@@ -193,7 +201,7 @@ export function createNetworkState({ slot, prediction }) {
       renderOffsetX: predicted.visualCorrection.x, renderOffsetY: predicted.visualCorrection.y }] : [];
     return {
       localSlot: slot, level: level ? { ...level, cells: new Uint8Array(level.cells) } : null,
-      eagleAlive, elapsedMs: nowMs, phase, stats: structuredClone(stats), tally: structuredClone(tally),
+      eagleAlive, elapsedMs: nowMs, phase, paused, stats: structuredClone(stats), tally: structuredClone(tally),
       stageNumber: stageIndex + 1, remainingEnemies,
       tanks: [...own, ...sampled.tanks.filter(tank => tank.id !== localId())].map(tank => tankView(tank, statsByTank)),
       bullets: [...ownBullets(), ...predicted.bullets,

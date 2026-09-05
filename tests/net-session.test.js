@@ -383,3 +383,44 @@ test('stall serwera: InputBuffer trzyma kierunek bez ponawiania shoot, klient wr
   assert.ok(tr.inputs.slice(count).every(value => value.shoots.every(shoot => shoot === 0)));
   assert.deepEqual(f.session.drainSounds(), []);
 });
+
+test('restore Full → Pause → StageCleared pozwala wznowić pokój i zachowuje tally', async t => {
+  const f = fixture(t); (await f.playing()).emit('closed'); await f.clock.advance(250);
+  const tr = f.transports[1]; const rows = [{ slot: 0, tally: [{ kind: 0, count: 3 }], total: 300 }];
+  tr.emit('reliable', welcome()); tr.emit('reliable', full(50));
+  tr.emit('reliable', { type: 'pause', paused: true, bySlot: 1 });
+  tr.emit('reliable', { type: 'stageCleared', rows });
+  assert.equal(f.session.status().kind, 'cleared');
+  assert.equal(f.session.status().paused, true);
+  assert.equal(f.session.status().bySlot, 1);
+  assert.deepEqual(f.session.status().rows, rows);
+  assert.equal(await f.session.togglePause(), true);
+  assert.equal(tr.writes.at(-1).type, 'togglePause');
+  tr.emit('reliable', { type: 'pause', paused: false, bySlot: 0 });
+  assert.equal(f.session.status().kind, 'cleared');
+  assert.equal(f.session.status().paused, false);
+  assert.deepEqual(f.session.status().rows, rows);
+  assert.equal(f.session.view().phase, 'cleared');
+  assert.deepEqual(f.session.view().tally, rows);
+  f.session.tick({ dir: 1, shoot: true }, f.clock.now()); assert.equal(tr.inputs.length, 0);
+  tr.emit('reliable', { type: 'stageStart', tick: 70, stageIndex: 1 });
+  tr.emit('reliable', full(70));
+  assert.equal(f.session.status().kind, 'playing'); assert.deepEqual(f.session.view().tally, []);
+  f.session.tick({ dir: 1 }, f.clock.now()); assert.equal(tr.inputs.length, 1);
+});
+
+test('pauza podczas tally zachowuje podsumowanie; Gone i ContinueSolo nadal działają', async t => {
+  const f = fixture(t); const tr = await f.playing(); const rows = [{ slot: 0, tally: [], total: 200 }];
+  tr.emit('reliable', { type: 'stageCleared', rows });
+  tr.emit('reliable', { type: 'pause', paused: true, bySlot: 1 });
+  assert.equal(f.session.status().kind, 'cleared'); assert.equal(f.session.status().paused, true);
+  assert.equal(f.session.view().phase, 'cleared');
+  tr.emit('reliable', { type: 'peer', event: 'gone', slot: 1 });
+  assert.equal(f.session.status().kind, 'peer-gone');
+  assert.equal(f.session.view().phase, 'cleared');
+  assert.equal(await f.session.continueSolo(), true);
+  tr.emit('reliable', { type: 'pause', paused: false, bySlot: 0 });
+  assert.equal(f.session.status().kind, 'cleared'); assert.equal(f.session.status().paused, false);
+  assert.deepEqual(f.session.status().rows, rows);
+  assert.deepEqual(f.session.view().tally, rows);
+});
