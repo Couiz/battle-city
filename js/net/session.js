@@ -285,7 +285,8 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
     joinRoom: code => command('joinRoom', code, status.kind === 'lobby' && !inRoom),
     setStage: stage => command('setStage', stage, status.kind === 'lobby' && inRoom && slot === 0),
     start: () => command('start', undefined, status.kind === 'lobby' && inRoom && slot === 0),
-    togglePause: () => command('togglePause', undefined, ready && ['playing', 'paused', 'cleared'].includes(status.kind)),
+    togglePause: () => command('togglePause', undefined, ready
+      && (['playing', 'paused'].includes(status.kind) || (status.kind === 'cleared' && status.paused === true))),
     continueSolo: () => command('continueSolo', undefined, status.kind === 'peer-gone'),
     tick,
     view: (time = now()) => state?.view(time) ?? null,

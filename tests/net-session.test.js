@@ -424,3 +424,19 @@ test('pauza podczas tally zachowuje podsumowanie; Gone i ContinueSolo nadal dzia
   assert.deepEqual(f.session.status().rows, rows);
   assert.deepEqual(f.session.view().tally, rows);
 });
+
+test('niepauzowane podsumowanie nie pozwala zatrzymać odliczania TogglePause', async t => {
+  const f = fixture(t); const tr = await f.playing();
+  tr.emit('reliable', { type: 'stageCleared', rows: [] });
+  assert.equal(f.session.status().paused, false);
+  const writesBefore = tr.writes.length;
+  assert.equal(await f.session.togglePause(), false);
+  assert.equal(tr.writes.length, writesBefore);
+  tr.emit('reliable', { type: 'pause', paused: true, bySlot: 1 });
+  assert.equal(await f.session.togglePause(), true);
+  tr.emit('reliable', { type: 'pause', paused: false, bySlot: 0 });
+  const writesAfterResume = tr.writes.length;
+  assert.equal(await f.session.togglePause(), false);
+  assert.equal(tr.writes.length, writesAfterResume);
+  assert.equal(f.session.status().kind, 'cleared');
+});
