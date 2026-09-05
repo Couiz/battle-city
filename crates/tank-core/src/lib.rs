@@ -20,6 +20,9 @@ pub use game::create_coop_game_state;
 #[cfg(feature = "wasm")]
 pub mod wasm_api;
 
+#[cfg(feature = "wasm")]
+pub mod wasm_net;
+
 #[cfg(test)]
 mod smoke {
     #[test]
