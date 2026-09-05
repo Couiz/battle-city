@@ -208,9 +208,9 @@ osobną kontrolą: zastany dług ostrzeżeń w `tank-core` nie jest zielonym wyn
 
 Kontrola przeglądarki 2026-09-06 potwierdziła rzeczywiste utworzenie/dołączenie do pokoju,
 lobby 2/2, start hosta, dwa canvasy z graczami i osobnym HUD oraz wspólny Game Over po
-zniszczeniu bazy. Próba używała jeszcze ręcznie poprawionego numerycznego URL pinu;
-ponowna kontrola z automatycznie publikowanym URL po poprawce producenta pozostaje
-osobnym krokiem. Pauza, reconnect, ocena lokalnego ruchu/strzału i przejście całej planszy
+zniszczeniu bazy. Pierwsza próba używała ręcznie poprawionego URL pinu. Po przebudowie i restarcie
+domyślnego serwera kontroler ponownie utworzył pokój z automatycznie opublikowanym
+`https://127.0.0.1:4433`, bez ręcznej zmiany konfiguracji. Pauza, reconnect, ocena lokalnego ruchu/strzału i przejście całej planszy
 nie zostały tą próbą potwierdzone. Test był wyciszony.
 
 ### Ręczny smoke test dwóch okien

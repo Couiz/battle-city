@@ -2127,6 +2127,8 @@ Expected: statyczny klient pod `http://localhost:8000/`.
 Częściowo potwierdzone przez kontrolera: rzeczywiste WebTransport, create/join, lobby 2/2,
 start hosta, dwa canvasy z graczami/HUD i wspólny Game Over po zniszczeniu bazy. Próba
 używała ręcznie poprawionego numerycznego URL pinu przed przebudową producenta.
+Po przebudowie i restarcie domyślnego serwera potwierdzono także utworzenie pokoju
+z niezmienionym, automatycznie opublikowanym URL `https://127.0.0.1:4433`.
 Nie zaliczono pauzy, reconnect, lokalnego ruchu/strzału, przejścia planszy ani końcowego
 smoke solo. Pełna lista poniżej pozostaje niewykonana; audio było wyciszone.
 
