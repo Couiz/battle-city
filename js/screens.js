@@ -80,8 +80,8 @@ export function createApp({ storage, rng = Math.random, multiplayer = unavailabl
       }
     },
 
-    view() {
-      const coop = multiplayer.view?.() ?? null;
+    view(now) {
+      const coop = multiplayer.view?.(now) ?? null;
       const networkStage = coop?.stageNumber ?? roomStageIndex + 1;
       return {
         screen: app.screen,
@@ -517,6 +517,7 @@ export function createScreenRenderer(ctx, sheet) {
       sheet.text(ctx, 'MULTIPLAYER', TITLE_MODE_X[1], TITLE_MENU_Y);
       sheet.text(ctx, `STAGE ${view.startStageNumber}`, TITLE_MENU_X, TITLE_MENU_Y + TITLE_MENU_STEP);
       sheet.text(ctx, 'M MUTE', TITLE_MENU_X, TITLE_MENU_Y + 2 * TITLE_MENU_STEP);
+      sheet.text(ctx, 'LEFT RIGHT TRYB  UP DOWN STAGE', 8, 208);
       sheet.draw(ctx, 'player-0-a', TITLE_CURSOR_X[view.menuIndex === 1 ? 1 : 0], TITLE_CURSOR_Y, DIR.RIGHT);
     },
 

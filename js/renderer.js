@@ -46,17 +46,20 @@ export function createRenderer(ctx, sheet) {
     drawTanks(tanks, elapsedMs = 0) {
       for (const tank of tanks) {
         if (tank.dead) continue;
+        const x = Math.round(tank.rect.x + (tank.renderOffsetX ?? 0));
+        const y = Math.round(tank.rect.y + (tank.renderOffsetY ?? 0));
         if (tank.spawnBlinkMs > 0) {
           // W fazie pojawiania się rysujemy tylko gwiazdkę zamiast czołgu —
           // cztery klatki z arkusza po 100 ms, w kółko aż do końca odliczania.
           const frame = Math.floor(tank.spawnBlinkMs / 100) % 4;
-          sheet.draw(ctx, `star-${frame}`, Math.round(tank.rect.x), Math.round(tank.rect.y));
+          sheet.draw(ctx, `star-${frame}`, x, y);
           continue;
         }
         const frame = tank.treadPhase === 0 ? 'a' : 'b';
         let name;
         if (tank.side === 'player') {
-          name = `player-${tank.tier ?? 0}-${frame}`;
+          const prefix = tank.slot === 1 ? 'player-green' : 'player';
+          name = `${prefix}-${tank.tier ?? 0}-${frame}`;
         } else if (tank.flashing && Math.floor(elapsedMs / 150) % 2 === 1) {
           // Wróg z bonusem miga czerwienią, jak w oryginale.
           name = `enemy-${tank.kind}-flash-${frame}`;
@@ -66,7 +69,7 @@ export function createRenderer(ctx, sheet) {
         } else {
           name = `enemy-${tank.kind}-${frame}`;
         }
-        sheet.draw(ctx, name, Math.round(tank.rect.x), Math.round(tank.rect.y), tank.dir);
+        sheet.draw(ctx, name, x, y, tank.dir);
       }
     },
 
@@ -108,7 +111,9 @@ export function createRenderer(ctx, sheet) {
       for (const tank of tanks) {
         if (tank.dead || tank.shieldMs <= 0) continue;
         const frame = Math.floor(elapsedMs / SHIELD_BLINK_MS) % 2;
-        sheet.draw(ctx, `shield-${frame}`, Math.round(tank.rect.x), Math.round(tank.rect.y));
+        const x = Math.round(tank.rect.x + (tank.renderOffsetX ?? 0));
+        const y = Math.round(tank.rect.y + (tank.renderOffsetY ?? 0));
+        sheet.draw(ctx, `shield-${frame}`, x, y);
       }
     },
 

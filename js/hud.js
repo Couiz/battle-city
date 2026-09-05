@@ -18,6 +18,8 @@ const LABEL_Y = 128;                        // „I P"
 const LIVES_Y = LABEL_Y + ICON_PX;          // 136 — ikona czołgu i liczba żyć
 const FLAG_Y = 176;
 const STAGE_Y = FLAG_Y + 16;                // 192 — tuż pod flagą 16×16
+const ONLINE_LABEL_Y = [120, 144];
+const ONLINE_SCORE_X = [FIELD_X, FIELD_X + 112];
 
 // Liczby w pasku są dosunięte do prawej krawędzi pola szerokiego na dwa kafle:
 // „13" zaczyna się w x=232, samo „9" dopiero w x=240 (nes03 vs nes02). Ta sama
@@ -38,18 +40,34 @@ export function enemyIconLayout(count) {
 
 export function createHud(ctx, sheet) {
   return {
-    draw(state) {
+    draw(state, { multiplayer = false } = {}) {
       // Tła nie malujemy: `renderer.clear()` pokrywa szarością cały ekran,
       // a pole gry przycina się klipem w main.js.
       for (const icon of enemyIconLayout(state.remainingEnemies)) {
         sheet.draw(ctx, 'hud-enemy', icon.x, icon.y);
       }
 
-      sheet.draw(ctx, 'roman-1-black', SIDEBAR_X, LABEL_Y);
-      sheet.text(ctx, 'P', SIDEBAR_X + GLYPH_PX, LABEL_Y, { color: 'black' });
-      sheet.draw(ctx, 'hud-player', SIDEBAR_X, LIVES_Y);
-      const lives = String(Math.max(0, state.lives));
-      sheet.text(ctx, lives, numberX(lives), LIVES_Y, { color: 'black' });
+      if (multiplayer) {
+        const stats = [...(state.stats ?? [])].sort((a, b) => a.slot - b.slot);
+        for (const stat of stats) {
+          if (stat.slot !== 0 && stat.slot !== 1) continue;
+          const y = ONLINE_LABEL_Y[stat.slot];
+          const lives = String(Math.max(0, stat.lives));
+          const score = String(Math.max(0, stat.score)).slice(-6);
+          sheet.text(ctx, `${stat.slot + 1}P`, SIDEBAR_X, y, { color: 'black' });
+          if (lives.length === 1) {
+            sheet.draw(ctx, stat.slot === 0 ? 'hud-player' : 'hud-player-green', SIDEBAR_X, y + 8);
+          }
+          sheet.text(ctx, lives, numberX(lives), y + 8, { color: 'black' });
+          sheet.text(ctx, `${stat.slot + 1}P ${score}`, ONLINE_SCORE_X[stat.slot], 0, { color: 'black' });
+        }
+      } else {
+        sheet.draw(ctx, 'roman-1-black', SIDEBAR_X, LABEL_Y);
+        sheet.text(ctx, 'P', SIDEBAR_X + GLYPH_PX, LABEL_Y, { color: 'black' });
+        sheet.draw(ctx, 'hud-player', SIDEBAR_X, LIVES_Y);
+        const lives = String(Math.max(0, state.lives));
+        sheet.text(ctx, lives, numberX(lives), LIVES_Y, { color: 'black' });
+      }
 
       sheet.draw(ctx, 'hud-flag', SIDEBAR_X, FLAG_Y);
       const stage = String(state.stageNumber);

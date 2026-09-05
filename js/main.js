@@ -1,6 +1,6 @@
 import {
   CANVAS_W, CANVAS_H, FIELD_X, FIELD_Y, FIELD_PX,
-  TICK_MS, MAX_CATCHUP_TICKS, CURTAIN_MS, GAMEOVER_MS,
+  CURTAIN_MS, GAMEOVER_MS,
 } from './constants.js';
 import { buildSpriteSheet } from './sprites.js';
 import { createRenderer } from './renderer.js';
@@ -10,6 +10,10 @@ import { createInput } from './input.js';
 import { createHud } from './hud.js';
 import { createAudio } from './audio.js';
 import { initCore } from './core.js';
+import { startLoop, stepClient } from './client-runtime.js';
+import { createBrowserMultiplayer, safeSessionStore } from './multiplayer.js';
+
+export { startLoop } from './client-runtime.js';
 
 await initCore();
 
@@ -22,27 +26,6 @@ export function scaleCanvas(canvas, viewport = window) {
   canvas.style.width = `${CANVAS_W * scale}px`;
   canvas.style.height = `${CANVAS_H * scale}px`;
   return scale;
-}
-
-// Pętla ze stałym krokiem logiki. Limit nadrabiania chroni przed skokiem
-// encji po powrocie do karty, która była w tle.
-export function startLoop(step, draw) {
-  let previous = performance.now();
-  let debt = 0;
-  function frame(now) {
-    debt += now - previous;
-    previous = now;
-    let ticks = 0;
-    while (debt >= TICK_MS && ticks < MAX_CATCHUP_TICKS) {
-      step(TICK_MS);
-      debt -= TICK_MS;
-      ticks += 1;
-    }
-    if (debt > TICK_MS * MAX_CATCHUP_TICKS) debt = 0;
-    draw();
-    requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
 }
 
 const canvas = document.getElementById('screen');
@@ -59,7 +42,20 @@ const sheet = buildSpriteSheet((w, h) => {
 });
 const renderer = createRenderer(ctx, sheet);
 const hud = createHud(ctx, sheet);
-const app = createApp({ storage: createStorage() });
+const WebTransportConstructor = window.WebTransport;
+const multiplayer = createBrowserMultiplayer({
+  pageHref: window.location.href,
+  createWebTransport: typeof WebTransportConstructor === 'function'
+    ? (url, options) => new WebTransportConstructor(url, options)
+    : null,
+  sessionStore: safeSessionStore(window),
+  loadHash: async url => {
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  },
+});
+const app = createApp({ storage: createStorage(), multiplayer });
 const screens = createScreenRenderer(ctx, sheet);
 
 const input = createInput(window);
@@ -93,45 +89,55 @@ function safeAudio(action) {
 }
 
 startLoop(
-  (dt) => {
-    // `mute` czytamy przed `app.step`, bo KeyM nie jest akcją menu i nie ma z nią
-    // konfliktu; `start`, `up` i `down` konsumuje wyłącznie maszyna stanów.
-    if (input.consumeAction('mute')) safeAudio(() => audio.toggleMute());
-    if (app.state) {
-      app.state.controls.dir = input.direction();
-      app.state.controls.shoot = input.consumeAction('shoot');
-    }
-    app.step(dt, input);
-    if (app.state) {
-      for (const name of app.state.sounds) safeAudio(() => audio.play(name));
-      // Czyścimy po odtworzeniu — na pauzie tick nie działa i dźwięk
-      // powtarzałby się w każdej klatce.
-      app.state.sounds.length = 0;
-      safeAudio(() => audio.setEngine(
-        app.screen !== 'playing' || app.state.player.dead
-          ? 'off'
-          : (app.state.player.moving ? 'move' : 'idle'),
-      ));
-    } else {
-      safeAudio(() => audio.setEngine('off'));
-    }
-  },
-  () => {
-    const view = app.view();
+  (dt, now) => stepClient({ app, input, multiplayer, audio, safeAudio }, dt, now),
+  (now) => {
+    multiplayer.advanceRender(now);
+    const view = app.view(now);
     if (view.screen === 'title') {
       screens.drawTitle(view);
+      return;
+    }
+    if (view.screen === 'multiplayer') {
+      screens.drawMultiplayer(view);
+      return;
+    }
+    if (view.screen === 'room-code') {
+      screens.drawRoomCode(view);
+      return;
+    }
+    if (view.screen === 'connecting') {
+      screens.drawConnecting(view);
+      return;
+    }
+    if (view.screen === 'lobby') {
+      screens.drawLobby(view);
+      return;
+    }
+    if (view.screen === 'reconnecting') {
+      screens.drawReconnecting(view);
+      return;
+    }
+    if (view.screen === 'peer-gone') {
+      screens.drawPeerGone(view);
+      return;
+    }
+    if (view.screen === 'multiplayer-error') {
+      screens.drawMultiplayerError(view);
+      return;
+    }
+    if (view.screen === 'coop-cleared') {
+      screens.drawCoopCleared(view);
       return;
     }
     if (view.screen === 'cleared') {
       screens.drawCleared(view);
       return;
     }
-    // Poniżej rysujemy pole gry, więc stan musi istnieć. Dziś jedynym ekranem
-    // bez stanu jest `title`, obsłużony wyżej — ta osłona pilnuje, żeby kolejny
-    // taki ekran skończył się pustą klatką, a nie TypeError co klatkę.
-    if (!app.state) return;
-
-    const state = app.state;
+    const multiplayerScreen = view.screen.startsWith('coop-');
+    const state = view.screen.startsWith('coop-') ? view.coop : app.state;
+    // StageStart zeruje świat przed kolejnym Full. Przejściowa klatka nie może
+    // wejść do renderera terenu z level=null.
+    if (!state?.level) return;
     const waterFrame = Math.floor(state.elapsedMs / 300) % 2;
     renderer.clear();
     // Renderer i nakładki rozgrywki liczą w układzie pola (0,0 = lewy górny róg
@@ -151,11 +157,13 @@ startLoop(
     renderer.drawEagle(state.level, state.eagleAlive);
     renderer.drawForestOverlay(state.level);
     renderer.drawEffects(state.effects);
-    if (view.screen === 'paused') screens.drawPause(view);
-    if (view.screen === 'gameover') screens.drawGameOver(view, GAMEOVER_MS);
+    if (view.screen === 'paused' || view.screen === 'coop-paused') screens.drawPause(view);
+    if (view.screen === 'gameover' || view.screen === 'coop-gameover') {
+      screens.drawGameOver(view, GAMEOVER_MS);
+    }
     ctx.restore();
 
-    hud.draw(state);
+    hud.draw(state, { multiplayer: multiplayerScreen });
     // Kurtyna zakrywa cały ekran razem z ramką i paskiem, więc poza translacją.
     if (view.screen === 'curtain') screens.drawCurtain(view, CURTAIN_MS);
   },

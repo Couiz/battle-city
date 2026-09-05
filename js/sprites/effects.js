@@ -378,6 +378,7 @@ const HUD_PLAYER = [
   '.c.ccc.c',
   '.c..c..c',
 ];
+const HUD_PLAYER_GREEN = HUD_PLAYER.map(row => row.replaceAll('c', '8'));
 // Rzymska jedynka („I" z „I P", „I- 00" i „I-PLAYER") mieszka w js/sprites/font.js —
 // to kafel czcionki oryginału, a nie ozdoba paska HUD, i potrzebuje tych samych
 // czterech wariantów barwnych co litery.
@@ -425,5 +426,6 @@ export const EFFECT_BITMAPS = {
   'points-500': POINTS_500,
   'hud-enemy': HUD_ENEMY,
   'hud-player': HUD_PLAYER,
+  'hud-player-green': HUD_PLAYER_GREEN,
   'hud-flag': HUD_FLAG,
 };

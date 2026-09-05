@@ -635,6 +635,7 @@ test('ekran tytułowy czyści canvas i odtwarza układ oryginału', () => {
   // więc napis zaczyna się od myślnika w kaflu obok.
   assert.deepEqual(sheet.textCalls.map((c) => c.string), [
     '-    00 HI- 12300', 'SOLO', 'MULTIPLAYER', 'STAGE 7', 'M MUTE',
+    'LEFT RIGHT TRYB  UP DOWN STAGE',
   ]);
   assert.deepEqual(sheet.textCalls.map((c) => [c.dx, c.dy]), [
     [TITLE_REF.roman.x + GLYPH_PX, TITLE_REF.roman.y],
@@ -642,6 +643,7 @@ test('ekran tytułowy czyści canvas i odtwarza układ oryginału', () => {
     [TITLE_REF.modeX[1], TITLE_REF.menuY[0]],
     [TITLE_REF.detailsX, TITLE_REF.menuY[1]],
     [TITLE_REF.detailsX, TITLE_REF.menuY[2]],
+    [8, 208],
   ]);
   for (const call of sheet.textCalls) {
     assert.deepEqual(unknownChars(call.string), [], `nieznany znak w "${call.string}"`);
@@ -1281,7 +1283,7 @@ function screensVisitedInFullRun() {
 
 function mainDrawCallback() {
   const source = readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
-  const match = source.match(/\n {2}\(\) => \{\n([\s\S]*?)\n {2}\},\n\);/);
+  const match = source.match(/\n {2}\(now\) => \{\n([\s\S]*?)\n {2}\},\n\);/);
   assert.ok(match, 'nie znaleziono callbacku rysowania w main.js');
   return match[1];
 }
@@ -1322,13 +1324,29 @@ test('pętla rysowania w main.js obsługuje każdy ekran, w który wchodzi maszy
 
 test('pętla rysowania osłania się przed brakiem stanu gry', () => {
   const body = mainDrawCallback();
-  assert.ok(/if \(!app\.state\) return;/.test(body),
-    'brak wyjścia z klatki, gdy nie ma stanu gry');
-  const guard = body.indexOf('if (!app.state) return;');
-  assert.ok(guard < body.indexOf('const state = app.state;'),
-    'osłona musi stać przed pierwszym użyciem stanu');
-  assert.ok(guard > body.indexOf("view.screen === 'cleared'"),
+  assert.ok(/if \(!state\?\.level\) return;/.test(body),
+    'brak wyjścia z klatki, gdy solo lub sieć nie ma planszy');
+  const guard = body.indexOf('if (!state?.level) return;');
+  assert.ok(guard > body.indexOf('const state ='),
+    'osłona musi sprawdzać wybrane źródło stanu');
+  assert.ok(guard > body.indexOf("view.screen === 'coop-cleared'"),
     'ekrany bez pola gry obsługujemy wcześniej, osłona jest siatką bezpieczeństwa');
+});
+
+test('pętla rysowania obsługuje wszystkie ekrany multiplayer i bierze świat z view.coop', () => {
+  const body = mainDrawCallback();
+  for (const [screen, method] of [
+    ['multiplayer', 'drawMultiplayer'], ['room-code', 'drawRoomCode'],
+    ['connecting', 'drawConnecting'], ['lobby', 'drawLobby'],
+    ['reconnecting', 'drawReconnecting'], ['peer-gone', 'drawPeerGone'],
+    ['multiplayer-error', 'drawMultiplayerError'], ['coop-cleared', 'drawCoopCleared'],
+  ]) {
+    assert.ok(body.includes(`view.screen === '${screen}'`), `brak ekranu ${screen}`);
+    assert.ok(body.includes(`screens.${method}(`), `brak screens.${method}`);
+  }
+  assert.ok(body.includes("view.screen.startsWith('coop-') ? view.coop : app.state"));
+  assert.ok(body.includes('hud.draw(state, { multiplayer: multiplayerScreen })'));
+  assert.ok(body.includes('multiplayer.advanceRender(now)'));
 });
 
 // --- rekord widoczny w trakcie gry ----------------------------------------
