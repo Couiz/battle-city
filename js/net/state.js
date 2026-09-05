@@ -1,0 +1,185 @@
+import { createSnapshotBuffer } from './interpolation.js';
+
+const TANK_KINDS = Object.freeze(['player', 'basic', 'fast', 'power', 'armor']);
+const POWERUP_KINDS = Object.freeze(['star', 'grenade', 'helmet', 'clock', 'shovel', 'tank']);
+const EFFECT_MS = Object.freeze({ boom: 150, bigboom: 400, score: 600 });
+const emptyDynamic = () => ({ tanks: [], bullets: [], powerups: [] });
+const rect = (item, size) => ({ x: item.x, y: item.y, w: size, h: size });
+const tankView = (tank, statsByTank) => ({
+  id: tank.id, slot: statsByTank.get(tank.id)?.slot ?? null,
+  side: tank.kind === 0 ? 'player' : 'enemy', kind: TANK_KINDS[tank.kind],
+  rect: rect(tank, 16), dir: tank.dir, moving: tank.moving,
+  treadPhase: tank.moving ? 1 : 0, tier: tank.tier, armorHits: tank.armorHits,
+  shieldMs: tank.shielded ? 1 : 0, frozenMs: tank.frozen ? 1 : 0,
+  spawnBlinkMs: tank.blinking ? 1 : 0, flashing: tank.flashing, dead: false,
+  renderOffsetX: tank.renderOffsetX ?? 0, renderOffsetY: tank.renderOffsetY ?? 0,
+});
+
+/** Właściciel predykcji. Reliable rozstrzyga świat, migawki korygują ruch. */
+export function createNetworkState({ slot, prediction }) {
+  if (slot !== 0 && slot !== 1) throw new RangeError('invalid player slot');
+  const snapshots = createSnapshotBuffer();
+  let level = null;
+  let stats = [];
+  let dynamic = emptyDynamic();
+  let powerups = [];
+  let effects = [];
+  let sounds = [];
+  let eagleAlive = true;
+  let remainingEnemies = 0;
+  let stageIndex = 0;
+  let phase = 'waiting';
+  let tally = [];
+  let lastSnapshotTick = null;
+  let disposed = false;
+
+  function requireOpen() {
+    if (disposed) throw new Error('network state is disposed');
+  }
+  function localId() { return stats.find(item => item.slot === slot)?.tankId; }
+  function localTank() { return dynamic.tanks.find(tank => tank.id === localId()) ?? null; }
+  function ownBullets() { return dynamic.bullets.filter(bullet => bullet.ownerId === localId() && !bullet.enemy); }
+
+  function resetMotion() {
+    snapshots.clear();
+    prediction.start(lastSnapshotTick ?? 0, localTank(), ownBullets());
+  }
+  function resetTimeline() {
+    requireOpen();
+    resetMotion();
+    effects = [];
+    sounds = [];
+    return lastSnapshotTick;
+  }
+  function reset() {
+    requireOpen();
+    level = null;
+    stats = [];
+    dynamic = emptyDynamic();
+    powerups = [];
+    eagleAlive = true;
+    remainingEnemies = 0;
+    stageIndex = 0;
+    phase = 'waiting';
+    tally = [];
+    lastSnapshotTick = null;
+    resetTimeline();
+  }
+
+  function applyReliable(message, nowMs) {
+    requireOpen();
+    switch (message.type) {
+      case 'full':
+        level = { stage: message.stageIndex, cells: new Uint8Array(message.cells) };
+        stats = structuredClone(message.stats);
+        dynamic = structuredClone(message.dynamic);
+        powerups = structuredClone(message.dynamic.powerups);
+        eagleAlive = message.eagleAlive;
+        remainingEnemies = message.remainingKinds.length + dynamic.tanks.filter(tank => tank.kind !== 0).length;
+        stageIndex = message.stageIndex;
+        phase = 'playing';
+        tally = [];
+        lastSnapshotTick = message.tick;
+        prediction.applyTerrain(level.cells);
+        resetTimeline();
+        break;
+      case 'terrain':
+        if (!level) break;
+        for (const { index, tile } of message.changes) level.cells[index] = tile;
+        prediction.applyTerrain(level.cells);
+        break;
+      case 'powerup': {
+        if (!level) break;
+        const same = item => item.kind === message.kind && item.x === message.x && item.y === message.y;
+        powerups = powerups.filter(item => !same(item));
+        if (message.spawned) powerups.push({ kind: message.kind, x: message.x, y: message.y });
+        break;
+      }
+      case 'fx':
+        if (!level) break;
+        effects = effects.filter(effect => effect.expiresAt > nowMs);
+        effects.push(...message.effects.map(effect => ({ ...effect, expiresAt: nowMs + EFFECT_MS[effect.kind] })));
+        // Fx nie ma właściciela dźwięku: zachowujemy zdarzenia serwera, bez zgadywania deduplikacji.
+        sounds.push(...message.sounds);
+        break;
+      case 'eagle': if (level) eagleAlive = false; break;
+      case 'stats': if (level) stats = structuredClone(message.stats); break;
+      case 'stageCleared':
+        if (!level) break;
+        phase = 'cleared';
+        tally = structuredClone(message.rows);
+        resetMotion();
+        break;
+      case 'gameOver':
+        if (level) { phase = 'gameover'; resetMotion(); }
+        break;
+      case 'pause':
+        if (level) { phase = message.paused ? 'paused' : 'playing'; resetTimeline(); }
+        break;
+      case 'stageStart':
+        reset();
+        stageIndex = message.stageIndex;
+        break;
+      case 'welcome': case 'room': case 'peer': case 'error': case 'pong': break;
+      default: throw new Error(`nieobsługiwana wiadomość serwera: ${message.type}`);
+    }
+  }
+
+  function applySnapshot(snapshot, nowMs) {
+    requireOpen();
+    if (!level || (lastSnapshotTick !== null && ((snapshot.tick - lastSnapshotTick) | 0) <= 0)) return false;
+    snapshots.push(snapshot, nowMs);
+    dynamic = structuredClone(snapshot.dynamic);
+    lastSnapshotTick = snapshot.tick;
+    remainingEnemies = snapshot.remainingEnemies;
+    prediction.reconcile({ tick: snapshot.tick, localTank: localTank(), authoritativeBullets: ownBullets() });
+    return true;
+  }
+
+  function tick({ tick, frame }, _nowMs) {
+    requireOpen();
+    if (!level || phase !== 'playing') return null;
+    const result = prediction.tick(tick, frame, dynamic.tanks.filter(tank => tank.id !== localId()));
+    sounds.push(...result.events.map(() => 'shoot'));
+    return result;
+  }
+
+  function view(nowMs) {
+    const sampled = snapshots.sample(nowMs) ?? dynamic;
+    const predicted = prediction.view();
+    const statsByTank = new Map(stats.map(item => [item.tankId, item]));
+    const own = predicted.tank ? [{ ...predicted.tank,
+      renderOffsetX: predicted.visualCorrection.x, renderOffsetY: predicted.visualCorrection.y }] : [];
+    return {
+      localSlot: slot, level: level ? { ...level, cells: new Uint8Array(level.cells) } : null,
+      eagleAlive, elapsedMs: nowMs, phase, stats: structuredClone(stats), tally: structuredClone(tally),
+      stageNumber: stageIndex + 1, remainingEnemies,
+      tanks: [...own, ...sampled.tanks.filter(tank => tank.id !== localId())].map(tank => tankView(tank, statsByTank)),
+      bullets: [...ownBullets(), ...predicted.bullets,
+        ...sampled.bullets.filter(bullet => bullet.ownerId !== localId() || bullet.enemy)]
+        .map(bullet => ({ ...bullet, rect: rect(bullet, 4), dead: false })),
+      // Reliable jest jedynym źródłem zmian bonusów pomiędzy pełnymi stanami.
+      powerups: powerups.map(item => ({ ...item, kind: POWERUP_KINDS[item.kind], rect: rect(item, 16), taken: false })),
+      effects: effects.filter(effect => effect.expiresAt > nowMs).map(({ expiresAt, ...effect }) => ({ ...effect, msLeft: expiresAt - nowMs })),
+      sounds: [...sounds],
+    };
+  }
+
+  return {
+    applyReliable, applySnapshot, tick, view, resetTimeline, reset,
+    get checkpointTick() { return level ? prediction.view().tick : null; },
+    // Bootstrap wywołuje raz na klatkę, a nie przy każdym odczycie view.
+    advanceRender(nowMs) {
+      requireOpen();
+      prediction.advanceRender();
+      effects = effects.filter(effect => effect.expiresAt > nowMs);
+    },
+    drainSounds() { const result = sounds; sounds = []; return result; },
+    dispose() {
+      if (disposed) return;
+      reset();
+      disposed = true;
+      prediction.clear();
+    },
+  };
+}

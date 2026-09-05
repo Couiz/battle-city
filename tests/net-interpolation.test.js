@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createSnapshotBuffer } from '../js/net/interpolation.js';
+
+const snap = (tick, tanks = [], bullets = []) => ({ tick, dynamic: { tanks, bullets, powerups: [] } });
+test('opóźnienie 100 ms interpoluje po ID mimo zmiany kolejności', () => {
+  const b = createSnapshotBuffer();
+  b.push(snap(10, [{ id: 2, x: 0, y: 10 }, { id: 3, x: 30, y: 0 }]), 1000);
+  b.push(snap(12, [{ id: 3, x: 40, y: 0 }, { id: 2, x: 20, y: 10 }]), 1100);
+  assert.deepEqual(b.sample(1150).tanks, [{ id: 2, x: 10, y: 10 }, { id: 3, x: 35, y: 0 }]);
+});
+test('brzegi zatrzymują pozycję, spawn i zniknięcie następują na granicy próbki', () => {
+  const b = createSnapshotBuffer();
+  assert.equal(b.sample(0), null);
+  b.push(snap(1, [{ id: 1, x: 5, y: 0 }]), 100);
+  b.push(snap(2, [{ id: 2, x: 90, y: 0 }]), 200);
+  assert.equal(b.sample(0).tanks[0].x, 5);
+  assert.equal(b.sample(250).tanks[0].id, 1);
+  assert.equal(b.sample(300).tanks[0].id, 2);
+  assert.equal(b.sample(500).tanks[0].x, 90);
+});
+test('stare, duplikaty i półzakres u32 są odrzucane także przez zawinięcie', () => {
+  const b = createSnapshotBuffer();
+  assert.equal(b.push(snap(0xfffffffe), 100), true);
+  assert.equal(b.push(snap(0xffffffff), 110), true);
+  assert.equal(b.push(snap(0), 120), true);
+  for (const tick of [0xffffffff, 0, 0x80000000]) assert.equal(b.push(snap(tick), 150), false);
+  assert.equal(b.sample(500).tick, 0);
+});
+test('bufor ogranicza pamięć, kopiuje dane i clear otwiera nową oś ticków', () => {
+  const b = createSnapshotBuffer({ maxSnapshots: 2 });
+  const input = snap(1, [{ id: 1, x: 1, y: 0 }]);
+  b.push(input, 100);
+  input.dynamic.tanks[0].x = 99;
+  assert.equal(b.sample(100).tanks[0].x, 1);
+  b.push(snap(2, [{ id: 1, x: 2, y: 0 }]), 200);
+  b.push(snap(3, [{ id: 1, x: 3, y: 0 }]), 300);
+  const view = b.sample(0);
+  assert.equal(view.tanks[0].x, 2);
+  view.tanks[0].x = 99;
+  assert.equal(b.sample(0).tanks[0].x, 2);
+  b.clear();
+  assert.equal(b.sample(500), null);
+  assert.equal(b.push(snap(0), 500), true);
+});
+test('pociski dopasowuje jeden do jednego po właścicielu, kierunku i najbliższej pozycji', () => {
+  const b = createSnapshotBuffer();
+  const bullet = (x, ownerId = 1, dir = 1) => ({ x, y: 0, ownerId, dir, enemy: false, power: 0 });
+  b.push(snap(1, [], [bullet(0), bullet(20), bullet(50, 2)]), 100);
+  b.push(snap(2, [], [bullet(30), bullet(10), bullet(90, 2, 3)]), 200);
+  assert.deepEqual(b.sample(250).bullets.map(v => v.x), [5, 25, 50]);
+});
+test('równe czasy odbioru nie dają NaN a nieprawidłowe limity są odrzucane', () => {
+  const b = createSnapshotBuffer();
+  b.push(snap(1, [{ id: 1, x: 0, y: 0 }]), 100);
+  b.push(snap(2, [{ id: 1, x: 20, y: 0 }]), 100);
+  assert.equal(b.sample(200).tanks[0].x, 20);
+  for (const maxSnapshots of [0, -1, Infinity, 1.5]) assert.throws(() => createSnapshotBuffer({ maxSnapshots }), RangeError);
+});

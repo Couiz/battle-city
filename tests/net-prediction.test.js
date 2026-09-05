@@ -135,7 +135,7 @@ test('potwierdzony pocisk zajmuje limit, a po trafieniu nie wraca z historii', t
   assert.equal(p.tick(2, { dir: 1, shoot: true }, []).events.length, 1);
 });
 
-test('terrain wpływa na kolejne kroki i replay, historia kopiuje wejścia i blokery', t => {
+test('terrain wpływa na kolejne kroki, historia kopiuje wejścia i blokery', t => {
   const { prediction: p } = setup(t);
   const frame = { ...right };
   const remote = [tank(80, { id: 2, blinking: true })];
