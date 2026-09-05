@@ -93,6 +93,20 @@ test('adapter jest jednorazowy także po ręcznym close', async () => {
   assert.equal(fake.codecFreeCalls, 1);
 });
 
+test('close przed startem initialize nie konstruuje spóźnionej sesji', async () => {
+  const fake = new FakeWebTransport();
+  const { transport, constructorCalls } = fixture(fake);
+
+  const connection = transport.connect(null);
+  transport.close();
+
+  await assert.rejects(connection, /transport został zamknięty/);
+  await fake.flush();
+  assert.equal(constructorCalls.length, 0);
+  assert.equal(fake.closeCalls, 0);
+  assert.equal(fake.codecFreeCalls, 1);
+});
+
 test('błąd readera emituje jeden terminal i sprząta wszystkie zasoby', async () => {
   const fake = new FakeWebTransport();
   const { transport } = fixture(fake);
@@ -114,6 +128,24 @@ test('błąd readera emituje jeden terminal i sprząta wszystkie zasoby', async 
   assert.equal(fake.datagramReadable.locked, false);
   assert.equal(fake.datagrams.writable.locked, false);
   assert.equal(fake.codecFreeCalls, 1);
+});
+
+test('błąd bezczynnego writera emituje terminal i sprząta transport', async () => {
+  const fake = new FakeWebTransport();
+  const { transport } = fixture(fake);
+  const events = [];
+  transport.on('error', (error) => events.push(error.message));
+  transport.on('closed', () => events.push('closed'));
+  await transport.connect(null);
+
+  fake.failReliableWriter(new Error('reset writera reliable'));
+  await fake.flush();
+
+  assert.deepEqual(events, ['reset writera reliable']);
+  assert.equal(fake.closeCalls, 1);
+  assert.equal(fake.codecFreeCalls, 1);
+  assert.equal(fake.reliableWritable.locked, false);
+  assert.equal(fake.datagrams.writable.locked, false);
 });
 
 test('close jest cichy, anuluje readery i ignoruje późniejsze closed', async () => {
@@ -210,6 +242,32 @@ test('wolny writer datagramów zachowuje tylko zapis w toku i najnowsze wejście
   assert.deepEqual(await Promise.all([firstResult, latestResult]), [true, true]);
   assert.deepEqual(fake.datagramWrites, [Uint8Array.of(1), Uint8Array.of(3)]);
   transport.close();
+});
+
+test('sto zakończonych datagramów nie zostawia rosnącej listy subskrypcji anulowania', async () => {
+  const originalThen = Promise.prototype.then;
+  const subscriptions = new WeakMap();
+  let maximumSubscriptions = 0;
+  Promise.prototype.then = function countedThen(...args) {
+    const count = (subscriptions.get(this) ?? 0) + 1;
+    subscriptions.set(this, count);
+    maximumSubscriptions = Math.max(maximumSubscriptions, count);
+    return Reflect.apply(originalThen, this, args);
+  };
+
+  const fake = new FakeWebTransport();
+  const { transport } = fixture(fake);
+  try {
+    await transport.connect(null);
+    for (let value = 0; value < 100; value += 1) {
+      assert.equal(await transport.sendInput(Uint8Array.of(value)), true);
+    }
+  } finally {
+    transport.close();
+    Promise.prototype.then = originalThen;
+  }
+
+  assert.ok(maximumSubscriptions <= 4, `jeden Promise miał ${maximumSubscriptions} subskrypcji`);
 });
 
 test('timeout zapisu kończy transport, rozlicza kolejkę i obsługuje późne odrzucenie', async () => {

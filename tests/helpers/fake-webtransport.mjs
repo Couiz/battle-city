@@ -52,6 +52,7 @@ export class FakeWebTransport {
   async createBidirectionalStream() {
     this.openBiCalls += 1;
     this.reliableWritable = new WritableStream({
+      start: (controller) => { this.reliableWriter = controller; },
       write: (value) => {
         this.reliableWrites.push(value);
         return this.onReliableWrite(value, this.reliableWrites.length - 1);
@@ -68,6 +69,7 @@ export class FakeWebTransport {
   pushDatagram(value) { this.datagram.enqueue(value); }
   failReliable(error) { this.reliable.error(error); }
   failDatagram(error) { this.datagram.error(error); }
+  failReliableWriter(error) { this.reliableWriter.error(error); }
 
   finish() {
     this.reliable.close();

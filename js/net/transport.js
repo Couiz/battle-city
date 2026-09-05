@@ -6,15 +6,44 @@ function timeoutError(operation, timeoutMs) {
   return new Error(`${operation} przekroczył ${timeoutMs} ms`);
 }
 
+function createCancellation() {
+  let cancelled = false;
+  let reason;
+  const listeners = new Set();
+  return {
+    cancel(error) {
+      if (cancelled) return;
+      cancelled = true;
+      reason = error;
+      for (const listener of listeners) listener(reason);
+      listeners.clear();
+    },
+    subscribe(listener) {
+      if (cancelled) {
+        listener(reason);
+        return () => {};
+      }
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
 function withTimeout(operation, timeoutMs, label, cancellation) {
   let timer;
+  let unsubscribe = () => {};
   const work = Promise.resolve().then(operation);
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => reject(timeoutError(label, timeoutMs)), timeoutMs);
   });
-  const cancelled = cancellation?.then((error) => { throw error; });
+  const cancelled = cancellation && new Promise((_, reject) => {
+    unsubscribe = cancellation.subscribe(reject);
+  });
   return Promise.race(cancelled ? [work, timeout, cancelled] : [work, timeout])
-    .finally(() => clearTimeout(timer));
+    .finally(() => {
+      clearTimeout(timer);
+      unsubscribe();
+    });
 }
 
 export function createTransport({
@@ -34,8 +63,7 @@ export function createTransport({
   let datagramWriter;
   let codecFreed = false;
   let terminalError;
-  let resolveTerminal;
-  const terminalSignal = new Promise((resolve) => { resolveTerminal = resolve; });
+  const cancellation = createCancellation();
 
   const reliableQueue = [];
   let activeReliable;
@@ -78,7 +106,7 @@ export function createTransport({
     if (state === 'terminal') return;
     state = 'terminal';
     terminalError = error ?? new Error('transport został zamknięty');
-    resolveTerminal(terminalError);
+    cancellation.cancel(terminalError);
     settleWrites();
 
     releaseReader(reliableReader);
@@ -156,7 +184,7 @@ export function createTransport({
             () => reliableWriter.write(activeReliable.bytes),
             writeTimeoutMs,
             'zapis reliable',
-            terminalSignal,
+            cancellation,
           );
           if (state === 'active') activeReliable.resolve(true);
         } catch (error) {
@@ -182,7 +210,7 @@ export function createTransport({
             () => datagramWriter.write(activeDatagram.bytes),
             writeTimeoutMs,
             'zapis datagramu',
-            terminalSignal,
+            cancellation,
           );
           if (state === 'active') activeDatagram.resolve(true);
         } catch (error) {
@@ -197,6 +225,7 @@ export function createTransport({
   }
 
   async function initialize(token) {
+    guard('connecting');
     const options = certificateHash ? {
       serverCertificateHashes: [{ algorithm: 'sha-256', value: certificateHash }],
     } : undefined;
@@ -216,8 +245,12 @@ export function createTransport({
     datagramReader = session.datagrams.readable.getReader();
     reliableWriter = stream.writable.getWriter();
     datagramWriter = session.datagrams.writable.getWriter();
-    void reliableWriter.closed.catch(() => undefined);
-    void datagramWriter.closed.catch(() => undefined);
+    void reliableWriter.closed.catch((error) => {
+      if (state !== 'terminal') terminate('error', error);
+    });
+    void datagramWriter.closed.catch((error) => {
+      if (state !== 'terminal') terminate('error', error);
+    });
     void pumpReliable();
     void pumpDatagrams();
 
@@ -225,7 +258,7 @@ export function createTransport({
       () => reliableWriter.write(codec.hello(token)),
       writeTimeoutMs,
       'zapis Hello',
-      terminalSignal,
+      cancellation,
     );
     guard('connecting');
   }
@@ -245,10 +278,10 @@ export function createTransport({
         () => initialize(token),
         connectTimeoutMs,
         'połączenie WebTransport',
+        cancellation,
       );
-      const terminal = terminalSignal.then((error) => { throw error; });
       try {
-        await Promise.race([connection, terminal]);
+        await connection;
         guard('connecting');
         state = 'active';
       } catch (error) {
