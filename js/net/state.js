@@ -34,6 +34,7 @@ export function createNetworkState({ slot, prediction }) {
   let tally = [];
   let lastSnapshotTick = null;
   let disposed = false;
+  let resolvedShotTick = null;
   const pendingShotSounds = new Map();
   const queuedShotSounds = new Set();
 
@@ -72,6 +73,7 @@ export function createNetworkState({ slot, prediction }) {
     lastSnapshotTick = null;
     pendingShotSounds.clear();
     queuedShotSounds.clear();
+    resolvedShotTick = null;
     resetTimeline();
   }
 
@@ -92,6 +94,7 @@ export function createNetworkState({ slot, prediction }) {
         prediction.applyTerrain(level.cells);
         pendingShotSounds.clear();
         queuedShotSounds.clear();
+        resolvedShotTick = null;
         resetTimeline();
         break;
       case 'terrain':
@@ -123,6 +126,11 @@ export function createNetworkState({ slot, prediction }) {
             pendingShotSounds.delete(key);
             queuedShotSounds.delete(key);
           }
+        }
+        // Jedna granica zastępuje historię rozliczonych kluczy i przeżywa cofnięcie
+        // do starszego checkpointu przy pauzie/resync. Full rozpoczyna nową epokę.
+        if (resolvedShotTick === null || ((message.tick - resolvedShotTick) | 0) > 0) {
+          resolvedShotTick = message.tick;
         }
         break;
       case 'eagle': if (level) eagleAlive = false; break;
@@ -165,6 +173,7 @@ export function createNetworkState({ slot, prediction }) {
     const result = prediction.tick(tick, frame, dynamic.tanks.filter(tank => tank.id !== localId()));
     for (const { ownerId, tick } of result.events) {
       const key = shotKey(ownerId, tick);
+      if (resolvedShotTick !== null && ((tick - resolvedShotTick) | 0) <= 0) continue;
       // Pełny bufor nie wyrzuca nierozliczonych strzałów. Dalsze audio poczeka
       // na reliable, zachowując pojedyncze odtworzenie przy długiej zaległości.
       if (!pendingShotSounds.has(key) && pendingShotSounds.size < MAX_PENDING_SHOT_SOUNDS) {

@@ -732,7 +732,8 @@ impl Room {
             out.push(Outbound::reliable(
                 Target::All,
                 &ServerMessage::Fx {
-                    tick: self.tick,
+                    // Żadne wejście nowej planszy nie zostało jeszcze skonsumowane.
+                    tick: self.tick.wrapping_sub(1),
                     shooter_ids: Vec::new(),
                     effects: Vec::new(),
                     sounds: vec![sound],
@@ -879,7 +880,7 @@ impl Room {
         }
         // StageStart resetuje także istniejącego klienta. Fx musi przyjść po Full.
         // Od sync_shadows nie było kroku rdzenia, więc nic się nie postarzało.
-        out.extend(self.emit_diffs(false, self.tick));
+        out.extend(self.emit_diffs(false, self.tick.wrapping_sub(1)));
         out
     }
 
@@ -1495,6 +1496,18 @@ mod tests {
             fx > last_full,
             "Fx wyprzedził pełny stan (Fx na {fx}, ostatni Full na {last_full})"
         );
+        let ServerMessage::Fx {
+            tick, shooter_ids, ..
+        } = decode_server(&out[fx].bytes).unwrap()
+        else {
+            panic!("brak Fx")
+        };
+        assert_eq!(
+            tick,
+            u32::MAX,
+            "przed wejściem zero rozliczona granica to -1"
+        );
+        assert!(shooter_ids.is_empty());
     }
 
     #[test]
@@ -1949,6 +1962,7 @@ mod tests {
     #[test]
     fn kolejna_plansza_wysyla_full_przed_fx_dla_obu_slotow() {
         let mut r = room_in_play();
+        r.tick = 500;
         r.state_mut().unwrap().phase = Phase::Cleared;
         r.state_mut().unwrap().phase_ms = CLEARED_HOLD_MS;
         let out = r.step(0);
@@ -1971,6 +1985,17 @@ mod tests {
                 })
                 .unwrap();
             assert!(full < fx, "slot {slot}: Fx startu musi przyjść po Full");
+            let ServerMessage::Full(full) = &messages[full] else {
+                panic!("brak Full")
+            };
+            let ServerMessage::Fx {
+                tick, shooter_ids, ..
+            } = &messages[fx]
+            else {
+                panic!("brak Fx")
+            };
+            assert_eq!(*tick, full.tick.wrapping_sub(1));
+            assert!(shooter_ids.is_empty());
         }
         assert_eq!(sound_hits(&out, start_sound), 1);
     }

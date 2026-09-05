@@ -327,10 +327,48 @@ test('oba sloty konsumują dźwięk kolejnej planszy z sekwencji StageStart Full
     state.applyReliable({ type: 'stageCleared', rows: [] }, 100);
     state.applyReliable({ type: 'stageStart', stageIndex: 1, tick: 500 }, 200);
     state.applyReliable(full({ stageIndex: 1, tick: 500, dynamic: dynamic([tank(), tank(2, 100)]) }), 200);
-    state.applyReliable(shotFx(500, [], ['stage-start']), 200);
+    state.applyReliable(shotFx(499, [], ['stage-start']), 200);
     assert.equal(state.view(200).stageNumber, 2);
     assert.deepEqual(state.drainSounds(), ['stage-start']);
     state.applySnapshot(snapshot(501), 210);
     assert.deepEqual(state.drainSounds(), []);
   }
+});
+
+for (const mode of ['pause', 'resync']) {
+  test(`rozliczony strzał nie gra po cofnięciu checkpointu przez ${mode}, także przy wrap`, t => {
+    for (const tick of [0, 0xffffffff]) {
+      const { state } = setup(t, full({ tick }));
+      state.tick({ tick, frame: { shoot: true } }, 0);
+      assert.deepEqual(state.drainSounds(), ['shoot']);
+      state.applyReliable(shotFx(tick, [1]), 1);
+      assert.deepEqual(state.drainSounds(), []);
+      if (mode === 'pause') {
+        state.applyReliable({ type: 'pause', paused: true }, 2);
+        state.applyReliable({ type: 'pause', paused: false }, 3);
+      } else state.resetTimeline();
+      assert.equal(state.checkpointTick, tick);
+      state.tick({ tick, frame: { shoot: true } }, 4);
+      assert.deepEqual(state.drainSounds(), []);
+      state.applySnapshot(snapshot((tick + 1) >>> 0), 5);
+      state.tick({ tick: (tick + 1) >>> 0, frame: { shoot: true } }, 6);
+      assert.deepEqual(state.drainSounds(), ['shoot']);
+    }
+  });
+}
+test('granica syntetycznego Fx startu N-1 nie tłumi pierwszego rzeczywistego wejścia N', t => {
+  for (const tick of [0, 500, 0xffffffff]) {
+    const { state } = setup(t, full({ tick }));
+    state.applyReliable(shotFx((tick - 1) >>> 0, [], ['stage-start']), 0);
+    assert.deepEqual(state.drainSounds(), ['stage-start']);
+    state.tick({ tick, frame: { shoot: true } }, 1);
+    assert.deepEqual(state.drainSounds(), ['shoot']);
+  }
+});
+test('Full usuwa rozliczoną granicę poprzedniej epoki', t => {
+  const { state } = setup(t);
+  state.applyReliable(shotFx(100, []), 0);
+  state.applyReliable(full(), 1);
+  state.tick({ tick: 0, frame: { shoot: true } }, 2);
+  assert.deepEqual(state.drainSounds(), ['shoot']);
 });
