@@ -13,6 +13,7 @@ pub const CELL_COUNT: usize = 676;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerStats {
     pub slot: u8,
+    pub tank_id: u16,
     pub score: u32,
     pub lives: i8,
     pub tier: u8,
@@ -82,6 +83,9 @@ pub enum ClientMessage {
     TogglePause,
     ContinueSolo,
     Leave,
+    Ping {
+        nonce: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +136,9 @@ pub enum ServerMessage {
     },
     Error {
         code: u8,
+    },
+    Pong {
+        nonce: u32,
     },
 }
 
@@ -201,6 +208,7 @@ fn write_stats(w: &mut BitWriter, stats: &[PlayerStats]) {
     w.write(stats.len() as u32, 4);
     for s in stats {
         w.write(u32::from(s.slot), 4);
+        w.write(u32::from(s.tank_id), 16);
         w.write(s.score, 32);
         // `i8` przesyłamy w ośmiobitowym uzupełnieniu do dwóch.
         w.write((s.lives as i32 as u32) & 0xFF, 8);
@@ -215,6 +223,7 @@ fn read_stats(r: &mut BitReader<'_>) -> Result<Vec<PlayerStats>, ProtoError> {
     for _ in 0..n {
         out.push(PlayerStats {
             slot: r.read(4)? as u8,
+            tank_id: r.read(16)? as u16,
             score: r.read(32)?,
             lives: r.read(8)? as u8 as i8,
             tier: r.read(2)? as u8,
@@ -254,6 +263,10 @@ pub fn encode_client(msg: &ClientMessage) -> Vec<u8> {
         ClientMessage::TogglePause => w.write(u32::from(C_TOGGLE_PAUSE), 8),
         ClientMessage::ContinueSolo => w.write(u32::from(C_CONTINUE_SOLO), 8),
         ClientMessage::Leave => w.write(u32::from(C_LEAVE), 8),
+        ClientMessage::Ping { nonce } => {
+            w.write(u32::from(C_PING), 8);
+            w.write(*nonce, 32);
+        }
     }
     w.finish()
 }
@@ -291,6 +304,7 @@ pub fn decode_client(bytes: &[u8]) -> Result<ClientMessage, ProtoError> {
         C_TOGGLE_PAUSE => ClientMessage::TogglePause,
         C_CONTINUE_SOLO => ClientMessage::ContinueSolo,
         C_LEAVE => ClientMessage::Leave,
+        C_PING => ClientMessage::Ping { nonce: r.read(32)? },
         other => return Err(ProtoError::BadTag(other)),
     };
     if r.remaining_bits() != 0 {
@@ -415,6 +429,10 @@ pub fn encode_server(msg: &ServerMessage) -> Vec<u8> {
         ServerMessage::Error { code } => {
             w.write(u32::from(S_ERROR), 8);
             w.write(u32::from(*code), 8);
+        }
+        ServerMessage::Pong { nonce } => {
+            w.write(u32::from(S_PONG), 8);
+            w.write(*nonce, 32);
         }
     }
     w.finish()
@@ -542,6 +560,7 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, ProtoError> {
         S_ERROR => ServerMessage::Error {
             code: r.read(8)? as u8,
         },
+        S_PONG => ServerMessage::Pong { nonce: r.read(32)? },
         other => return Err(ProtoError::BadTag(other)),
     };
     let remaining = r.remaining_bits();
@@ -602,6 +621,7 @@ mod tests {
             ClientMessage::TogglePause,
             ClientMessage::ContinueSolo,
             ClientMessage::Leave,
+            ClientMessage::Ping { nonce: 0xDEAD_BEEF },
         ];
         for m in msgs {
             assert_eq!(
@@ -617,6 +637,7 @@ mod tests {
         let stats = vec![
             PlayerStats {
                 slot: 0,
+                tank_id: 0x1234,
                 score: 12_300,
                 lives: 2,
                 tier: 3,
@@ -624,6 +645,7 @@ mod tests {
             },
             PlayerStats {
                 slot: 1,
+                tank_id: 0xBEEF,
                 score: 0,
                 lives: -1,
                 tier: 0,
@@ -685,6 +707,7 @@ mod tests {
             ServerMessage::Error {
                 code: ErrorCode::RoomFull.as_u8(),
             },
+            ServerMessage::Pong { nonce: 0xDEAD_BEEF },
         ];
         for m in msgs {
             assert_eq!(
@@ -709,6 +732,7 @@ mod tests {
             remaining_kinds: vec![1, 1, 2, 4, 3],
             stats: vec![PlayerStats {
                 slot: 0,
+                tank_id: 1,
                 score: 500,
                 lives: 3,
                 tier: 1,
@@ -723,6 +747,9 @@ mod tests {
                     dir: 0,
                     moving: false,
                     tier: 1,
+                    armor_hits: 1,
+                    slide_dir: 0,
+                    slide_ticks: 0,
                     shielded: true,
                     frozen: false,
                     blinking: false,
@@ -771,6 +798,33 @@ mod tests {
     }
 
     #[test]
+    fn statystyki_najpierw_mapuja_slot_na_biezacy_czolg() {
+        let msg = ServerMessage::Stats(vec![PlayerStats {
+            slot: 1,
+            tank_id: 0xBEEF,
+            score: 1200,
+            lives: 2,
+            tier: 1,
+            connected: true,
+        }]);
+        assert_eq!(decode_server(&encode_server(&msg)).unwrap(), msg);
+    }
+
+    #[test]
+    fn ping_i_pong_zachowuja_nonce_i_stale_tagi() {
+        let ping = ClientMessage::Ping { nonce: 0x1020_3040 };
+        let pong = ServerMessage::Pong { nonce: 0xA0B0_C0D0 };
+
+        let ping_bytes = encode_client(&ping);
+        let pong_bytes = encode_server(&pong);
+
+        assert_eq!(ping_bytes, [0x18, 0x10, 0x20, 0x30, 0x40]);
+        assert_eq!(pong_bytes, [0x8E, 0xA0, 0xB0, 0xC0, 0xD0]);
+        assert_eq!(decode_client(&ping_bytes).unwrap(), ping);
+        assert_eq!(decode_server(&pong_bytes).unwrap(), pong);
+    }
+
+    #[test]
     fn kazda_wiadomosc_klienta_odrzuca_nadmiarowy_bajt() {
         let messages = [
             ClientMessage::Hello {
@@ -788,6 +842,7 @@ mod tests {
             ClientMessage::TogglePause,
             ClientMessage::ContinueSolo,
             ClientMessage::Leave,
+            ClientMessage::Ping { nonce: 7 },
         ];
         for message in messages {
             let mut bytes = encode_client(&message);

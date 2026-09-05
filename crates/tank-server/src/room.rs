@@ -340,11 +340,12 @@ impl Room {
                 }
                 _ => error_reply(ErrorCode::BadRequest),
             },
-            // Hello, CreateRoom, JoinRoom i Leave obsługuje hub — do pokoju nie docierają.
+            // Hello, CreateRoom, JoinRoom, Leave i Ping obsługuje hub — do pokoju nie docierają.
             ClientMessage::Hello { .. }
             | ClientMessage::CreateRoom { .. }
             | ClientMessage::JoinRoom { .. }
-            | ClientMessage::Leave => error_reply(ErrorCode::BadRequest),
+            | ClientMessage::Leave
+            | ClientMessage::Ping { .. } => error_reply(ErrorCode::BadRequest),
             ClientMessage::ContinueSolo => {
                 if self.phase != RoomPhase::Paused
                     || self.state.is_none()
@@ -816,9 +817,15 @@ impl Room {
         }
 
         if self.tick % SNAPSHOT_EVERY == 0 {
+            let state = self.state.as_ref().expect("stan istnieje");
             let snap = Snapshot {
                 tick: self.tick,
-                dynamic: dynamic_from_state(self.state.as_ref().expect("stan istnieje")),
+                remaining_enemies: tank_core::enemy_ai::remaining_enemies(
+                    &state.spawner,
+                    &state.tanks,
+                )
+                .min(31) as u8,
+                dynamic: dynamic_from_state(state),
             };
             out.push(Outbound {
                 target: Target::All,
@@ -1007,6 +1014,7 @@ impl Room {
         (0..state.players.len())
             .map(|slot| PlayerStats {
                 slot: slot as u8,
+                tank_id: state.players[slot].tank_id as u16,
                 score: state.players[slot].score,
                 lives: state.players[slot].lives.clamp(-128, 127) as i8,
                 tier: game::player_tank(state, slot).map_or(0, |t| t.tier.min(3)),
@@ -1230,6 +1238,23 @@ mod tests {
                 .find(|stats| stats.slot == slot)
                 .map(|stats| stats.connected)
         })
+    }
+
+    #[test]
+    fn statystyki_reaguja_na_zmiane_biezacego_czolgu_slotu() {
+        let mut r = room_in_play();
+        let old_id = r.stats_now()[0].tank_id;
+        let new_id = u32::from(old_id) + 100;
+        r.sent_stats[0] = Some(r.stats_now()[0]);
+        r.state.as_mut().unwrap().players[0].tank_id = new_id;
+
+        let outbound = r
+            .emit_stats_if_changed()
+            .expect("zmiana czołgu slotu nie wyprodukowała S_STATS");
+        let ServerMessage::Stats(stats) = decode_server(&outbound.bytes).unwrap() else {
+            panic!("wysłano inną wiadomość niż S_STATS");
+        };
+        assert_eq!(stats[0].tank_id, new_id as u16);
     }
 
     #[test]
@@ -1470,12 +1495,18 @@ mod tests {
         let mut snapshots = 0;
         for _ in 0..10 {
             let out = r.step(0);
-            snapshots += out
-                .iter()
-                .filter(|o| {
-                    o.delivery == Delivery::Datagram && o.bytes[0] == tank_core::proto::DG_SNAPSHOT
-                })
-                .count();
+            for outbound in out.iter().filter(|o| {
+                o.delivery == Delivery::Datagram && o.bytes[0] == tank_core::proto::DG_SNAPSHOT
+            }) {
+                snapshots += 1;
+                let snapshot = tank_core::proto::snapshot::decode_snapshot(&outbound.bytes)
+                    .expect("poprawna migawka pokoju");
+                let state = r.state().unwrap();
+                assert_eq!(
+                    snapshot.remaining_enemies,
+                    tank_core::enemy_ai::remaining_enemies(&state.spawner, &state.tanks) as u8
+                );
+            }
         }
         assert_eq!(snapshots, 5);
     }

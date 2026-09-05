@@ -251,6 +251,9 @@ impl Hub {
 
         let place = session.place;
         match (msg, place) {
+            (ClientMessage::Ping { nonce }, _) => {
+                self.send_msg(id, &ServerMessage::Pong { nonce });
+            }
             (ClientMessage::CreateRoom { stage_index }, None) => {
                 self.create_room(id, stage_index, now_ms);
             }
@@ -1127,6 +1130,27 @@ mod tests {
         assert!(
             matches!(msgs.first(), Some(ServerMessage::Welcome { version, .. }) if *version == PROTOCOL_VERSION)
         );
+    }
+
+    #[test]
+    fn ping_po_hello_dostaje_pong_takze_poza_pokojem() {
+        let mut hub = Hub::new(ServerOptions::from_map(|_| None).unwrap(), 1);
+        let mut client = connect(&mut hub, 1, 0);
+        let _ = receive(&mut client);
+
+        hub.handle(
+            HubCommand::Reliable {
+                id: 1,
+                bytes: encode_client(&ClientMessage::Ping { nonce: 0xDEAD_BEEF }),
+            },
+            10,
+        );
+
+        assert_eq!(
+            receive(&mut client),
+            [ServerMessage::Pong { nonce: 0xDEAD_BEEF }]
+        );
+        assert_eq!(hub.rooms_len(), 0);
     }
 
     #[test]
