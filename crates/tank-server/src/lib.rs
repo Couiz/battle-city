@@ -194,20 +194,44 @@ pub fn write_cert_hash(running: &Running, path: &Path) -> Result<()> {
     let json = format!(
         "{{\"algorithm\":\"sha-256\",\"value\":[{}],\"hex\":\"{hex}\",\"url\":\"{}\"}}\n",
         values.join(","),
-        cert_hash_url(running.addr.port()),
+        cert_hash_url(running.addr),
     );
     std::fs::write(path, json)
         .with_context(|| format!("zapis hasha certyfikatu do {}", path.display()))?;
     Ok(())
 }
 
-fn cert_hash_url(port: u16) -> String {
-    format!("https://localhost:{port}")
+fn cert_hash_url(mut addr: SocketAddr) -> String {
+    // Lokalny klient musi trafić w tę samą rodzinę IP co gniazdo QUIC.
+    // Adres wildcard służy do bind, więc publikujemy odpowiadający mu loopback.
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    format!("https://{addr}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cert_hash_url_zachowuje_adres_i_port_nasluchu() {
+        for (bound, expected) in [
+            ("127.0.0.1:4433", "https://127.0.0.1:4433"),
+            ("192.0.2.4:49152", "https://192.0.2.4:49152"),
+            ("[::1]:4434", "https://[::1]:4434"),
+            ("[2001:db8::1]:49153", "https://[2001:db8::1]:49153"),
+            ("0.0.0.0:8001", "https://127.0.0.1:8001"),
+            ("[::]:8002", "https://[::1]:8002"),
+        ] {
+            let addr: SocketAddr = bound.parse().unwrap();
+            assert_eq!(cert_hash_url(addr), expected, "bind={bound}");
+        }
+    }
 
     /// `max_idle_timeout` ustawiamy jawnie, więc konfiguracja musi przechodzić
     /// przez fallible builder wtransportu. Odrzucenie wartości spoza zakresu

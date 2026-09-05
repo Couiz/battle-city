@@ -39,6 +39,80 @@
 8. **T7/T8 — kompatybilne sterowanie i layout.** Na title strzałki góra/dół nadal wybierają planszę solo; lewo/prawo wybiera START/MULTIPLAYER, Enter zatwierdza. Menu multiplayer używa góra/dół. Podpowiedź wyboru jest widoczna. Ekran kodu ignoruje akcje W/S/M jako nawigację/wyciszenie podczas wpisywania liter. Tekst jest opróżniany w każdym kroku i ograniczony pojemnością. Tally używa mapy rodzajów wrogów 0=BASIC,1=FAST,2=POWER,3=ARMOR (sprawdź protokół). Komunikaty są zawijane do 256 px, HUD oraz dwie kolumny mieszczą się w ekranie. Dodaj rzeczywisty sprite `hud-player-green`.
 9. **T8/T9 — start solo bez backendu i ciche testy.** Konfigurację multiplayer pobieraj dopiero przy wejściu do tego trybu. Niedostępny hash/serwer nie może blokować solo. Jawny `?server=` ma pierwszeństwo; hash domyślnego serwera nie może być bezwarunkowo stosowany do innego endpointu. Przed każdym testem przeglądarkowym wycisz audio na title; automatyczny harness nie tworzy AudioContext. W README rozróżnij wsparcie WebTransport od wsparcia pinowania certyfikatu developerskiego, opierając się na wykrywaniu funkcji i rzeczywistych testach.
 
+## Kontrakty końcowej implementacji (2026-09-06)
+
+Lokalna macierz po poprawce publikowanego URL: Rust 357/357, replaye 2/2,
+JS 373/373, netcode 121/121; formatowanie i whitespace czyste. WASM zbudowany
+po zgodzie na zapis cache poza sandboxem, z zastanymi ostrzeżeniami narzędzi.
+Clippy `-D warnings` nie przechodzi z powodu wcześniejszego długu `tank-core`.
+
+Poniższe rozstrzygnięcia uzupełniają korekty wykonawcze i mają pierwszeństwo przed
+historycznymi próbkami kodu w zadaniach. Próbki pokazują pierwotny zamiar, nie aktualne
+sygnatury API ani kompletny kod do ponownego wdrożenia.
+
+- Rzeczywista prędkość gracza to 0,75 px/tick. Przykładowe 0,8 jest błędem opisu;
+  nie zmieniono fizyki solo/serwera. Flagi shield/frozen/blinking pozostają do kolejnej
+  aktualizacji autorytatywnej; boolean wire nie daje czasu wygaśnięcia. Poślizg ma
+  jawne `slideDir/slideTicks`, a timery zmieniają się po ruchu.
+- Spekulacyjne pociski mają TTL 64 ticki, z wcześniejszym usunięciem po potwierdzeniu
+  lub wyjściu poza pole. Przykładowe 12 ticków nie pokrywa RTT150 i utraty migawki.
+  Obowiązuje limit tier i najnowsza liczba własnych autorytatywnych pocisków.
+- `PredictionController.start(tick,tank,authoritativeBullets)` rozpoczyna epokę;
+  `tick(tick,frame,remoteTanks)` konsumuje dokładnie bieżący checkpoint i tylko tutaj
+  emituje zdarzenie przewidzianego strzału. `reconcile({tick,localTank,authoritativeBullets})`
+  odtwarza wejścia od N włącznie bez zdarzeń audio. `view()` jest odczytem, a
+  `advanceRender()` przesuwa korektę raz na render. `clear()` zwalnia rdzeń.
+- `NetworkState` rozdziela najnowszy własny stan i opóźniony świat obcy. `checkpointTick`
+  jest źródłem numeracji dla sesji. `resetTimeline()` zwraca autorytatywny checkpoint;
+  `reset()` czyści stan, `dispose()` zwalnia predykcję. Reliable teren/bonusy zachowują
+  pierwszeństwo przed starymi migawkami. Full resetuje epokę także bez lokalnego czołgu.
+- Reliable Fx ma `{type:'fx',tick,shooterIds,effects,sounds}`; `sounds` nie zawiera shoot.
+  Faktycznie wykonane strzały serwera są identyfikowane po owner/tick wejścia, więc
+  lokalny natychmiastowy dźwięk nie jest powtarzany po potwierdzeniu. Najwyżej 64
+  nierozliczone tożsamości pozostają w pamięci; po nasyceniu nowy dźwięk czeka na reliable.
+  Późniejszy tick uporządkowanego Fx zamyka starsze przewidywania; snapshot tego nie robi.
+  Modularna granica rozliczonych strzałów przeżywa pause/resync i znika przy Full/reset/dispose.
+  Syntetyczny Fx startu planszy ma tick N-1, Full/StageStart checkpoint N. Kolejność
+  startu zapewnia Full przed Fx, aby nie zgubić zdarzenia rozpoczęcia planszy.
+- Transport jest jednorazowy i posiada świeży reader/kodek. `sendInput`/`sendReliable`
+  zwracają `Promise<boolean>`; `false` oznacza niedostarczony zapis. Zamknięcie oraz
+  błędy writerów kończą transport raz i sprzątają oczekiwania, także przy powolnym I/O.
+- Sesja mierzy RTT przez Ping/Pong i po ponad 250 ms bez świeżej migawki wstrzymuje
+  ekstrapolację i wejścia do nowej kotwicy. Nie zmienia przez to fazy autorytatywnej na pause.
+  Resync usuwa zaległe shoot; rzeczywisty tick steruje neutralnym catch-up i redundancją.
+  `connect()` czeka na Welcome i zwraca `{restored}`; Room.slot przypisuje nowego gracza.
+  Token jest przechowywany wyłącznie w sessionStorage pod znormalizowanym endpointem,
+  bez fallbacku do wcześniejszego wspólnego klucza. Reconnect ma absolutny deadline 60 s.
+- Pause jest niezależne od fazy cleared: status podsumowania ma `rows,paused,bySlot`.
+  Enter może wznowić istniejącą pauzę tally, ale nie może rozpocząć nowej pauzy podczas
+  aktywnego odliczania. Po Pause(false) tally pozostaje do StageStart; dotyczy to także
+  powrotu po reconnect i ContinueSolo po utracie partnera.
+- Tally ma osobne enum 0=BASIC,1=FAST,2=POWER,3=ARMOR, sprawdzane wspólnym fixture
+  rzeczywistego Room/Rust/WASM/UI. Enum rodzaju czołgu nadal ma 0=Player i 1..4=wrogowie.
+  HUD online pokazuje dokładne życia u8 do 255, pomijając dekoracyjną ikonę przy wielu
+  cyfrach; wynik może pokazywać ostatnich sześć cyfr. Gałąź HUD solo pozostaje bez zmian.
+- Bootstrap używa leniwej konfiguracji z `js/multiplayer.js` i wspólnej pętli z
+  `js/client-runtime.js`. Jawny `?server=` ma pierwszeństwo, pin jest używany tylko
+  dla dokładnie pasującego znormalizowanego URL z dev-cert-hash.json. Solo nie wymaga
+  backendu/hashu. Main odtwarza wyłącznie `drainSounds()` online, bez dodatkowych zdarzeń
+  z tick/view, i konsumuje mute jako literę podczas wpisywania kodu.
+- Test RTT korzysta z rzeczywistej sesji, kodeka wejść i dwóch rdzeni WASM oraz jawnego
+  modelu kontraktu prywatnego Rust InputBuffer; nie uruchamia Room ani przeglądarki.
+  Serwer wykonuje 600 niezależnych kroków 60 Hz, straty dotyczą co dziesiątego datagramu
+  osobno w obu kierunkach. Progi ≤4/≤1 px dotyczą kontrolowanego ruchu własnego gracza;
+  nie gwarantują zachowania przy arbitralnych kolizjach z obcym światem. Gdy normalna
+  korekta wynosi zero, osobny test diagonalny rzeczywiście ćwiczy jej wygaszanie.
+
+- Rzeczywista kontrola przeglądarki wykazała, że `localhost` może rozwiązać się do IPv6
+  mimo serwera zbindownanego wyłącznie na IPv4. `write_cert_hash` publikuje zatem rzeczywisty
+  SocketAddr/port (IPv6 w nawiasach), a wildcard zamienia na loopback tej samej rodziny.
+  Nie zmienia to pinu, weryfikacji TLS ani domyślnego bind 127.0.0.1.
+
+Status wykonania: zadania 1–8 zaimplementowane i po przeglądach poszczególnych zadań.
+Task 9 domyka test deterministyczny, lokalną macierz i dokumentację. Ręczny smoke dwóch
+okien jest osobną bramką; niezaznaczony krok 4 nie jest potwierdzony testami Node/Rust.
+Końcowy przegląd całej gałęzi i PR pozostają zadaniem kontrolera. Brak workflow CI.
+
 ## Struktura plików
 
 ```text
@@ -102,7 +176,7 @@ Migawka etapu B nie niesie czterech informacji, których klient nie może bezpie
   - `Snapshot.remaining_enemies: u8` pakowane na 5 bitach
   - niezmienione `MAX_SNAPSHOT_BYTES = 120` i `PROTOCOL_VERSION = 1` — zmiana trafia przed pierwszym klientem produkcyjnym.
 
-- [ ] **Step 1: Napisz failujące testy roundtripu i budżetu**
+- [x] **Step 1: Napisz failujące testy roundtripu i budżetu**
 
 W testach `proto::messages` uzupełnij konstruktor statystyk i dodaj asercję:
 
@@ -160,12 +234,12 @@ fn rozszerzona_typowa_migawka_nadal_miesci_sie_w_120_bajtach() {
 }
 ```
 
-- [ ] **Step 2: Uruchom testy i potwierdź czerwony stan**
+- [x] **Step 2: Uruchom testy i potwierdź czerwony stan**
 
 Run: `cargo test -p tank-core proto::`
 Expected: FAIL kompilacji — brak pól `tank_id`, `armor_hits`, `owner_id`, `remaining_enemies`.
 
-- [ ] **Step 3: Rozszerz struktury i pakowanie bitów**
+- [x] **Step 3: Rozszerz struktury i pakowanie bitów**
 
 W `messages.rs`:
 
@@ -240,12 +314,12 @@ let remaining_enemies = r.read(5)? as u8;
 
 `dynamic_from_state` mapuje `armor_hits: t.armor_hits.clamp(0, 4) as u8` i `owner_id: b.owner_id as u16`. `Room::stats_now` mapuje `tank_id: p.tank_id as u16`; zmiana `tank_id` po respawnie musi wyprodukować nowe `S_STATS`.
 
-- [ ] **Step 4: Uruchom pełną regresję protokołu, serwera i solo**
+- [x] **Step 4: Uruchom pełną regresję protokołu, serwera i solo**
 
 Run: `cargo test --workspace && cargo test --manifest-path crates/tank-core/Cargo.toml --test replays`
 Expected: PASS; test budżetu raportuje co najwyżej 120 B.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/tank-core/src/proto crates/tank-server/src/room.rs
@@ -271,7 +345,7 @@ JS nie implementuje drugiego kodeka. Cienkie API WASM koduje komendy i datagramy
   - `js/net/codec.js`: `createCodec()` zwracające ten sam interfejs z błędami JS typu `ProtocolError`.
   - Odkodowane wiadomości używają camelCase i discriminantu `type`, np. `{type:'welcome'}`, `{type:'full'}`, `{type:'stats'}`.
 
-- [ ] **Step 1: Napisz failujące testy adaptera**
+- [x] **Step 1: Napisz failujące testy adaptera**
 
 `tests/net-codec.test.js`:
 
@@ -315,12 +389,12 @@ test('zniekształcona migawka daje ProtocolError', () => {
 });
 ```
 
-- [ ] **Step 2: Uruchom test i potwierdź brak modułu**
+- [x] **Step 2: Uruchom test i potwierdź brak modułu**
 
 Run: `npm run build:wasm && node --test tests/net-codec.test.js`
 Expected: FAIL — `ERR_MODULE_NOT_FOUND` dla `js/net/codec.js`.
 
-- [ ] **Step 3: Dodaj serializowalne widoki protokołu i `NetCodec`**
+- [x] **Step 3: Dodaj serializowalne widoki protokołu i `NetCodec`**
 
 W `wasm_api.rs` dodaj prywatne, camelCase struktury `JsServerMessage`, `JsFullState`, `JsDynamic`, `JsPlayerStats` i konwersje `From<ServerMessage>`. Każdy wariant ma `#[serde(tag = "type", rename_all = "camelCase")]`; `SessionToken` i `cells` serializuj jako `serde_bytes`, kody pokoi jako `String::from_utf8_lossy`. `Terrain.changes` mapuj na `{index,tile}`, `Fx.effects` na `{kind,value,x,y}`, `StageCleared.rows` na `{slot,tally,total}`, a statystyki na `{slot,tankId,score,lives,tier,connected}`. Numery `tank.kind`, `powerup.kind` i tally pozostają liczbami mapowanymi dopiero w `state.js`; `Fx.kind` i dźwięki zamień przez zamrożone tablice na nazwy renderera. Kwantowane `Powerup.x/y` zdekwantyzuj przez `dequantize_pos`. `JsSnapshot` zawiera `{tick,remainingEnemies,dynamic}`. `JsSnapTank` i pozostałe typy wejściowe wrappera mają oba derive: `serde::Serialize` i `serde::Deserialize`.
 
@@ -411,7 +485,7 @@ impl NetCodec {
 
 `proto_js_error` zwraca `JsValue::from_str(&error.to_string())`. Pozostałe warianty `JsServerMessage` mapują wszystkie pola `ServerMessage` bez pomijania: welcome, room, peer, stageStart, full, terrain, powerup, fx, eagle, stats, stageCleared, gameOver, pause, error.
 
-- [ ] **Step 4: Dodaj cienki adapter JS**
+- [x] **Step 4: Dodaj cienki adapter JS**
 
 `js/net/codec.js`:
 
@@ -450,12 +524,12 @@ export function createCodec() {
 }
 ```
 
-- [ ] **Step 5: Uruchom testy Rust, WASM i JS**
+- [x] **Step 5: Uruchom testy Rust, WASM i JS**
 
 Run: `cargo test --workspace && npm run build:wasm && node --test tests/net-codec.test.js && npm test`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/tank-core/src/wasm_api.rs js/net/codec.js tests/net-codec.test.js tests/helpers/wasm.mjs
@@ -482,7 +556,7 @@ git commit -m "feat(client): kodek protokołu z Rust dostępny w WASM"
   - WASM `PredictionCore(cells, tankId)`: `reset(tick,tank,keepBullets)`, `clearPlayer(tick,keepBullets)`, `step(dir,shoot,remoteTanks)`, `setCells(cells)`, `view()`.
   - JS `createPredictionController({core, historyTicks=64, correctionFrames=6})`: `start`, `tick`, `reconcile`, `applyTerrain`, `view`, `clear`.
 
-- [ ] **Step 1: Napisz failujące testy rdzenia predykcji**
+- [x] **Step 1: Napisz failujące testy rdzenia predykcji**
 
 W `client_prediction.rs` zacznij od testów:
 
@@ -530,12 +604,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Uruchom test i potwierdź brak modułu**
+- [x] **Step 2: Uruchom test i potwierdź brak modułu**
 
 Run: `cargo test --manifest-path crates/tank-core/Cargo.toml client_prediction`
 Expected: FAIL kompilacji — brak `client_prediction`.
 
-- [ ] **Step 3: Zaimplementuj minimalny rdzeń predykcji**
+- [x] **Step 3: Zaimplementuj minimalny rdzeń predykcji**
 
 `client_prediction.rs`:
 
@@ -697,7 +771,7 @@ impl PredictionCore {
 
 `JsSnapTank` jest tą samą prywatną strukturą camelCase, której `NetCodec` używa do snapshotów; implementacje `From` działają w obie strony. `JsPredictionView` mapuje `tick`, opcjonalny `tank` i `bullets`.
 
-- [ ] **Step 4: Napisz kontroler historii i reconciliation w JS**
+- [x] **Step 4: Napisz kontroler historii i reconciliation w JS**
 
 `js/net/prediction.js`:
 
@@ -779,7 +853,7 @@ export function createPredictionController({ core, historyTicks = HISTORY_TICKS,
 }
 ```
 
-- [ ] **Step 5: Testuj replay i smoothing**
+- [x] **Step 5: Testuj replay i smoothing**
 
 W `tests/net-prediction.test.js` użyj `FakePredictionCore`, który przesuwa `tank.x` o `dir===1 ? 1 : 0`, zapisuje wywołania `reset/step` i wystawia `view`. Krytyczne przypadki:
 
@@ -838,7 +912,7 @@ test('smoothing nie przesuwa obrazu o więcej niż piksel na klatkę', () => {
 Run: `cargo test --manifest-path crates/tank-core/Cargo.toml client_prediction && npm run build:wasm && node --test tests/net-prediction.test.js`
 Expected: PASS.
 
-- [ ] **Step 6: Regresja solo i commit**
+- [x] **Step 6: Regresja solo i commit**
 
 Run: `cargo test --manifest-path crates/tank-core/Cargo.toml --test replays && npm test`
 Expected: PASS.
@@ -863,7 +937,7 @@ Transport jest testowalny bez przeglądarki przez wstrzyknięcie konstruktora. S
 - Consumes: `createCodec()`, przeglądarkowe `WebTransport`, `ReadableStream`, `WritableStream`.
 - Produces `createTransport({url, certificateHash, createWebTransport, codec})` z metodami `connect(token)`, `sendReliable(bytes)`, `sendInput(bytes)`, `close()` i subskrypcją `on(type, listener)`.
 
-- [ ] **Step 1: Napisz failujące testy transportu**
+- [x] **Step 1: Napisz failujące testy transportu**
 
 `tests/net-transport.test.js`:
 
@@ -903,12 +977,12 @@ test('datagram snapshot i zamknięcie emitują osobne zdarzenia', async () => {
 });
 ```
 
-- [ ] **Step 2: Uruchom test i potwierdź brak implementacji**
+- [x] **Step 2: Uruchom test i potwierdź brak implementacji**
 
 Run: `node --test tests/net-transport.test.js`
 Expected: FAIL — brak `js/net/transport.js`.
 
-- [ ] **Step 3: Zaimplementuj transport i pompy odczytu**
+- [x] **Step 3: Zaimplementuj transport i pompy odczytu**
 
 `js/net/transport.js`:
 
@@ -991,7 +1065,7 @@ export function createTransport({ url, certificateHash, createWebTransport, code
 }
 ```
 
-- [ ] **Step 4: Zbuduj pełny fake strumieniowy**
+- [x] **Step 4: Zbuduj pełny fake strumieniowy**
 
 `tests/helpers/fake-webtransport.mjs`:
 
@@ -1032,7 +1106,7 @@ export class FakeWebTransport {
 }
 ```
 
-- [ ] **Step 5: Uruchom testy i commit**
+- [x] **Step 5: Uruchom testy i commit**
 
 Run: `node --test tests/net-transport.test.js`
 Expected: PASS, bez nieobsłużonych odrzuceń Promise.
@@ -1059,7 +1133,7 @@ Model aplikuje trwałe wiadomości w kolejności strumienia, migawki trzyma osob
 - Produces `createNetworkState({slot,prediction})`: `applyReliable(message,nowMs)`, `applySnapshot(snapshot,nowMs)`, `tick({tick,frame},nowMs)`, `view(nowMs)`, `reset()`.
 - View zachowuje kształt renderera: `{level,eagleAlive,elapsedMs,tanks,bullets,powerups,effects,sounds,stats,stageNumber,remainingEnemies}`.
 
-- [ ] **Step 1: Napisz testy interpolacji po stabilnym ID**
+- [x] **Step 1: Napisz testy interpolacji po stabilnym ID**
 
 ```js
 test('sample bierze stan 100 ms w przeszłości i interpoluje po id', () => {
@@ -1083,12 +1157,12 @@ test('spóźniona starsza migawka nie cofa kolejności', () => {
 });
 ```
 
-- [ ] **Step 2: Uruchom testy i potwierdź brak modułów**
+- [x] **Step 2: Uruchom testy i potwierdź brak modułów**
 
 Run: `node --test tests/net-interpolation.test.js tests/net-state.test.js`
 Expected: FAIL — brak modułów.
 
-- [ ] **Step 3: Zaimplementuj bufor bez ekstrapolacji**
+- [x] **Step 3: Zaimplementuj bufor bez ekstrapolacji**
 
 `js/net/interpolation.js`:
 
@@ -1154,7 +1228,7 @@ export function createSnapshotBuffer({ delayMs = 100, maxSnapshots = 8 } = {}) {
 }
 ```
 
-- [ ] **Step 4: Zaimplementuj mapowanie protokołu na widok renderera**
+- [x] **Step 4: Zaimplementuj mapowanie protokołu na widok renderera**
 
 `state.js` definiuje zamrożone tablice:
 
@@ -1290,7 +1364,7 @@ function view(nowMs) {
 }
 ```
 
-- [ ] **Step 5: Testuj wszystkie trwałe zdarzenia i składanie widoku**
+- [x] **Step 5: Testuj wszystkie trwałe zdarzenia i składanie widoku**
 
 W `tests/net-state.test.js` użyj tabeli zdarzeń dla trwałych zmian i osobnego testu składania:
 
@@ -1354,7 +1428,7 @@ test('widok składa lokalną predykcję i obcą interpolację', () => {
 Run: `node --test tests/net-interpolation.test.js tests/net-state.test.js`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add js/net/interpolation.js js/net/state.js tests/net-interpolation.test.js tests/net-state.test.js
@@ -1376,7 +1450,7 @@ git commit -m "feat(client): interpolowany autorytatywny model rozgrywki"
 - Produces `createMultiplayerSession(deps)` z `connect`, `createRoom`, `joinRoom`, `setStage`, `start`, `togglePause`, `continueSolo`, `leave`, `tick(input,nowMs)`, `view(nowMs)`, `subscribe(listener)`, `status()`.
 - Status: `'idle'|'connecting'|'lobby'|'playing'|'paused'|'reconnecting'|'peer-gone'|'cleared'|'gameover'|'error'`.
 
-- [ ] **Step 1: Napisz failujące testy przepływu i redundancji**
+- [x] **Step 1: Napisz failujące testy przepływu i redundancji**
 
 ```js
 test('każdy tick wysyła bieżące i dwa poprzednie wejścia', async () => {
@@ -1421,12 +1495,12 @@ test('własny reconnect wyczerpany po 60 s kończy się błędem połączenia', 
 });
 ```
 
-- [ ] **Step 2: Uruchom test i potwierdź brak modułu**
+- [x] **Step 2: Uruchom test i potwierdź brak modułu**
 
 Run: `node --test tests/net-session.test.js`
 Expected: FAIL — brak `js/net/session.js`.
 
-- [ ] **Step 3: Zaimplementuj stan sesji i obsługę reliable**
+- [x] **Step 3: Zaimplementuj stan sesji i obsługę reliable**
 
 Najważniejsza część `session.js`:
 
@@ -1520,7 +1594,7 @@ export function createMultiplayerSession({ transportFactory, codec, predictionFa
 
 `connectTransport(savedToken)` tworzy nowy transport, subskrybuje `reliable`, `snapshot`, `closed`, `error`, po czym woła `connect(savedToken)`. `closed` podczas `playing/paused` ustawia deadline `now()+60_000` i próbuje ponownie z backoffem 250, 500, 1000, 2000 ms, maksymalnie co 2 s. Po przekroczeniu deadline publikuje `{kind:'error', message:'UTRACONO POLACZENIE Z SERWEREM'}`; stan `peer-gone` pochodzi wyłącznie z autorytatywnego `S_PEER Gone` u pozostającego gracza. `leave()` anuluje timer i usuwa token.
 
-- [ ] **Step 4: Zaimplementuj tick wejścia i komendy**
+- [x] **Step 4: Zaimplementuj tick wejścia i komendy**
 
 Serwer akceptuje wejścia wyłącznie w oknie `[tick_serwera, tick_serwera + 8]`
 mierzonym w chwili dotarcia datagramu, odrzuca po cichu i po stallu pomija
@@ -1567,7 +1641,7 @@ return {
 };
 ```
 
-- [ ] **Step 5: Testuj wszystkie błędy, reconnect i cleanup**
+- [x] **Step 5: Testuj wszystkie błędy, reconnect i cleanup**
 
 Rozszerz `tests/net-session.test.js` o konkretne przypadki:
 
@@ -1616,7 +1690,7 @@ test('uszkodzony datagram nie kończy sesji', () => {
 Run: `node --test tests/net-session.test.js`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add js/net/session.js tests/net-session.test.js
@@ -1640,7 +1714,7 @@ Rozszerzamy istniejącą canvasową maszynę ekranów, bez DOM formularzy. Solo 
 - Akcje: `back`, `erase`, dotychczasowe `start/up/down/mute/shoot`.
 - `createApp({storage,rng,multiplayer})` obsługuje ekrany `title`, `multiplayer`, `room-code`, `connecting`, `lobby`, `reconnecting`, `peer-gone`, `coop-playing`, `coop-paused`, `coop-cleared`, `coop-gameover` oraz dotychczasowe solo.
 
-- [ ] **Step 1: Napisz failujące testy wejścia tekstowego**
+- [x] **Step 1: Napisz failujące testy wejścia tekstowego**
 
 ```js
 test('kod pokoju przyjmuje cztery dozwolone znaki i normalizuje litery', () => {
@@ -1665,12 +1739,12 @@ test('mylące znaki nie trafiają do kodu pokoju', () => {
 });
 ```
 
-- [ ] **Step 2: Uruchom testy i potwierdź czerwony stan**
+- [x] **Step 2: Uruchom testy i potwierdź czerwony stan**
 
 Run: `node --test tests/input.test.js tests/screens.test.js`
 Expected: FAIL — brak `consumeText` i ekranów multiplayer.
 
-- [ ] **Step 3: Dodaj wejście tekstowe**
+- [x] **Step 3: Dodaj wejście tekstowe**
 
 W `input.js`:
 
@@ -1694,7 +1768,7 @@ const HANDLED = new Set([
 
 Dodaj `text = []`; w `press`, jeśli `!wasHeld && TEXT_KEYS[code]`, wykonaj `text.push(TEXT_KEYS[code])`; `consumeText()` robi `const out=text.join(''); text.length=0; return out`; `clear()` czyści także `text`.
 
-- [ ] **Step 4: Rozszerz maszynę aplikacji**
+- [x] **Step 4: Rozszerz maszynę aplikacji**
 
 Stan nawigacji:
 
@@ -1749,7 +1823,7 @@ const ONLINE_SCREEN = {
 
 `view()` dopisuje `{menuIndex, roomCode, roomInput, peers, localSlot, pausedBySlot, errorMessage, coop: multiplayer.view()}`. `back` w lobby/błędzie wywołuje `multiplayer.leave()` i wraca do title. W `peer-gone`: Enter → `continueSolo`, Escape → menu. W `coop-paused`: Enter → `multiplayer.togglePause()` — wznowienie musi działać także wtedy, gdy peer odszedł na stałe (slot porzucony przez Leave albo sweep bezczynności), bo serwer w tej sytuacji dopuszcza `TogglePause`, a `ContinueSolo` nie.
 
-- [ ] **Step 5: Dodaj rysowanie ekranów canvasowych**
+- [x] **Step 5: Dodaj rysowanie ekranów canvasowych**
 
 W `createScreenRenderer` dodaj: `drawMultiplayer`, `drawRoomCode`, `drawConnecting`, `drawLobby`, `drawReconnecting`, `drawPeerGone`, `drawMultiplayerError`, `drawCoopCleared`. Używaj istniejącego `sheet.text`, tylko wielkie litery ASCII dostępne w foncie. Minimalne copy:
 
@@ -1826,7 +1900,7 @@ drawCoopCleared(view) {
 
 Zaimportuj `DIR` i zdefiniuj w `screens.js` `TANK_KINDS = ['PLAYER','BASIC','FAST','POWER','ARMOR']`; font ma wszystkie użyte litery, cyfry i myślnik.
 
-- [ ] **Step 6: Uruchom testy ekranów i commit**
+- [x] **Step 6: Uruchom testy ekranów i commit**
 
 Run: `node --test tests/input.test.js tests/screens.test.js`
 Expected: PASS; dotychczasowe testy solo bez zmian wyniku.
@@ -1856,7 +1930,7 @@ Render online ma ten sam kontrakt co solo. Jedynymi dodatkami są kolory slotów
 - `hud.draw(state, {multiplayer})` rysuje jeden lub dwa sloty.
 - `main.js` tworzy sesję z `window.WebTransport`, URL z `?server=` lub `https://<hostname>:4433`, hash z `dev-cert-hash.json`.
 
-- [ ] **Step 1: Napisz failujące testy kolorów i HUD**
+- [x] **Step 1: Napisz failujące testy kolorów i HUD**
 
 ```js
 test('slot 0 jest żółty, slot 1 zielony, a korekta zmienia tylko pozycję renderu', () => {
@@ -1878,12 +1952,12 @@ test('HUD online pokazuje osobne życia i wyniki obu slotów', () => {
 });
 ```
 
-- [ ] **Step 2: Uruchom testy i potwierdź czerwony stan**
+- [x] **Step 2: Uruchom testy i potwierdź czerwony stan**
 
 Run: `node --test tests/renderer.test.js tests/hud.test.js`
 Expected: FAIL — brak zielonego sprite'a/mapowania slotów i drugiego HUD.
 
-- [ ] **Step 3: Dodaj zielony wariant sprite'a i offset renderu**
+- [x] **Step 3: Dodaj zielony wariant sprite'a i offset renderu**
 
 W `sprites/tanks.js` zielony gracz używa dokładnie indeksów zielonego kwadrantu opisanych już w pliku:
 
@@ -1919,7 +1993,7 @@ sheet.draw(ctx, name, x, y, tank.dir);
 
 Te same `x/y` stosuj dla gwiazdki spawnu i tarczy, żeby warstwy nie rozjechały się podczas smoothingu.
 
-- [ ] **Step 4: Rozszerz HUD bez zmiany układu solo**
+- [x] **Step 4: Rozszerz HUD bez zmiany układu solo**
 
 Online używa prawego paska: `1P` w y=120, życia y=128; `2P` w y=144, życia y=152; wynik jest skrócony do sześciu cyfr i rysowany nad polem po lewej/prawej. `hud.draw(state,{multiplayer:false})` zachowuje dotychczasowy układ piksel w piksel.
 
@@ -1936,7 +2010,7 @@ for (const stat of stats) {
 }
 ```
 
-- [ ] **Step 5: Podłącz sesję w `main.js`**
+- [x] **Step 5: Podłącz sesję w `main.js`**
 
 Po `await initCore()` pobierz `dev-cert-hash.json`, zdekoduj tablicę bajtów i utwórz codec/transport/session. Brak `window.WebTransport` nie może rzucić podczas startu; `multiplayer.available === false` daje ekranowi komunikat `MULTIPLAYER WYMAGA NOWSZEJ PRZEGLADARKI`.
 
@@ -1961,7 +2035,7 @@ Do `package.json` dodaj:
 "serve:client": "python3 -m http.server 8000"
 ```
 
-- [ ] **Step 6: Pełna regresja i commit**
+- [x] **Step 6: Pełna regresja i commit**
 
 Run: `npm run build:wasm && npm test && npm run test:netcode`
 Expected: PASS.
@@ -1985,7 +2059,7 @@ Domknięcie Stage C mierzy kryteria speca. Test deterministyczny symuluje RTT 15
 - Consumes: pełny etap C, `tank_server::serve` z etapu B, `dev-cert-hash.json`.
 - Produces: automatyczne progi surowej korekty ≤4 px i kroku wizualnego ≤1 px, procedurę smoke dla dwóch przeglądarek i kompletną instrukcję uruchomienia.
 
-- [ ] **Step 1: Napisz deterministyczny test RTT i utraty datagramów**
+- [x] **Step 1: Napisz deterministyczny test RTT i utraty datagramów**
 
 `tests/net-latency.test.js` tworzy dwa modele: autorytatywny i kliencki. Kolejka `SimulatedLink` dostarcza wejścia po 75 ms, snapshoty po kolejnych 75 ms, odrzuca każdy dziesiąty datagram i zawsze dostarcza reliable.
 
@@ -2013,15 +2087,16 @@ test('przy RTT 150 ms i 10 procent strat korekta pozostaje niewidoczna', () => {
 });
 ```
 
-`createPredictionHarness` tworzy dwa prawdziwe `PredictionCore` WASM na tej samej pustej planszy: `clientCore` wykonuje wejście natychmiast, `serverCore` dopiero po dostarczeniu go przez `SimulatedLink`. Co drugi tick serwera harness bierze `serverCore.view().tank`, dostarcza go po kolejnych 75 ms do `PredictionController.reconcile`, a między klatkami mierzy różnicę kolejnych `visualCorrection`. Każde wysyłane wejście przechodzi też przez prawdziwe `codec.input` i ma asercję `bytes.length <= 16`. `dropEvery` usuwa snapshoty, nie reliable; trzy kolejne ramki wejścia odtwarza kolejka harnessu dokładnie jak serwerowy `InputBuffer`. Test nie udaje trafień — mierzy wyłącznie ruch własnego gracza, czyli własność gwarantowaną przez predykcję.
+`createPredictionHarness` tworzy dwa prawdziwe `PredictionCore` WASM na tej samej pustej planszy: `clientCore` wykonuje wejście natychmiast, `serverCore` według niezależnego zegara 60 Hz, konsumując dostępne wejście przez model InputBuffer. Co drugi tick serwera harness bierze `serverCore.view().tank`, dostarcza go po kolejnych 75 ms do `PredictionController.reconcile`, a między klatkami mierzy różnicę kolejnych `visualCorrection`. Każde wysyłane wejście przechodzi też przez prawdziwe `codec.input` i ma asercję `bytes.length <= 16`. `dropEvery` usuwa co dziesiąte wejście i co dziesiątą migawkę, nie reliable; trzy kolejne ramki wejścia odtwarza kolejka harnessu dokładnie jak serwerowy `InputBuffer`. Test nie udaje trafień — mierzy wyłącznie ruch własnego gracza, czyli własność gwarantowaną przez predykcję.
 
-- [ ] **Step 2: Uruchom pełną automatyczną macierz**
+- [x] **Step 2: Uruchom pełną automatyczną macierz**
 
 Run:
 
 ```bash
-cargo test --workspace
-cargo test --manifest-path crates/tank-core/Cargo.toml --test replays
+cargo test --workspace --all-features --locked
+cargo test --manifest-path crates/tank-core/Cargo.toml --test replays --locked
+cargo fmt --all -- --check
 npm run build:wasm
 npm test
 npm run test:netcode
@@ -2029,7 +2104,7 @@ npm run test:netcode
 
 Expected: wszystkie polecenia PASS; test pakietów ≤16/≤120 B oraz progi korekty ≤4/≤1 px raportują się w zestawie.
 
-- [ ] **Step 3: Uruchom prawdziwy serwer i klienta**
+- [x] **Step 3: Uruchom prawdziwy serwer i klienta**
 
 Terminal 1:
 
@@ -2049,6 +2124,13 @@ Expected: statyczny klient pod `http://localhost:8000/`.
 
 - [ ] **Step 4: Wykonaj smoke test w dwóch oknach**
 
+Częściowo potwierdzone przez kontrolera: rzeczywiste WebTransport, create/join, lobby 2/2,
+start hosta, dwa canvasy z graczami/HUD i wspólny Game Over po zniszczeniu bazy. Próba
+używała ręcznie poprawionego numerycznego URL pinu przed przebudową producenta.
+Nie zaliczono pauzy, reconnect, lokalnego ruchu/strzału, przejścia planszy ani końcowego
+smoke solo. Pełna lista poniżej pozostaje niewykonana; audio było wyciszone.
+
+
 1. Otwórz dwie wspierane przeglądarki/okna pod `http://localhost:8000/`.
 2. W pierwszym wybierz `MULTIPLAYER` → `ZALOZ POKOJ`; skopiuj 4-znakowy kod.
 3. W drugim wybierz `DOLACZ`, wpisz kod, potwierdź Enterem.
@@ -2060,13 +2142,14 @@ Expected: statyczny klient pod `http://localhost:8000/`.
 9. Zakończ co najmniej jedną planszę; sprawdź dwie kolumny podsumowania i start kolejnej planszy.
 10. Uruchom solo i sprawdź ruch, strzał, pauzę i przejście planszy — to końcowy smoke regresji.
 
-- [ ] **Step 5: Zaktualizuj README**
+- [x] **Step 5: Zaktualizuj README**
 
 Dopisz wymagania: Rust, wasm-pack, przeglądarka z WebTransport; komendy `npm run build:wasm`, `npm run server`, `npm run serve:client`; rolę `dev-cert-hash.json`; parametr `?server=https://host:port`; instrukcję dwóch okien; komunikaty błędów; brak wsparcia starszego Safari; opis 60-sekundowego reconnectu. Zmień architekturę tak, aby wymieniała `js/net/*` i autorytatywny serwer.
 
-- [ ] **Step 6: Końcowa weryfikacja i commit**
+- [x] **Step 6: Końcowa weryfikacja i commit**
 
-Run: `git diff --check && cargo test --workspace && npm run build:wasm && npm test && npm run test:netcode`
+Run: `git diff --check`; macierz z kroku 2 wykonana dla końcowego kodu, bez bezcelowego powtarzania.
+Dodatkowy clippy `-D warnings` pozostaje czerwony przez zastany dług `tank-core`.
 Expected: PASS, brak ostrzeżeń whitespace.
 
 ```bash

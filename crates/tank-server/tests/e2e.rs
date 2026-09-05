@@ -52,10 +52,7 @@ impl TestServer {
             .collect();
         assert!(json.contains("\"algorithm\":\"sha-256\""));
         assert!(json.contains(&format!("\"hex\":\"{hex}\"")));
-        assert!(json.contains(&format!(
-            "\"url\":\"https://localhost:{}\"",
-            running.addr.port()
-        )));
+        assert!(json.contains(&format!("\"url\":\"https://{}\"", running.addr)));
 
         Self { running, cert_path }
     }

@@ -33,36 +33,71 @@ wyłączającej ograniczenia dla plików lokalnych). Nie jest potrzebny żaden k
 wystarczy taki, który poda pliki `.js` z typem `text/javascript` i pliki `.wasm` z typem
 `application/wasm`.
 
-### Backend multiplayer (przygotowanie do integracji)
+### Multiplayer co-op
 
-Obecny frontend udostępnia wyłącznie grę solo. Klient WebTransport i interfejs trybu
-kooperacji powstaną w Stage C. Poniższe polecenie uruchamia developerski backend Stage B,
-używany przez testy E2E i przygotowany do przyszłej integracji z przeglądarką:
+Klient obsługuje wspólną grę dwóch osób przez WebTransport (QUIC/UDP). Wymagane są Rust
+stable, `wasm-pack`, Node.js z `node --test` oraz Python 3 do poniższego serwera statycznego.
+Nie ma zależności npm ani kroku `npm install`. Z katalogu repozytorium uruchom:
 
 ```bash
+npm run build:wasm
 npm run server
+# w drugim terminalu:
+npm run serve:client
 ```
 
-Samo `npm run server` nie włącza multiplayera w obecnym interfejsie. Backend nasłuchuje
-domyślnie na `127.0.0.1:4433` przez QUIC/UDP. Przy każdym starcie generuje nowy certyfikat
-self-signed i publikuje jego odcisk SHA-256 w `dev-cert-hash.json` w katalogu projektu. Plik
-jest przeznaczony dla przyszłego klienta przeglądarkowego, który przekaże odcisk do
-`serverCertificateHashes`; obecny frontend go nie pobiera ani nie używa. Po restarcie
-backendu przyszły klient będzie musiał odświeżyć stronę, aby wczytać hash nowego certyfikatu.
+Otwórz [klienta lokalnego](http://localhost:8000/) w dwóch niezależnych kartach/oknach.
+Na title wybierz `MULTIPLAYER` strzałką w prawo i Enterem. Pierwszy gracz zakłada pokój,
+a drugi wybiera dołączenie, wpisuje wyświetlony czteroznakowy kod i potwierdza Enterem.
+Host wybiera planszę 1–35 góra/dół i startuje Enterem. Slot 1P jest żółty, 2P zielony;
+każdy gracz steruje własnym czołgiem i ma osobny wynik oraz życia.
 
-Konfigurację można zmienić przez zmienne środowiskowe:
+Backend domyślnie nasłuchuje na `127.0.0.1:4433`. Przy każdym starcie generuje nowy
+certyfikat self-signed i zapisuje `dev-cert-hash.json` z polami `algorithm`, `value`
+(32 bajty SHA-256), `hex` oraz `url`, domyślnie `https://127.0.0.1:4433`. Klient pobiera plik
+względem strony dopiero przy wejściu do multiplayera i używa zapisanego URL/portu.
+URL zachowuje rzeczywisty adres i port nasłuchu, także IPv6 w nawiasach kwadratowych.
+Przy bind `0.0.0.0` lub `[::]` publikuje loopback tej samej rodziny IP do lokalnego testu;
+dla klienta na innym komputerze trzeba dostarczyć dostępny adres i pasujący plik pinu.
+Nie zastępuj automatycznie adresu IPv4 nazwą `localhost`: przeglądarka może wybrać IPv6,
+na którym serwer IPv4 nie nasłuchuje.
+Po restarcie backendu odśwież stronę przed ponownym połączeniem. Serwer Rust i WASM buduj
+razem: przed wydaniem klienta rozszerzono format protokołu v1.
 
-- `TANK_BIND` — adres UDP, domyślnie `127.0.0.1:4433`;
-- `TANK_ROOM_TTL_MS` — czas sprzątania pustych pokoi, domyślnie 10 minut;
-- `TANK_RECONNECT_GRACE_MS` — czas na powrót rozłączonego gracza, domyślnie 60 sekund;
-- `TANK_CERT_HASH_PATH` — ścieżka pliku z hashem, domyślnie `dev-cert-hash.json`.
+Jawny parametr, np. [klient z wybranym serwerem](http://localhost:8000/?server=https%3A%2F%2Fhost%3A4433),
+ma pierwszeństwo przed URL z pliku. Endpoint musi używać HTTPS. Pin z pliku trafia do
+`serverCertificateHashes` tylko przy dokładnej zgodności znormalizowanego endpointu
+(łącznie ze ścieżką). Przy innym serwerze klient używa zwykłej weryfikacji certyfikatu;
+self-signed wymaga poprawnego pliku z pasującym URL i odciskiem. Samo `?server=` nie
+przenosi lokalnego pinu do innego hosta. `TANK_CERT_HASH_PATH` zmienia miejsce zapisu
+serwera, ale klient nadal pobiera `dev-cert-hash.json` przy stronie.
 
-Przyszły klient multiplayer będzie wymagał WebTransport, dostępnego w najnowszych wersjach
-głównych przeglądarek (MDN klasyfikuje go jako Baseline 2026 od marca 2026, a Safari obsługuje
-go od wersji 26.4). Starsze wersje mogą wymagać wykrywania funkcji i pozostawienia
-użytkownikowi trybu solo.
+Dostępność `window.WebTransport` włącza opcję multiplayer; nie dowodzi jeszcze obsługi
+pinowania certyfikatu developerskiego. Ten tryb wymaga SHA-256, certyfikatu ważnego nie
+więcej niż 14 dni i obsługi odpowiedniego algorytmu (interoperacyjny ECDSA P-256).
+Wymagania opisuje [specyfikacja WebTransport W3C](https://www.w3.org/TR/webtransport/#server-certificate-hashes).
+Rzeczywiste zestawienie sesji jest testem zgodności konkretnej przeglądarki z lokalnym
+certyfikatem. Starsze Safari bez WebTransport udostępnia solo i czytelny komunikat braku
+obsługi multiplayera; nie ma fallbacku WebSocket/WebRTC. Nie trzeba wyłączać zabezpieczeń
+przeglądarki. Samo solo działa także bez backendu i bez pliku hasha.
 
-Testy Rust uruchamia `npm run test:rust` albo bezpośrednio `cargo test --workspace`.
+Konfiguracja serwera:
+
+| Zmienna | Domyślnie |
+|---|---|
+| `TANK_BIND` | `127.0.0.1:4433` (UDP) |
+| `TANK_ROOM_TTL_MS` | 600000 ms, sprzątanie pustych pokoi |
+| `TANK_RECONNECT_GRACE_MS` | 60000 ms, zachowanie slotu po rozłączeniu |
+| `TANK_CERT_HASH_PATH` | `dev-cert-hash.json` |
+
+Klient pokazuje błędy nieistniejącego/pełnego pokoju, wersji protokołu, konfiguracji i
+utraty połączenia oraz pozwala wrócić do menu. Po rozłączeniu próbuje odzyskać slot przez
+60 s. Token znajduje się wyłącznie w `sessionStorage`, osobno dla znormalizowanego
+endpointu; odświeżenie tej samej karty może go zachować. Zablokowane storage nie blokuje
+nowej gry, ale uniemożliwia trwały powrót po przeładowaniu. Powrót do multiplayera po
+odświeżeniu rozpoczyna handshake przywracania. Zamknięcie karty może usunąć token.
+Po utracie drugiego gracza pozostały uczestnik aktywnej gry może wrócić do menu lub
+kontynuować sam na serwerze. Restart serwera usuwa pokoje — nie ma ich persystencji.
 
 ## Sterowanie
 
@@ -72,7 +107,9 @@ Testy Rust uruchamia `npm run test:rust` albo bezpośrednio `cargo test --worksp
 | `Spacja` | pojedynczy strzał; kolejny jest możliwy, gdy zwolni się limit pocisków w locie |
 | `Enter` | start gry na ekranie tytułowym oraz pauza i wznowienie w trakcie rozgrywki |
 | `↑` `↓` (albo `W` `S`) na ekranie tytułowym | wybór planszy startowej z zakresu 1–35 |
-| `M` | wyciszenie i włączenie dźwięku; działa na każdym ekranie |
+| `←` `→` na ekranie tytułowym | wybór `START` / `MULTIPLAYER` |
+| `M` | wyciszenie i włączenie dźwięku; w polu kodu pokoju wpisuje literę M |
+| `Esc`, `Backspace` w polu kodu | powrót, usunięcie ostatniego znaku |
 
 Dźwięk włącza się dopiero po pierwszym naciśnięciu klawisza — przeglądarki blokują `AudioContext`
 przed interakcją użytkownika.
@@ -102,15 +139,21 @@ Ekran tytułowy odtwarza układ oryginału: górną linię `I- 00  HI- <rekord>`
 osobny kafel rzymskiej jedynki — numeru gracza — a nie litera `I`), ceglane logo
 `BATTLE CITY` (bitmapa 188×68 px w `js/sprites/title.js`, zdjęta piksel po pikselu z referencji)
 i menu z kursorem w kształcie czołgu gracza. W miejscu oryginalnych pozycji
-`1 PLAYER / 2 PLAYERS / CONSTRUCTION` — trybu dwuosobowego ani edytora plansz tu nie ma — stoją
-tą samą czcionką i w tym samym rytmie start gry, wybór planszy startowej i przypomnienie
-o wyciszeniu. Trzech dolnych linii oryginału (logo i nota prawna Namco) świadomie nie
+`1 PLAYER / 2 PLAYERS / CONSTRUCTION` są `START`, `MULTIPLAYER`, wybór planszy
+i przypomnienie o wyciszeniu. Widoczna podpowiedź rozdziela wybór trybu lewo/prawo
+od wyboru planszy góra/dół. Edytora plansz nie ma. Trzech dolnych linii oryginału (logo i nota prawna Namco) świadomie nie
 odtwarzamy: to cudzy znak towarowy.
 
 Kurtyna między planszami zasuwa się dwiema szarymi zasłonami skokami po 8 px i pokazuje
 `STAGE N` czarną czcionką. Podsumowanie planszy trzyma kolumny oryginału: `HI-SCORE`
 z wartością, numer planszy, `I-PLAYER` z wynikiem, cztery wiersze zestrzeleń z ikonami czołgów
 i sumę pod kreską. `PAUSE` i `GAME OVER` są czerwone, jak w oryginale.
+
+Online dodaje menu założenia/dołączenia, wpisywanie kodu, lobby z obsadą, ekran łączenia,
+reconnectu, utraty partnera i błędów. Pauza wskazuje slot autora; dowolny gracz może
+wznowić ją Enterem. Podsumowanie online ma dwie kolumny zestrzeleń. Jeżeli reconnect
+trafia w spauzowane podsumowanie, Enter wznawia odliczanie następnej planszy; aktywnego
+podsumowania nie można od nowa pauzować.
 
 ## Plansze
 
@@ -127,24 +170,79 @@ debiutują na tych samych planszach co w oryginale (las na 2, woda na 4, lód na
 
 ## Testy
 
+Pełna lokalna macierz (Rust i WASM z tego samego checkoutu):
+
 ```bash
+cargo test --workspace --all-features --locked
+cargo test --manifest-path crates/tank-core/Cargo.toml --test replays --locked
+cargo fmt --all -- --check
 npm run build:wasm
 npm test
-npm run test:core
+npm run test:netcode
+git diff --check
 ```
 
-Projekt nie ma zależności npm, więc `npm install` nie jest potrzebne. Testy JS wymagają
-wcześniej wygenerowanego `pkg/` i Node.js z wbudowanym runnerem `node --test`; testy natywnego
-rdzenia wymagają Cargo.
+Skupiony pomiar sieci: `node --test tests/net-latency.test.js`. Dwa rzeczywiste rdzenie
+WASM oraz produkcyjna sesja i predykcja klienta symulują 600 ticków serwera 60 Hz,
+75 ms w każdą stronę i utratę każdego dziesiątego datagramu osobno w obu kierunkach.
+Serwer tyka niezależnie od odbioru pakietów. Harness odwzorowuje prywatny Rust InputBuffer
+(okno, rangi trzech ramek, podtrzymanie kierunku bez ponawiania shoot); oryginalny bufor
+sprawdzają testy Rust. To nie jest uruchomienie `Room` ani rzeczywistego QUIC w Node.
+Wejścia są pakowane prawdziwym `codec.input`; routing harnessu zachowuje obok bajtów
+ich dane, zamiast implementować drugi dekoder. Snapshoty są obiektami z WASM; ich wire
+roundtrip i limity ≤16 B / ≤120 B sprawdzają osobne testy Rust/kodeka.
 
-Testy Rust pokrywają logikę gry, deterministyczne replaye i kontrakt snapshotu eksportowanego
-do WASM. Testy JS pokrywają adapter rdzenia, maszynę stanów ekranów, rekord w `localStorage`
-oraz — na atrapach kontekstu 2D i `AudioContext` — to, co rysują renderer, HUD i ekrany oraz
-jakie węzły buduje warstwa dźwięku. Poza zasięgiem automatycznych testów pozostają wygląd,
-brzmienie i płynność oceniane w przeglądarce.
+Asercje wymagają dostarczonych i utraconych pakietów, reconciliation, odzyskania wejść
+z redundancji, głównego wejścia w oknie 0..8 i lokalnego pocisku/dźwiękowego zdarzenia
+przed dostarczeniem pierwszego wejścia. Dla kontrolowanego ruchu po pustym terenie
+sprawdzane są surowa korekta ≤4 px i euklidesowy krok wygaszania korekty ≤1 px.
+To krok samej korekty, nie całkowity ruch czołgu w klatce. Normalny przebieg daje 0 px;
+osobny test wymusza około 4 px korekty diagonalnej i mierzy rzeczywisty zanik w sześciu
+klatkach. Nie jest to gwarancja dla nieprzewidywalnych kolizji z innymi graczami.
+
+Testy JS używają atrap canvasa/audio i rzeczywistego WASM. Harness sieci nie tworzy
+`AudioContext`. Repozytorium nie ma obecnie workflow CI; wyniki lokalne nie stanowią
+potwierdzenia wyglądu, płynności, brzmienia ani zgodności WebTransport przeglądarki.
+`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` pozostaje
+osobną kontrolą: zastany dług ostrzeżeń w `tank-core` nie jest zielonym wynikiem tej macierzy.
+
+Kontrola przeglądarki 2026-09-06 potwierdziła rzeczywiste utworzenie/dołączenie do pokoju,
+lobby 2/2, start hosta, dwa canvasy z graczami i osobnym HUD oraz wspólny Game Over po
+zniszczeniu bazy. Próba używała jeszcze ręcznie poprawionego numerycznego URL pinu;
+ponowna kontrola z automatycznie publikowanym URL po poprawce producenta pozostaje
+osobnym krokiem. Pauza, reconnect, ocena lokalnego ruchu/strzału i przejście całej planszy
+nie zostały tą próbą potwierdzone. Test był wyciszony.
+
+### Ręczny smoke test dwóch okien
+
+Poniższa lista jest procedurą do wykonania; niezaznaczone kroki nie oznaczają zaliczonego testu.
+Przed grą w każdym oknie naciśnij `M` na title, żeby test pozostał cichy.
+
+- [ ] Uruchom backend i serwer statyczny; sprawdź świeży hash oraz dostępność WASM.
+- [ ] Otwórz dwa niezależne okna, załóż pokój w pierwszym i dołącz kodem w drugim.
+- [ ] Host wybiera Stage 1 i Enter; oba canvasy pokazują żółtego/zielonego gracza i dwa HUD-y.
+- [ ] Sprawdź natychmiastowy własny ruch/strzał, płynność partnera/AI, niszczenie cegieł,
+  potwierdzone eksplozje i bonus. Dźwięk pozostaje wyciszony.
+- [ ] Spauzuj jednym graczem, sprawdź autora pauzy, wznów drugim.
+- [ ] Przerwij sieć/odśwież kartę partnera na mniej niż 60 s; w tej samej karcie wróć
+  do multiplayera i sprawdź ten sam slot oraz stan po reconnect.
+- [ ] Powtórz na ponad 60 s; sprawdź wybór menu/kontynuacji samemu u pozostałego gracza.
+- [ ] Zakończ planszę; sprawdź dwie kolumny podsumowania i wspólny start następnej.
+- [ ] Sprawdź solo: ruch, strzał, pauzę i przejście planszy, również bez backendu.
 
 ## Architektura
 
+- Autorytatywny `crates/tank-server` utrzymuje pokoje, AI, trafienia, teren, statystyki,
+  bonusy i fazy gry. Reliable używa jednego strumienia dwukierunkowego; datagramy niosą
+  wejścia 60 Hz i samowystarczalne migawki 30 Hz.
+- `js/net/codec.js` deleguje binarny protokół do Rust/WASM; `transport.js` zarządza
+  strumieniami i ich czasem życia, `session.js` handshake, RTT, wejściami i reconnectem.
+  `prediction.js` uzgadnia własny ruch/pociski z historią 64 ticków, `interpolation.js`
+  opóźnia pozostały świat o 100 ms, a `state.js` składa widok z autorytatywnych zdarzeń.
+  Brak migawki przez ponad 250 ms wstrzymuje nowe wejścia do czasu świeżej kotwicy.
+- `js/multiplayer.js` ładuje konfigurację leniwie; `client-runtime.js` łączy stałe kroki
+  solo/online z jednym przesunięciem wygładzania na klatkę. Dźwięki online są opróżniane
+  przez `drainSounds`; reliable potwierdza strzały po owner/tick bez powtarzania lokalnego.
 - Logika gry działa w crate `crates/tank-core`; `js/core.js` inicjalizuje moduł WASM i udostępnia
   prezentacji mutowalną fasadę odświeżaną ze snapshotu po każdym kroku.
 - Moduły warstwy przeglądarki (`sprites.js`, `renderer.js`, `hud.js`, `audio.js`, `screens.js`)
@@ -166,6 +264,9 @@ brzmienie i płynność oceniane w przeglądarce.
 
 - `index.html`, `css/style.css` — jedyny canvas i skalowanie strony
 - `crates/tank-core/` — deterministyczna logika gry, dane plansz, replaye i eksport WASM
+- `crates/tank-server/` — autorytatywny backend WebTransport i pokoje co-op
+- `js/net/` — kodek, transport, sesja, predykcja, interpolacja i model sieciowy
+- `js/multiplayer.js`, `js/client-runtime.js` — konfiguracja i wspólna pętla
 - `js/core.js` — adapter `GameCore` i fasada snapshotu dla prezentacji
 - `js/constants.js` — wymiary, enumeracje i stałe używane przez prezentację
 - `js/level.js`, `js/levels-data.js` — pomocniki widoku i źródłowe dane 35 plansz
