@@ -1052,19 +1052,19 @@ impl Room {
 
     fn stage_cleared_msg(&self) -> ServerMessage {
         let state = self.state.as_ref().expect("stan istnieje");
-        let kind_id = |k: Kind| match k {
-            Kind::Player => 0,
-            Kind::Basic => 1,
-            Kind::Fast => 2,
-            Kind::Power => 3,
-            Kind::Armor => 4,
+        let tally_kind = |kind: Kind| match kind {
+            Kind::Basic => 0,
+            Kind::Fast => 1,
+            Kind::Power => 2,
+            Kind::Armor => 3,
+            Kind::Player => unreachable!("gracz nie występuje w podsumowaniu przeciwników"),
         };
         let rows = (0..state.players.len())
             .map(|slot| {
                 let tally = game::stage_tally(state, slot)
                     .iter()
                     .map(|(kind, count, points)| TallyRow {
-                        kind: kind_id(*kind),
+                        kind: tally_kind(*kind),
                         count: *count as u16,
                         points: *points,
                     })
@@ -1215,6 +1215,110 @@ mod tests {
         r.attach(1, 0);
         r.on_client(0, ClientMessage::Start, 0);
         r
+    }
+
+    fn hex_fixture(value: &str) -> Vec<u8> {
+        value
+            .trim()
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| {
+                let pair = std::str::from_utf8(pair).expect("fixture ASCII");
+                u8::from_str_radix(pair, 16).expect("fixture szesnastkowy")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stage_cleared_uzywa_indeksow_tally_zero_based_i_zgodnej_ramki() {
+        let mut r = room_in_play();
+        let state = r.state.as_mut().expect("rozgrywka rozpoczęta");
+        state.players[0].kills = game::Kills {
+            basic: 1,
+            fast: 2,
+            power: 3,
+            armor: 4,
+        };
+        state.players[1].kills = game::Kills {
+            basic: 5,
+            fast: 6,
+            power: 7,
+            armor: 8,
+        };
+        let expected = ServerMessage::StageCleared {
+            stage_index: 0,
+            rows: vec![
+                (
+                    0,
+                    vec![
+                        TallyRow {
+                            kind: 0,
+                            count: 1,
+                            points: 100,
+                        },
+                        TallyRow {
+                            kind: 1,
+                            count: 2,
+                            points: 400,
+                        },
+                        TallyRow {
+                            kind: 2,
+                            count: 3,
+                            points: 900,
+                        },
+                        TallyRow {
+                            kind: 3,
+                            count: 4,
+                            points: 1_600,
+                        },
+                    ],
+                    3_000,
+                ),
+                (
+                    1,
+                    vec![
+                        TallyRow {
+                            kind: 0,
+                            count: 5,
+                            points: 500,
+                        },
+                        TallyRow {
+                            kind: 1,
+                            count: 6,
+                            points: 1_200,
+                        },
+                        TallyRow {
+                            kind: 2,
+                            count: 7,
+                            points: 2_100,
+                        },
+                        TallyRow {
+                            kind: 3,
+                            count: 8,
+                            points: 3_200,
+                        },
+                    ],
+                    7_000,
+                ),
+            ],
+        };
+
+        let produced = r.stage_cleared_msg();
+        assert_eq!(produced, expected, "producent pokoju ma kontrakt kind 0..3");
+
+        let payload = encode_server(&produced);
+        assert_eq!(
+            decode_server(&payload).unwrap(),
+            expected,
+            "round-trip kodeka Rust"
+        );
+        assert_eq!(
+            frame(&payload),
+            hex_fixture(include_str!(
+                "../../../tests/fixtures/net/stage-cleared-all-kinds.hex"
+            )),
+            "wspólna fixture pochodzi z rzeczywistego producenta pokoju",
+        );
     }
 
     fn input(tick: u32, dir: Option<Dir>, shoot: bool) -> InputDatagram {

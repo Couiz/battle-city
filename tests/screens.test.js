@@ -6,6 +6,7 @@ import {
   PAUSE_BLINK_MS, FIELD_PX, CANVAS_W, CANVAS_H, GLYPH_PX, DIR, TICK_MS,
 } from '../js/constants.js';
 import { createApp, createScreenRenderer } from '../js/screens.js';
+import { createCodec } from '../js/net/codec.js';
 import { BITMAPS, DIRECTIONAL, bitmapSize } from '../js/sprites.js';
 import { ink } from '../js/sprites/palette.js';
 import { loadCore } from './helpers/wasm.mjs';
@@ -571,6 +572,11 @@ function textWidth(string) {
   return string.length * TEXT_ADVANCE;
 }
 
+function netFixtureBytes(name) {
+  const hex = readFileSync(new URL(`./fixtures/net/${name}`, import.meta.url), 'utf8').trim();
+  return Uint8Array.from(hex.match(/../g), pair => Number.parseInt(pair, 16));
+}
+
 // Ekrany pełnoekranowe centrują się na całej klatce 256×224…
 function isCentered({ string, dx }) {
   return Math.abs((dx + textWidth(string) / 2) - CANVAS_W / 2) <= 1;
@@ -724,6 +730,27 @@ test('tally coop mapuje rodzaje 0-3 bez przesunięcia i mieści dwie kolumny', (
   for (const call of sheet.textCalls) {
     assert.deepEqual(unknownChars(call.string), []);
     assert.ok(call.dx >= 0 && call.dx + textWidth(call.string) <= CANVAS_W, `napis w kadrze: ${call.string}`);
+  }
+});
+
+test('renderer tally pokazuje rodzaje z fixture dekodowanej przez rzeczywisty WASM', () => {
+  const codec = createCodec();
+  const [message] = codec.pushReliable(netFixtureBytes('stage-cleared-all-kinds.hex'));
+  codec.free();
+  assert.equal(message.type, 'stageCleared');
+
+  const { sheet, screens } = recorder();
+  screens.drawCoopCleared({
+    stageNumber: message.stageIndex + 1,
+    paused: false,
+    coopTally: message.rows,
+  });
+  const strings = sheet.textCalls.map(call => call.string);
+  for (const expected of [
+    '1 BASIC', '2 FAST', '3 POWER', '4 ARMOR',
+    '5 BASIC', '6 FAST', '7 POWER', '8 ARMOR',
+  ]) {
+    assert.ok(strings.includes(expected), `brak ${expected}`);
   }
 });
 

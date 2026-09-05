@@ -1,5 +1,6 @@
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { loadCore } from './helpers/wasm.mjs';
 import { createCodec, ProtocolError } from '../js/net/codec.js';
 
@@ -7,6 +8,10 @@ before(loadCore);
 
 function hexBytes(value) {
   return Uint8Array.from(value.match(/../g), (pair) => Number.parseInt(pair, 16));
+}
+
+function fixtureBytes(name) {
+  return hexBytes(readFileSync(new URL(`./fixtures/net/${name}`, import.meta.url), 'utf8').trim());
 }
 
 test('hello koduje ramkę u16 i opcjonalny token ręcznym protokołem', () => {
@@ -204,6 +209,37 @@ test('pozostałe wiadomości reliable mają kompletne kształty camelCase', () =
     { type: 'pause', paused: true, bySlot: 1 },
     { type: 'error', code: 7 },
   ]);
+  codec.free();
+});
+
+test('fixture StageCleared z pokoju zachowuje cztery rodzaje tally 0-3', () => {
+  const codec = createCodec();
+  assert.deepEqual(codec.pushReliable(fixtureBytes('stage-cleared-all-kinds.hex')), [{
+    type: 'stageCleared',
+    stageIndex: 0,
+    rows: [
+      {
+        slot: 0,
+        tally: [
+          { kind: 0, count: 1, points: 100 },
+          { kind: 1, count: 2, points: 400 },
+          { kind: 2, count: 3, points: 900 },
+          { kind: 3, count: 4, points: 1600 },
+        ],
+        total: 3000,
+      },
+      {
+        slot: 1,
+        tally: [
+          { kind: 0, count: 5, points: 500 },
+          { kind: 1, count: 6, points: 1200 },
+          { kind: 2, count: 7, points: 2100 },
+          { kind: 3, count: 8, points: 3200 },
+        ],
+        total: 7000,
+      },
+    ],
+  }]);
   codec.free();
 });
 
