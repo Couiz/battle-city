@@ -8,7 +8,9 @@
 
 **Tech Stack:** Rust stable (edition 2021), wasm-bindgen + serde-wasm-bindgen z etapu A, czysty JavaScript ES modules, WebTransport API, Node.js `node:test`, `wasm-pack`; bez nowych zależności npm.
 
-**Kontekst wieloetapowy:** Przed rozpoczęciem muszą być ukończone etap A (`docs/superpowers/plans/2026-07-31-multiplayer-core-wasm.md`) i etap B (`docs/superpowers/plans/2026-07-31-multiplayer-protokol-serwer.md`). Plan zakłada ich końcowe interfejsy, nie stan obecnego brancha `main`.
+**Spec:** `docs/superpowers/specs/2026-07-31-multiplayer-coop-design.md`
+
+**Stan 2026-09-05:** Etapy A/B są zaimplementowane. Etap C startuje z `5e16730`, zawierającego poprawkę obsady lobby z PR #2. Poniższe korekty wynikają z porównania przykładów planu z działającym backendem i są wiążące także tam, gdzie historyczny przykład kodu poniżej wymaga dostosowania.
 
 ## Global Constraints
 
@@ -24,6 +26,18 @@
 - Solo nadal używa `GameCore` z etapu A i musi przejść bez zmian: `cargo test --manifest-path crates/tank-core/Cargo.toml --test replays`, `npm run build:wasm`, `npm test`.
 - Komentarze w kodzie i komunikaty commitów po polsku; identyfikatory po angielsku.
 - Poza zakresem: versus, matchmaking, konta, ranking, persystencja pokoju po padnięciu serwera, wdrożenie TLS/QUIC produkcyjne i obsługa więcej niż dwóch graczy.
+
+## Korekty wykonawcze po przeglądzie 2026-09-05
+
+1. **T1/T2/T6 — zegar sieci.** Dodaj `C_PING = 0x18`, `S_PONG = 0x8E` i wiadomości `{nonce: u32}` kodowane ręcznie. Hub odpowiada po Hello także poza pokojem. `NetCodec.ping(nonce)` i `{type:'pong',nonce}` pozwalają mierzyć RTT bez zależności od opcjonalnego API przeglądarki. Pomiar rozpoczyna się w lobby, ponawiany nie częściej niż co 500 ms; sesja ma najwyżej jedną oczekującą sondę i skończony timeout. Sondy kończą się wraz z transportem. Wersja protokołu pozostaje 1 przed wydaniem pierwszego klienta; serwer i WASM trzeba budować razem.
+2. **T1/T2/T3 — pełny stan ruchu.** `SnapTank` otrzymuje też `slide_dir: u8` (2 bity) i `slide_ticks: u8` (4 bity, 0 oznacza brak poślizgu; 1–15 oznacza pozostałe kroki 60 Hz). Konwersja serwera zaokrągla pozostały czas do najbliższego ticku. Uzupełnij wszystkie konstruktory i camelCase DTO. Pozwala to resetować poślizg bez zgadywania. Migawka 6 czołgów/8 pocisków/1 bonusu nadal musi zmieścić się w 120 B. Timery predykcji aktualizuj PO ruchu, jak `game::tick`; blokery odwzorowują migotanie i zasady `move_tank`.
+3. **T3/T5/T6/T9 — jedna semantyka ticka.** `Full.tick` i `Snapshot.tick` to stan PRZED wejściem o tym numerze. Wejście N prowadzi do checkpointu N+1. Wszystkie porównania u32 używają arytmetyki modularnej (różnica poniżej 2^31), także sortowanie i odrzucanie starych migawek. Reconciliation odtwarza wejścia od N włącznie. Restart planszy, pauza/wznowienie, reconnect i resync czyszczą stare wejścia oraz próbki. Zastąp błędne `Math.max` i `entry.tick > snapshot.tick` w przykładach.
+4. **T6/T9 — wejścia mieszczą się w oknie.** Zastąp stały lead=4 estymacją `ceil(RTT/TICK_MS)+2` względem ticka ostatniej migawki i czasu od jej odebrania. Nie pozwalaj lokalnemu licznikowi dryfować po stallu serwera. Numeruj redundantne ramki według rzeczywistych ticków, wypełniaj luki neutralnym wejściem i nie odtwarzaj strzału z luki. Mierzone RTT wraz z opóźnioną migawką ma dać wejście w oknie serwera `[tick,tick+8]`. Test 150 ms musi egzekwować to okno i rzeczywistą semantykę serwera, a nie przesuwać serwer dopiero po odebraniu wejścia. Próg korekty dotyczy scenariusza testowego; nie jest gwarancją dla nieprzewidywalnych kolizji z obcym graczem.
+5. **T2/T4 — framing i lifetime.** Reader oddaje kompletną ramkę od razu: test dzieli przykład po 2 bajtach, nie po 3. Zmień błędne polecenie cargo z dwoma filtrami na `cargo test -p tank-core proto::`. Transport jest jednorazowy, ma skończone timeouty połączenia/zapisu, sprząta readery/writery/codec oraz emituje pojedyncze zakończenie także przy EOF/błędzie. Zdarzenia po close są ignorowane; kolejka datagramów nie narasta przy wolnym writerze. Reliable ma ograniczone backpressure, odrzucenia Promise są obsługiwane.
+6. **T3/T5 — reconciliation obejmuje także właściwości czołgu.** Zgodna pozycja nie zwalnia z aktualizacji tier/shield/slide i zniknięcia/respawnu. Twardy reset zeruje korektę. Powtórzenie wejść nie duplikuje przewidywanych pocisków. Potwierdzone własne pociski pochodzą z najnowszego stanu, obce z interpolacji. Przewidywany pocisk usunięty po potwierdzeniu nie może wrócić po autorytatywnym trafieniu. Bonusy i teren z reliable muszą być widoczne także gdy bufor zawiera starsze migawki. `Full` resetuje efekty, kolejki i predykcję także przy braku lokalnego czołgu. Krok wygładzania liczony jest raz na klatkę renderowania, nie przy wielokrotnym odczycie widoku. Słyszalność własnego strzału jest natychmiastowa, bez ponownego odtwarzania przy replayu.
+7. **T6/T7 — handshake i cykl sesji.** `connect()` kończy się dopiero po Welcome (i ustaleniu czy token przywrócił slot); `Room.slot` jest źródłem przypisania nowego gracza. Zapis/odczyt sessionStorage może się nie udać. Reconnect obejmuje lobby i wszystkie aktywne fazy pokoju, ma absolutny deadline 60 s; świeży token zamiast żądanego oznacza utratę poprzedniej sesji. Nowy transport ma nowy reader kodeka. Leave wysyła `C_LEAVE` przed zamknięciem z ograniczonym czasem, unieważnia stare callbacki/timery i zeruje stan. Błędy oraz anulowanie connect nie mogą później utworzyć pokoju. Guard przed Full dotyczy także pause/stageCleared/gameOver. Gone jest dostępne wyłącznie gdy da się kontynuować grę.
+8. **T7/T8 — kompatybilne sterowanie i layout.** Na title strzałki góra/dół nadal wybierają planszę solo; lewo/prawo wybiera START/MULTIPLAYER, Enter zatwierdza. Menu multiplayer używa góra/dół. Podpowiedź wyboru jest widoczna. Ekran kodu ignoruje akcje W/S/M jako nawigację/wyciszenie podczas wpisywania liter. Tekst jest opróżniany w każdym kroku i ograniczony pojemnością. Tally używa mapy rodzajów wrogów 0=BASIC,1=FAST,2=POWER,3=ARMOR (sprawdź protokół). Komunikaty są zawijane do 256 px, HUD oraz dwie kolumny mieszczą się w ekranie. Dodaj rzeczywisty sprite `hud-player-green`.
+9. **T8/T9 — start solo bez backendu i ciche testy.** Konfigurację multiplayer pobieraj dopiero przy wejściu do tego trybu. Niedostępny hash/serwer nie może blokować solo. Jawny `?server=` ma pierwszeństwo; hash domyślnego serwera nie może być bezwarunkowo stosowany do innego endpointu. Przed każdym testem przeglądarkowym wycisz audio na title; automatyczny harness nie tworzy AudioContext. W README rozróżnij wsparcie WebTransport od wsparcia pinowania certyfikatu developerskiego, opierając się na wykrywaniu funkcji i rzeczywistych testach.
 
 ## Struktura plików
 
@@ -148,7 +162,7 @@ fn rozszerzona_typowa_migawka_nadal_miesci_sie_w_120_bajtach() {
 
 - [ ] **Step 2: Uruchom testy i potwierdź czerwony stan**
 
-Run: `cargo test --manifest-path crates/tank-core/Cargo.toml proto::snapshot proto::messages`
+Run: `cargo test -p tank-core proto::`
 Expected: FAIL kompilacji — brak pól `tank_id`, `armor_hits`, `owner_id`, `remaining_enemies`.
 
 - [ ] **Step 3: Rozszerz struktury i pakowanie bitów**
@@ -289,8 +303,8 @@ test('reader składa dwie ramki przecięte w dowolnym miejscu', () => {
   const codec = createCodec();
   // Dwie legalne ramki serwera: S_EAGLE i S_GAME_OVER.
   const joined = Uint8Array.of(0, 1, 0x88, 0, 1, 0x8B);
-  assert.deepEqual(codec.pushReliable(joined.subarray(0, 3)), []);
-  const messages = codec.pushReliable(joined.subarray(3));
+  assert.deepEqual(codec.pushReliable(joined.subarray(0, 2)), []);
+  const messages = codec.pushReliable(joined.subarray(2));
   assert.equal(messages.length, 2);
   assert.deepEqual(messages.map((m) => m.type), ['eagle', 'gameOver']);
 });
