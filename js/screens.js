@@ -55,7 +55,7 @@ export function createApp({ storage, rng = Math.random, multiplayer = unavailabl
       const from = app.screen;
       // Tekst ma ważność jednego kroku. Każdy ekran go odbiera, a tylko ekran
       // kodu wykorzystuje, więc litery nie mogą przeciec z wcześniejszego menu.
-      const typed = input.consumeText();
+      const typed = input.consumeTextEdits();
       const handlers = {
         title: stepTitle, curtain: stepCurtain, playing: stepPlaying,
         paused: stepPaused, cleared: stepCleared, gameover: stepGameOver,
@@ -304,14 +304,18 @@ export function createApp({ storage, rng = Math.random, multiplayer = unavailabl
     // W/S/M są jednocześnie literami i akcjami. W trybie kodu akcje są celowo
     // opróżniane, aby nie nawigowały i nie czekały na następny ekran.
     for (const action of ['up', 'down', 'left', 'right', 'mute']) input.consumeAction(action);
-    app.roomInput = (app.roomInput + typed).slice(0, 4);
+    for (const edit of typed) {
+      app.roomInput = edit === 'Backspace'
+        ? app.roomInput.slice(0, -1)
+        : (app.roomInput + edit).slice(0, 4);
+    }
+    input.consumeAction('erase');
     if (input.consumeAction('back')) {
       app.roomInput = '';
       app.menuIndex = 1;
       goTo('multiplayer');
       return;
     }
-    if (input.consumeAction('erase')) app.roomInput = app.roomInput.slice(0, -1);
     if (input.consumeAction('start') && app.roomInput.length === 4) {
       const code = app.roomInput;
       connectThen(() => multiplayer.joinRoom(code));
@@ -594,7 +598,8 @@ export function createScreenRenderer(ctx, sheet) {
 
     drawPause(view) {
       if (Math.floor(view.screenMs / PAUSE_BLINK_MS) % 2 === 0) return;
-      centeredFieldText('PAUSE', FIELD_PX / 2 - 4, { color: 'red' });
+      const label = view.screen === 'coop-paused' ? `PAUSE ${view.pausedBySlot + 1}P` : 'PAUSE';
+      centeredFieldText(label, FIELD_PX / 2 - 4, { color: 'red' });
     },
 
     drawCleared(view) {

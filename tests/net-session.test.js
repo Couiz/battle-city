@@ -440,3 +440,97 @@ test('niepauzowane podsumowanie nie pozwala zatrzymać odliczania TogglePause', 
   assert.equal(tr.writes.length, writesAfterResume);
   assert.equal(f.session.status().kind, 'cleared');
 });
+
+import { createTransport } from '../js/net/transport.js';
+import { deferred, FakeWebTransport } from './helpers/fake-webtransport.mjs';
+import { stepClient } from '../js/client-runtime.js';
+for (const welcomeFirst of [true, false]) {
+  test(`real transport: connect czeka na Hello i Welcome, welcomeFirst=${welcomeFirst}`, async t => {
+    const hello = deferred();
+    const fake = new FakeWebTransport({ onReliableWrite: (_bytes, index) => index === 0 ? hello.promise : undefined });
+    const codec = { ...fake.codec(), protocolVersion: 1,
+      pushReliable: () => [welcome()], ping: () => Uint8Array.of(0x18),
+      createRoom: () => Uint8Array.of(0x11), joinRoom: () => Uint8Array.of(0x12), leave: () => Uint8Array.of(0x17) };
+    const session = createMultiplayerSession({ endpoint: 'https://example.test',
+      codecFactory: () => codec, transportFactory: () => createTransport({ codec,
+        url: 'https://example.test', createWebTransport: () => fake }),
+      predictionFactory() { throw Error('unexpected prediction'); }, stateFactory: createNetworkState });
+    t.after(() => session.leave());
+    let settled = false;
+    const pending = session.connect().then(value => { settled = true; return value; });
+    await fake.flush();
+    if (welcomeFirst) fake.pushReliable(Uint8Array.of(1)); else hello.resolve();
+    await fake.flush();
+    assert.equal(settled, false);
+    assert.equal(await session.createRoom(0), false);
+    assert.equal(fake.reliableWrites.length, 1, 'bez Ping przed pełną gotowością');
+    if (welcomeFirst) hello.resolve(); else fake.pushReliable(Uint8Array.of(1));
+    assert.deepEqual(await pending, { restored: false });
+    assert.equal(await session.createRoom(0), true);
+    assert.equal(await session.joinRoom('ABCD'), true);
+    assert.deepEqual(fake.reliableWrites.slice(1).map(bytes => bytes[0]), [0x18, 0x11, 0x12]);
+  });
+}
+for (const failure of ['leave', 'write']) {
+  test(`Welcome przed oczekującym Hello: ${failure} odrzuca connect i ignoruje spóźnione zakończenie`, async t => {
+    const hello = deferred();
+    const f = fixture(t, { connect: () => hello.promise });
+    const pending = f.session.connect();
+    const rejected = assert.rejects(pending, /POLACZEN/);
+    f.transports[0].emit('reliable', welcome());
+    if (failure === 'leave') await f.session.leave(); else hello.reject(Error('write failed'));
+    await rejected;
+    hello.resolve(); await flush();
+    assert.equal(await f.session.createRoom(0), false);
+    assert.equal(f.transports[0].writes.length, 0);
+    assert.equal(f.session.status().kind, failure === 'leave' ? 'idle' : 'error');
+  });
+}
+for (const type of ['gameOver', 'stageCleared']) {
+  test(`${type} zachowuje preceding reliable Fx przez sesję i pojedynczy drain runtime`, async t => {
+    const f = fixture(t); const tr = await f.playing();
+    tr.emit('reliable', { type: 'fx', tick: 0, shooterIds: [], sounds: ['explode-player'],
+      effects: [{ kind: 'bigboom', x: 64, y: 64 }] });
+    tr.emit('reliable', { type, rows: [], stageIndex: 0 });
+    const played = [];
+    const app = { screen: type === 'gameOver' ? 'coop-gameover' : 'coop-cleared',
+      consumesTextInput: () => false, step() {}, view: time => ({ screen: app.screen, coop: f.session.view(time) }) };
+    const options = { app, multiplayer: f.session,
+      input: { consumeAction: () => false, direction: () => null },
+      audio: { play: sound => played.push(sound), setEngine() {} }, safeAudio: fn => fn() };
+    stepClient(options, TICK_MS, 1);
+    assert.deepEqual(played, ['explode-player']);
+    assert.equal(f.session.view(1).effects.length, 1);
+    stepClient(options, TICK_MS, 2);
+    assert.deepEqual(played, ['explode-player']);
+    f.session.tick({ dir: 1, shoot: true }, 2);
+    assert.equal(tr.inputs.length, 0);
+  });
+}
+
+for (const failure of ['leave', 'write', 'timeout']) {
+  test(`produkcyjny transport: Welcome nie przeżywa ${failure} podczas zapisu Hello`, async t => {
+    const hello = deferred();
+    const fake = new FakeWebTransport({ onReliableWrite: (_bytes, index) => index === 0 ? hello.promise : undefined });
+    const codec = { ...fake.codec(), protocolVersion: 1,
+      pushReliable: () => [welcome()], ping: () => Uint8Array.of(0x18),
+      createRoom: () => Uint8Array.of(0x11), leave: () => Uint8Array.of(0x17) };
+    const session = createMultiplayerSession({ endpoint: 'https://example.test',
+      codecFactory: () => codec, transportFactory: () => createTransport({ codec,
+        url: 'https://example.test', createWebTransport: () => fake,
+        writeTimeoutMs: failure === 'timeout' ? 25 : 1000 }),
+      predictionFactory() { throw Error('unexpected prediction'); }, stateFactory: createNetworkState });
+    t.after(async () => { hello.resolve(); await session.leave(); });
+    const rejected = assert.rejects(session.connect(), /POLACZEN/);
+    await fake.flush(); fake.pushReliable(Uint8Array.of(1)); await fake.flush();
+    if (failure === 'leave') await session.leave();
+    else if (failure === 'write') hello.reject(Error('Hello rejected'));
+    await rejected;
+    hello.resolve(); await fake.flush();
+    assert.equal(await session.createRoom(0), false);
+    assert.equal(fake.reliableWrites.length, 1, 'tylko Hello, bez Ping ani komend');
+    assert.equal(fake.closeCalls, 1);
+    assert.equal(fake.codecFreeCalls, 1);
+    assert.equal(session.status().kind, failure === 'leave' ? 'idle' : 'error');
+  });
+}

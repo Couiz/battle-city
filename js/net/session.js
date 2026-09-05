@@ -115,8 +115,18 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
         .then(ok => current === attempt && ok === true, () => { failedAttempt(attempt); return false; });
     } catch { failedAttempt(attempt); return Promise.resolve(false); }
   }
+  function finishHandshake(attempt) {
+    if (current !== attempt || !attempt.welcomed || !attempt.transportReady || attempt.handshaken) return;
+    attempt.handshaken = true;
+    if (!attempt.restored) {
+      clearTimer(attempt.handshakeTimer); attempt.handshakeDeadline = null;
+      if (!inRoom) publish({ kind: 'lobby', code: null, slot: null });
+    }
+    settle(null, { restored: attempt.restored });
+    ping(attempt);
+  }
   function ping(attempt) {
-    if (current !== attempt || !attempt.welcomed) return;
+    if (current !== attempt || !attempt.handshaken) return;
     const sentAt = now();
     const value = nonce = (nonce + 1) >>> 0;
     attempt.probe = { nonce: value, sentAt };
@@ -141,12 +151,8 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
       attempt.welcomed = true; restoring = restored; inRoom = restored;
       token = Uint8Array.from(received); slot = restored ? message.slot : null;
       storage(() => sessionStore?.setItem(tokenKey, JSON.stringify(received)));
-      if (!restored) {
-        clearTimer(attempt.handshakeTimer); attempt.handshakeDeadline = null;
-        publish({ kind: 'lobby', code: null, slot: null });
-      }
-      settle(null, { restored });
-      ping(attempt);
+      attempt.restored = restored;
+      finishHandshake(attempt);
       return;
     }
     if (!attempt.welcomed) return;
@@ -181,7 +187,9 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
       }
       case 'pause': case 'stageCleared': case 'gameOver':
         if (!ready) break;
-        state.applyReliable(message, time); resetTimeline(time); restoredRoomReady();
+        state.applyReliable(message, time);
+        // Faza zeruje predykcję wewnątrz stanu. Nie kasuj poprzedzających ją Fx.
+        clearSchedule(); reanchor(state.checkpointTick, time); restoredRoomReady();
         if (message.type === 'pause') {
           const view = state.view(time);
           publish(view.phase === 'cleared'
@@ -215,14 +223,17 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
     try {
       codec = codecFactory();
       const transport = transportFactory({ codec, url: url.href });
-      attempt = { codec, transport, off: [], welcomed: false, requestedToken: savedToken, probe: null, handshakeDeadline: now() + HANDSHAKE_MS };
+      attempt = { codec, transport, off: [], welcomed: false, transportReady: false, handshaken: false, requestedToken: savedToken, probe: null, handshakeDeadline: now() + HANDSHAKE_MS };
       current = attempt; rttMs = 0;
       for (const [type, handler] of [['reliable', message => onReliable(attempt, message)],
         ['snapshot', snapshot => onSnapshot(attempt, snapshot)], ['closed', () => failedAttempt(attempt)], ['error', () => failedAttempt(attempt)]]) {
         attempt.off.push(transport.on(type, handler));
       }
       attempt.handshakeTimer = setTimer(() => failedAttempt(attempt), HANDSHAKE_MS);
-      Promise.resolve(transport.connect(savedToken)).catch(() => failedAttempt(attempt));
+      Promise.resolve(transport.connect(savedToken)).then(() => {
+        attempt.transportReady = true;
+        finishHandshake(attempt);
+      }, () => failedAttempt(attempt));
     } catch {
       if (attempt) failedAttempt(attempt);
       else { codec?.free(); fail(LOST); }
@@ -230,12 +241,12 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
   }
   function command(name, argument, allowed) {
     const attempt = current;
-    if (!attempt?.welcomed || !allowed || restoring || status.kind === 'error') return Promise.resolve(false);
+    if (!attempt?.handshaken || !allowed || restoring || status.kind === 'error') return Promise.resolve(false);
     try { return send(attempt, attempt.codec[name](argument)); }
     catch { return Promise.resolve(false); }
   }
   function tick(input, time = now()) {
-    if (!ready || restoring || status.kind !== 'playing' || !anchor || !current) return;
+    if (!ready || restoring || status.kind !== 'playing' || !anchor || !current?.handshaken) return;
     if (time - anchor.time > SNAPSHOT_SILENCE_MS) { pendingShoot = false; return; }
     pendingShoot ||= input.shoot === true;
     if (nextInputAt !== null && time + 1e-6 < nextInputAt) return;
@@ -301,7 +312,7 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
       inRoom = false; restoring = false; ready = false; state?.dispose(); state = null;
       publish({ kind: 'idle' });
       if (!attempt) return Promise.resolve();
-      if (!attempt.welcomed) { attempt.transport.close(); return Promise.resolve(); }
+      if (!attempt.handshaken) { attempt.transport.close(); return Promise.resolve(); }
       // Stare zakończenie zamyka wyłącznie swój transport, także po nowym connect.
       return new Promise(resolve => {
         let done = false;

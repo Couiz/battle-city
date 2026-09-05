@@ -18,8 +18,12 @@ export function startLoop(step, draw, {
       ticks += 1;
     }
     if (debt > TICK_MS * MAX_CATCHUP_TICKS) debt = 0;
-    draw(actualNow);
-    requestFrame(frame);
+    try {
+      draw(actualNow);
+    } finally {
+      // Wyjątek nadal trafia do konsoli, lecz nie zabija kolejnych klatek.
+      requestFrame(frame);
+    }
   }
   requestFrame(frame);
 }

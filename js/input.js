@@ -16,6 +16,7 @@ const TEXT_KEYS = Object.fromEntries([
   ...Array.from({ length: 8 }, (_, index) => [`Digit${index + 2}`, String(index + 2)]),
 ].filter(([, char]) => ROOM_ALPHABET.has(char)));
 const TEXT_LIMIT = 4;
+const EDIT_LIMIT = 32;
 
 // Eksportowane, żeby test mógł sprawdzić, czy maszyna ekranów zna cały słownik
 // akcji — nowa pozycja tutaj nie może po cichu ominąć czyszczenia na granicy ekranu.
@@ -63,7 +64,8 @@ export function createInput(target) {
       if (!wasHeld) {
         const action = ACTION_KEYS[code];
         if (action) pending.add(action);
-        if (TEXT_KEYS[code] && text.length < TEXT_LIMIT) text.push(TEXT_KEYS[code]);
+        const edit = code === 'Backspace' ? code : TEXT_KEYS[code];
+        if (edit && text.length < EDIT_LIMIT) text.push(edit);
         // Strzał celowo poza ACTION_KEYS: to akcja rozgrywki, nie menu —
         // maszyna ekranów nie musi go znać ani czyścić.
         if (code === 'Space') pending.add('shoot');
@@ -88,10 +90,12 @@ export function createInput(target) {
     },
 
     consumeText() {
-      const value = text.join('');
+      const value = text.filter(edit => edit !== 'Backspace').slice(0, TEXT_LIMIT).join('');
       text.length = 0;
       return value;
     },
+
+    consumeTextEdits() { return text.splice(0); },
 
     // Zapomina wszystko, co jest akurat trzymane. Wołane przy utracie focusu
     // i przy odłączeniu — w obu wypadkach keyup już nie dotrze.

@@ -18,18 +18,18 @@ before(async () => {
 // Atrapa wejścia: kolejkuje akcje do skonsumowania w kolejnym kroku.
 function fakeInput() {
   const queued = new Set();
-  let typed = '';
+  let typed = [];
   return {
-    queue(name) { queued.add(name); },
-    queueText(value) { typed += value; },
+    queue(name) { queued.add(name); if (name === 'erase') typed.push('Backspace'); },
+    queueText(value) { typed.push(...value); },
     consumeAction(name) {
       if (!queued.has(name)) return false;
       queued.delete(name);
       return true;
     },
-    consumeText() {
+    consumeTextEdits() {
       const value = typed;
-      typed = '';
+      typed = [];
       return value;
     },
     direction() { return null; },
@@ -1404,4 +1404,33 @@ test('wynik niższy od rekordu nie obniża pokazywanego rekordu', () => {
   advance(instance, input, GAMEOVER_MS + 64);
   assert.equal(instance.view().hiScore, 9000);
   assert.equal(storage.get(), 9000, 'magazyn nietknięty');
+});
+
+import { createInput } from '../js/input.js';
+for (const slot of [0, 1]) test(`pauza online pokazuje autora ${slot + 1}P w polu gry`, () => {
+  const { sheet, screens } = recorder();
+  screens.drawPause({ screen: 'coop-paused', screenMs: PAUSE_BLINK_MS, pausedBySlot: slot });
+  assert.deepEqual(sheet.textCalls.map(call => call.string), [`PAUSE ${slot + 1}P`]);
+  const call = sheet.textCalls[0];
+  assert.ok(isCenteredInField(call));
+  assert.ok(call.dx >= 0 && call.dx + call.string.length * GLYPH_PX <= FIELD_PX);
+});
+for (const [initial, codes, expected] of [
+  ['AB2', ['Backspace', 'Digit9'], 'AB9'],
+  ['AB2', ['Digit9', 'Backspace'], 'AB2'],
+  ['AB2X', ['Backspace', 'Digit9'], 'AB29'],
+  ['AB2X', ['Digit9', 'Backspace'], 'AB2'],
+  ['', ['KeyA', 'KeyB', 'Digit2', 'Backspace', 'Digit9'], 'AB9'],
+  ['', ['KeyA', 'KeyD', 'KeyW', 'KeyS', 'Backspace', 'KeyM'], 'ADWM'],
+]) test(`kod stosuje zdarzenia w kolejności: ${initial} ${codes.join(',')}`, () => {
+  const instance = createApp({ storage: memoryStorage(), multiplayer: fakeMultiplayer() });
+  const input = createInput({});
+  instance.screen = 'room-code'; instance.roomInput = initial;
+  for (const code of codes) { input.press(code); input.release(code); }
+  instance.step(16, input);
+  assert.equal(instance.roomInput, expected);
+  assert.equal(instance.screen, 'room-code');
+  assert.equal(input.consumeAction('mute'), false);
+  instance.step(16, input);
+  assert.equal(instance.roomInput, expected, 'kolejka jest jednorazowa');
 });

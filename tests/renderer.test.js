@@ -668,3 +668,16 @@ test('każda nazwa, jaką drawTanks potrafi wygenerować, istnieje w arkuszu', (
     }
   }
 });
+
+test('renderer ogranicza indeks eksplozji także dla czasu spoza kontraktu stanu', () => {
+  const sheet = new RecordingSheet();
+  const renderer = createRenderer(new RecordingContext(), sheet);
+  for (const [kind, duration, last] of [['boom', 150, 2], ['bigboom', 400, 1]]) {
+    for (const msLeft of [duration + 0.5, duration * 2, -1]) {
+      renderer.drawEffects([{ kind, msLeft, x: 0, y: 0 }]);
+      const name = sheet.drawCalls.at(-1).name;
+      assert.equal(name, `${kind}-${msLeft < 0 ? last : 0}`);
+      assert.ok(BITMAPS[name]);
+    }
+  }
+});

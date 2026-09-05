@@ -1,3 +1,4 @@
+import { TREAD_MS } from '../constants.js';
 import { createSnapshotBuffer } from './interpolation.js';
 
 const TANK_KINDS = Object.freeze(['player', 'basic', 'fast', 'power', 'armor']);
@@ -7,13 +8,14 @@ const MAX_PENDING_SHOT_SOUNDS = 64;
 const shotKey = (ownerId, tick) => `${ownerId}:${tick}`;
 const emptyDynamic = () => ({ tanks: [], bullets: [], powerups: [] });
 const rect = (item, size) => ({ x: item.x, y: item.y, w: size, h: size });
-const tankView = (tank, statsByTank) => ({
+const tankView = (tank, statsByTank, nowMs) => ({
   id: tank.id, slot: statsByTank.get(tank.id)?.slot ?? null,
   side: tank.kind === 0 ? 'player' : 'enemy', kind: TANK_KINDS[tank.kind],
   rect: rect(tank, 16), dir: tank.dir, moving: tank.moving,
-  treadPhase: tank.moving ? 1 : 0, tier: tank.tier, armorHits: tank.armorHits,
+  treadPhase: tank.moving ? Math.floor(Math.max(0, nowMs) / TREAD_MS) % 2 : 0, tier: tank.tier, armorHits: tank.armorHits,
   shieldMs: tank.shielded ? 1 : 0, frozenMs: tank.frozen ? 1 : 0,
-  spawnBlinkMs: tank.blinking ? 1 : 0, flashing: tank.flashing, dead: false,
+  // Dodatnia wartość wybiera klatkę gwiazdki; tylko serwer kończy blinking.
+  spawnBlinkMs: tank.blinking ? 1 + Math.max(0, nowMs) % 400 : 0, flashing: tank.flashing, dead: false,
   renderOffsetX: tank.renderOffsetX ?? 0, renderOffsetY: tank.renderOffsetY ?? 0,
 });
 
@@ -203,13 +205,14 @@ export function createNetworkState({ slot, prediction }) {
       localSlot: slot, level: level ? { ...level, cells: new Uint8Array(level.cells) } : null,
       eagleAlive, elapsedMs: nowMs, phase, paused, stats: structuredClone(stats), tally: structuredClone(tally),
       stageNumber: stageIndex + 1, remainingEnemies,
-      tanks: [...own, ...sampled.tanks.filter(tank => tank.id !== localId())].map(tank => tankView(tank, statsByTank)),
+      tanks: [...own, ...sampled.tanks.filter(tank => tank.id !== localId())].map(tank => tankView(tank, statsByTank, nowMs)),
       bullets: [...ownBullets(), ...predicted.bullets,
         ...sampled.bullets.filter(bullet => bullet.ownerId !== localId() || bullet.enemy)]
         .map(bullet => ({ ...bullet, rect: rect(bullet, 4), dead: false })),
       // Reliable jest jedynym źródłem zmian bonusów pomiędzy pełnymi stanami.
       powerups: powerups.map(item => ({ ...item, kind: POWERUP_KINDS[item.kind], rect: rect(item, 16), taken: false })),
-      effects: effects.filter(effect => effect.expiresAt > nowMs).map(({ expiresAt, ...effect }) => ({ ...effect, msLeft: expiresAt - nowMs })),
+      // Timestamp rAF może poprzedzać odebranie Fx w tej samej klatce; wiek nie jest ujemny.
+      effects: effects.filter(effect => effect.expiresAt > nowMs).map(({ expiresAt, ...effect }) => ({ ...effect, msLeft: Math.min(EFFECT_MS[effect.kind], expiresAt - nowMs) })),
       sounds: [...sounds],
     };
   }

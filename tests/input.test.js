@@ -241,3 +241,17 @@ test('maszyna ekranów zna cały słownik akcji poza globalnym mute', () => {
     assert.ok(vocabulary.has(action), `SCREEN_ACTIONS wymienia nieistniejącą akcję ${action}`);
   }
 });
+
+test('kolejka edycji zachowuje kolejność i skończony limit przy szybkich zdarzeniach', () => {
+  const input = createInput(fakeTarget());
+  for (let i = 0; i < 1000; i++) {
+    for (const code of ['KeyA', 'Backspace']) { input.press(code); input.release(code); }
+  }
+  assert.equal(typeof input.consumeTextEdits, 'function');
+  const edits = input.consumeTextEdits();
+  assert.ok(edits.length > 0 && edits.length <= 32);
+  assert.deepEqual(edits.slice(0, 4), ['A', 'Backspace', 'A', 'Backspace']);
+  assert.deepEqual(input.consumeTextEdits(), []);
+  input.press('KeyB'); input.clear();
+  assert.deepEqual(input.consumeTextEdits(), []);
+});

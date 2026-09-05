@@ -391,3 +391,49 @@ test('Pause i wznowienie są niezależne od cleared oraz nie usuwają tally', t 
   assert.equal(state.view(5).phase, 'playing'); assert.equal(state.view(5).paused, false);
   assert.deepEqual(state.view(5).tally, []);
 });
+
+// Produkcyjny stan, WASM, renderer i zegar rAF odtwarzają wyścig receipt > frame.
+import { createRenderer } from '../js/renderer.js';
+import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
+import { startLoop } from '../js/client-runtime.js';
+for (const [kind, duration] of [['boom', 150], ['bigboom', 400]]) {
+  test(`${kind}: przyszły receipt nie wychodzi poza klatki i nie zatrzymuje pętli`, t => {
+    const { state } = setup(t);
+    state.applyReliable({ type: 'fx', tick: 0, shooterIds: [], sounds: [],
+      effects: [{ kind, x: 64, y: 64 }] }, 100.5);
+    const names = [], scheduled = [];
+    const renderer = createRenderer({}, { draw(_ctx, name) {
+      assert.ok(BITMAPS[name], `nieznany sprite: ${name}`); names.push(name);
+    } });
+    startLoop(() => {}, time => {
+      state.advanceRender(time);
+      renderer.drawEffects(state.view(time).effects);
+    }, { now: () => 0, requestFrame: callback => scheduled.push(callback) });
+    scheduled.shift()(100);
+    assert.deepEqual(names, [`${kind}-0`]);
+    assert.equal(scheduled.length, 1);
+    assert.equal(state.view(99).effects[0].msLeft, duration);
+    scheduled.shift()(101);
+    scheduled.shift()(100.5 + duration);
+    assert.equal(scheduled.length, 1);
+    assert.equal(state.view(100.5 + duration).effects.length, 0);
+  });
+}
+test('online animuje gąsienice i spawn bez wygaszania autorytatywnych flag', t => {
+  const { state } = setup(t, full({ dynamic: dynamic([
+    tank(1, 64, { moving: true, shielded: true, frozen: true }),
+    tank(2, 80, { blinking: true }),
+  ]) }));
+  const names = [];
+  const renderer = createRenderer({}, { draw(_ctx, name) { assert.ok(BITMAPS[name] || DIRECTIONAL[name]); names.push(name); } });
+  for (const time of [0, 60, 100, 200, 300, 10000]) {
+    const view = state.view(time);
+    renderer.drawTanks(view.tanks, time);
+    assert.ok(view.tanks[0].shieldMs > 0 && view.tanks[0].frozenMs > 0);
+    assert.ok(view.tanks[1].spawnBlinkMs > 0);
+  }
+  assert.ok(names.includes('player-0-a') && names.includes('player-0-b'));
+  for (let frame = 0; frame < 4; frame++) assert.ok(names.includes(`star-${frame}`));
+  state.applySnapshot(snapshot(1, dynamic([tank(), tank(2, 80)])), 10001);
+  assert.equal(state.view(10102).tanks[1].spawnBlinkMs, 0);
+});

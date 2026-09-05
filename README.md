@@ -210,8 +210,14 @@ Kontrola przeglądarki 2026-09-06 potwierdziła rzeczywiste utworzenie/dołącze
 lobby 2/2, start hosta, dwa canvasy z graczami i osobnym HUD oraz wspólny Game Over po
 zniszczeniu bazy. Pierwsza próba używała ręcznie poprawionego URL pinu. Po przebudowie i restarcie
 domyślnego serwera kontroler ponownie utworzył pokój z automatycznie opublikowanym
-`https://127.0.0.1:4433`, bez ręcznej zmiany konfiguracji. Pauza, reconnect, ocena lokalnego ruchu/strzału i przejście całej planszy
-nie zostały tą próbą potwierdzone. Test był wyciszony.
+`https://127.0.0.1:4433`, bez ręcznej zmiany konfiguracji.
+Po końcowej poprawce klienta dwie świeże, wyciszone karty potwierdziły ponownie create/join
+(pokój LPYU), lobby 2/2 i start. Enter gościa pokazał `PAUSE 2P`, a Enter hosta wznowił AI
+oraz eksplozje przy działającym HUD. Reload gościa i powrót przed 60 s przywróciły ten sam
+świat, teren i sloty (po 3 życia), bez zakładania nowego pokoju; host wznowił grę.
+Obie konsole pozostały bez błędów i ostrzeżeń. Nie potwierdzono jeszcze pełnej planszy/tally,
+bonusu ani subiektywnej natychmiastowości ruchu/strzału. Próba utraty partnera ponad 60 s
+była nierozstrzygająca, bo gra wcześniej przeszła do Game Over.
 
 ### Ręczny smoke test dwóch okien
 
@@ -223,8 +229,8 @@ Przed grą w każdym oknie naciśnij `M` na title, żeby test pozostał cichy.
 - [ ] Host wybiera Stage 1 i Enter; oba canvasy pokazują żółtego/zielonego gracza i dwa HUD-y.
 - [ ] Sprawdź natychmiastowy własny ruch/strzał, płynność partnera/AI, niszczenie cegieł,
   potwierdzone eksplozje i bonus. Dźwięk pozostaje wyciszony.
-- [ ] Spauzuj jednym graczem, sprawdź autora pauzy, wznów drugim.
-- [ ] Przerwij sieć/odśwież kartę partnera na mniej niż 60 s; w tej samej karcie wróć
+- [x] Spauzuj jednym graczem, sprawdź autora pauzy, wznów drugim.
+- [x] Przerwij sieć/odśwież kartę partnera na mniej niż 60 s; w tej samej karcie wróć
   do multiplayera i sprawdź ten sam slot oraz stan po reconnect.
 - [ ] Powtórz na ponad 60 s; sprawdź wybór menu/kontynuacji samemu u pozostałego gracza.
 - [ ] Zakończ planszę; sprawdź dwie kolumny podsumowania i wspólny start następnej.

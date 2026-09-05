@@ -101,7 +101,7 @@ export function createRenderer(ctx, sheet) {
         }
         const total = effect.kind === 'bigboom' ? 400 : 150;
         const frames = effect.kind === 'bigboom' ? 2 : 3;
-        const index = Math.min(frames - 1, Math.floor((1 - effect.msLeft / total) * frames));
+        const index = Math.max(0, Math.min(frames - 1, Math.floor((1 - effect.msLeft / total) * frames)));
         const name = effect.kind === 'bigboom' ? `bigboom-${index}` : `boom-${index}`;
         sheet.draw(ctx, name, Math.round(effect.x), Math.round(effect.y));
       }

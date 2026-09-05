@@ -89,8 +89,21 @@ sygnatury API ani kompletny kod do ponownego wdrożenia.
   powrotu po reconnect i ContinueSolo po utracie partnera.
 - Tally ma osobne enum 0=BASIC,1=FAST,2=POWER,3=ARMOR, sprawdzane wspólnym fixture
   rzeczywistego Room/Rust/WASM/UI. Enum rodzaju czołgu nadal ma 0=Player i 1..4=wrogowie.
-  HUD online pokazuje dokładne życia u8 do 255, pomijając dekoracyjną ikonę przy wielu
-  cyfrach; wynik może pokazywać ostatnich sześć cyfr. Gałąź HUD solo pozostaje bez zmian.
+  HUD online mieści liczby do 255, pomijając dekoracyjną ikonę przy wielu cyfrach.
+  To zakres prezentacji: obecny wire `PlayerStats.lives` jest signed i8, a producent
+  ogranicza wartość do [-128,127]; test HUD z 255 nie dowodzi roundtripu 255 żyć.
+  Wynik może pokazywać ostatnich sześć cyfr. Gałąź HUD solo pozostaje bez zmian.
+- Końcowa poprawka klienta: `connect()` wymaga zarówno Welcome, jak i zakończenia
+  zapisu Hello przez transport. Ping, wejścia i komendy czekają na oba warunki;
+  anulowanie/błąd/timeout unieważniają późne zakończenie. GameOver/StageCleared
+  zerują harmonogram i predykcję, ale zachowują poprzedzające reliable Fx do drain/renderu.
+  Wiek efektu jest nieujemny także przy receipt późniejszym od timestampu rAF;
+  renderer ogranicza indeks do istniejących klatek, a wyjątek draw pozostaje widoczny
+  i nadal planuje następny rAF. Gąsienice/spawn używają czasu prezentacji bez wygaszania
+  autorytatywnych flag. Pauza online pokazuje autora 1P/2P.
+  Ekrany odbierają `input.consumeTextEdits()` (uporządkowane znaki i `Backspace`,
+  najwyżej 32 zdarzenia na krok, nadmiar odrzucany); edycja nadal ogranicza kod do 4 znaków.
+  Historyczne `consumeText()` pozostaje odczytem maksymalnie 4 liter bez operacji edycji.
 - Bootstrap używa leniwej konfiguracji z `js/multiplayer.js` i wspólnej pętli z
   `js/client-runtime.js`. Jawny `?server=` ma pierwszeństwo, pin jest używany tylko
   dla dokładnie pasującego znormalizowanego URL z dev-cert-hash.json. Solo nie wymaga
@@ -2129,8 +2142,13 @@ start hosta, dwa canvasy z graczami/HUD i wspólny Game Over po zniszczeniu bazy
 używała ręcznie poprawionego numerycznego URL pinu przed przebudową producenta.
 Po przebudowie i restarcie domyślnego serwera potwierdzono także utworzenie pokoju
 z niezmienionym, automatycznie opublikowanym URL `https://127.0.0.1:4433`.
-Nie zaliczono pauzy, reconnect, lokalnego ruchu/strzału, przejścia planszy ani końcowego
-smoke solo. Pełna lista poniżej pozostaje niewykonana; audio było wyciszone.
+Po końcowej poprawce klienta kontroler potwierdził w dwóch świeżych wyciszonych kartach
+pokój LPYU, create/join 2/2, start, `PAUSE 2P` wywołane przez gościa i wznowienie hostem.
+AI/eksplozje/HUD działały dalej. Reload gościa oraz powrót przed 60 s przywróciły ten sam
+świat/teren i sloty (po 3 życia), bez nowego pokoju; host wznowił grę. Obie konsole bez
+błędów/ostrzeżeń. Pełna plansza/tally, bonus, subiektywna natychmiastowość lokalnego ruchu/
+strzału oraz końcowy smoke solo pozostają otwarte. Próba ponad 60 s jest nierozstrzygająca
+(Game Over przed oceną timeoutu). Pełna lista pozostaje bramką otwartą.
 
 
 1. Otwórz dwie wspierane przeglądarki/okna pod `http://localhost:8000/`.

@@ -129,3 +129,16 @@ test('solo zachowuje własne sterowanie i dźwięki, a sieć w niegrającej fazi
     safeAudio: action => action() }, TICK_MS, 2);
   assert.deepEqual(audio.calls, [['setEngine', 'off']]);
 });
+
+test('wyjątek renderera pozostaje widoczny i nadal planuje następną klatkę', () => {
+  const scheduled = [];
+  let draws = 0;
+  const failure = new Error('unexpected draw failure');
+  startLoop(() => {}, () => { if (++draws === 1) throw failure; },
+    { now: () => 0, requestFrame: callback => scheduled.push(callback) });
+  assert.throws(() => scheduled.shift()(20), error => error === failure);
+  assert.equal(scheduled.length, 1);
+  scheduled.shift()(40);
+  assert.equal(draws, 2);
+  assert.equal(scheduled.length, 1);
+});
