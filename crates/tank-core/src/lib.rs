@@ -1,6 +1,7 @@
 //! Deterministyczna symulacja Tank 1990. Zero I/O — czysta funkcja tick.
 
 pub mod bullet;
+pub mod client_prediction;
 pub mod collision;
 pub mod constants;
 pub mod enemy_ai;
@@ -22,6 +23,9 @@ pub mod wasm_api;
 
 #[cfg(feature = "wasm")]
 pub mod wasm_net;
+
+#[cfg(feature = "wasm")]
+pub mod wasm_prediction;
 
 #[cfg(test)]
 mod smoke {
