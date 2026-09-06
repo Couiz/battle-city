@@ -4,13 +4,13 @@ import { createSnapshotBuffer } from '../js/net/interpolation.js';
 
 const snap = (tick, tanks = [], bullets = []) => ({ tick, dynamic: { tanks, bullets, powerups: [] } });
 test('opóźnienie 100 ms interpoluje po ID mimo zmiany kolejności', () => {
-  const b = createSnapshotBuffer();
+  const b = createSnapshotBuffer({ delayMs: 100 });
   b.push(snap(10, [{ id: 2, x: 0, y: 10 }, { id: 3, x: 30, y: 0 }]), 1000);
   b.push(snap(12, [{ id: 3, x: 40, y: 0 }, { id: 2, x: 20, y: 10 }]), 1100);
   assert.deepEqual(b.sample(1150).tanks, [{ id: 2, x: 10, y: 10 }, { id: 3, x: 35, y: 0 }]);
 });
 test('brzegi zatrzymują pozycję, spawn i zniknięcie następują na granicy próbki', () => {
-  const b = createSnapshotBuffer();
+  const b = createSnapshotBuffer({ delayMs: 100 });
   assert.equal(b.sample(0), null);
   b.push(snap(1, [{ id: 1, x: 5, y: 0 }]), 100);
   b.push(snap(2, [{ id: 2, x: 90, y: 0 }]), 200);
@@ -44,7 +44,7 @@ test('bufor ogranicza pamięć, kopiuje dane i clear otwiera nową oś ticków',
   assert.equal(b.push(snap(0), 500), true);
 });
 test('pociski dopasowuje jeden do jednego po właścicielu, kierunku i najbliższej pozycji', () => {
-  const b = createSnapshotBuffer();
+  const b = createSnapshotBuffer({ delayMs: 100 });
   const bullet = (x, ownerId = 1, dir = 1) => ({ x, y: 0, ownerId, dir, enemy: false, power: 0 });
   b.push(snap(1, [], [bullet(0), bullet(20), bullet(50, 2)]), 100);
   b.push(snap(2, [], [bullet(30), bullet(10), bullet(90, 2, 3)]), 200);

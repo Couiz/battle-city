@@ -1,4 +1,6 @@
-export const INTERPOLATION_MS = 100;
+// Jedna migawka 30Hz wystarcza do interpolacji stabilnego połączenia.
+// Stałe 100ms dodawało trzy migawki opóźnienia także na localhost.
+export const INTERPOLATION_MS = 1000 / 30;
 const newer = (a, b) => ((a - b) | 0) > 0;
 const blend = (a, b, alpha) => ({ ...a,
   x: a.x + (b.x - a.x) * alpha, y: a.y + (b.y - a.y) * alpha });

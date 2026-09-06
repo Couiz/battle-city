@@ -62,7 +62,7 @@ test('widok składa predykcję i obcą interpolację, tick używa najnowszych bl
   state.applySnapshot(snapshot(20, dynamic([tank(), tank(2, 100)])), 1000);
   state.applySnapshot(snapshot(22, dynamic([tank(), tank(2, 80, { blinking: true })])), 1100);
   state.tick({ tick: 22, frame: right }, 1100);
-  const v = state.view(1150);
+  const v = state.view(1050 + 1000 / 30);
   assert.equal(v.tanks.find(v => v.id === 1).rect.x, 64);
   assert.equal(v.tanks.find(v => v.id === 2).rect.x, 90);
   assert.equal(v.remainingEnemies, 4);

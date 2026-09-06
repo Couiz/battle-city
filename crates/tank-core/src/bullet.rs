@@ -20,6 +20,7 @@ pub enum BulletEvent {
     Bounds,
     BulletClash,
     Tank { tank_id: u32 },
+    FriendlyTank { tank_id: u32 },
     Eagle,
     Brick { cells: Vec<(i32, i32)> },
     Steel,
@@ -112,12 +113,16 @@ pub fn update_bullet(
         let target = tanks.iter().find(|tank| {
             !tank.dead
                 && tank.id != owner_id
-                && tank.side != side
+                && (tank.side != side || (side == Side::Player && tank.spawn_blink_ms <= 0.0))
                 && rects_overlap(&rect, &tank.rect)
         });
         if let Some(tank) = target {
             bullets[bi].dead = true;
-            events.push(BulletEvent::Tank { tank_id: tank.id });
+            events.push(if tank.side == side {
+                BulletEvent::FriendlyTank { tank_id: tank.id }
+            } else {
+                BulletEvent::Tank { tank_id: tank.id }
+            });
             break;
         }
 

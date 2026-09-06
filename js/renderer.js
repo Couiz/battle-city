@@ -1,5 +1,5 @@
 import {
-  CANVAS_W, CANVAS_H, FIELD_PX, FIELD_X, FIELD_Y, CELL, GRID, TILE, SHIELD_BLINK_MS,
+  CANVAS_W, CANVAS_H, FIELD_PX, FIELD_X, FIELD_Y, CELL, GRID, TILE, SHIELD_BLINK_MS, TICK_MS,
 } from './constants.js';
 import { tileAt, eagleCells } from './level.js';
 import { ink } from './sprites/palette.js';
@@ -46,6 +46,9 @@ export function createRenderer(ctx, sheet) {
     drawTanks(tanks, elapsedMs = 0) {
       for (const tank of tanks) {
         if (tank.dead) continue;
+        // NES $DFDD: przyjazne trafienie sygnalizuje blokadę miganiem co 8 klatek.
+        if (tank.side === 'player' && tank.frozenMs > 0
+            && Math.floor(elapsedMs / (8 * TICK_MS)) % 2 === 1) continue;
         const x = Math.round(tank.rect.x + (tank.renderOffsetX ?? 0));
         const y = Math.round(tank.rect.y + (tank.renderOffsetY ?? 0));
         if (tank.spawnBlinkMs > 0) {

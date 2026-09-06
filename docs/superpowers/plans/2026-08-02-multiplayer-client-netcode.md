@@ -4,7 +4,7 @@
 
 **Goal:** Podłączyć przeglądarkowego klienta Tank 1990 do `tank-server`, zapewnić natychmiastową predykcję własnego czołgu i pocisków, interpolację pozostałego świata, pełny przepływ pokoju/reconnect oraz dwuosobowy HUD i ekrany co-opu.
 
-**Architecture:** JavaScript odpowiada za WebTransport, zegar klienta, kolejki zdarzeń i maszynę ekranów; ręczne kodowanie/odkodowanie protokołu oraz dokładny ruch przewidywanego gracza pozostają we wspólnym `tank-core` skompilowanym do WASM. `MultiplayerSession` składa transport, model autorytatywny, bufor migawek i `PredictionController`; renderer zawsze dostaje zwykły snapshot widoku zgodny z interfejsem gry solo. Klient przewiduje wyłącznie własny czołg i pociski, natomiast drugiego gracza, AI i ich pociski rysuje około 100 ms w przeszłości.
+**Architecture:** JavaScript odpowiada za WebTransport, zegar klienta, kolejki zdarzeń i maszynę ekranów; ręczne kodowanie/odkodowanie protokołu oraz dokładny ruch przewidywanego gracza pozostają we wspólnym `tank-core` skompilowanym do WASM. `MultiplayerSession` składa transport, model autorytatywny, bufor migawek i `PredictionController`; renderer zawsze dostaje zwykły snapshot widoku zgodny z interfejsem gry solo. Klient przewiduje wyłącznie własny czołg i pociski, natomiast drugiego gracza, AI i ich pociski rysuje około 33 ms w przeszłości (jedna migawka 30 Hz).
 
 **Tech Stack:** Rust stable (edition 2021), wasm-bindgen + serde-wasm-bindgen z etapu A, czysty JavaScript ES modules, WebTransport API, Node.js `node:test`, `wasm-pack`; bez nowych zależności npm.
 
@@ -12,13 +12,29 @@
 
 **Stan 2026-09-05:** Etapy A/B są zaimplementowane. Etap C startuje z `5e16730`, zawierającego poprawkę obsady lobby z PR #2. Poniższe korekty wynikają z porównania przykładów planu z działającym backendem i są wiążące także tam, gdzie historyczny przykład kodu poniżej wymaga dostosowania.
 
+## Poprawki po próbach dwóch graczy 2026-09-06
+
+- Stałe dodatkowe 100 ms bufora powodowało widoczny lag nawet na localhost. Domyślny
+  bufor skrócono do jednej migawki 30 Hz (około 33 ms). Przy utracie migawki obcy świat
+  może zatrzymać się na brzegu bufora; nie ekstrapolujemy cudzych trafień ani ruchu.
+  Historyczne przykłady z 100 ms poniżej opisują poprzedni wariant.
+- Potwierdzony własny pocisk był rysowany tylko z ostatniej migawki, więc cofał się
+  względem predykcji i poruszał schodkowo w 30 Hz. Widok przesuwa go do checkpointu
+  predykcji; obie listy własnych pocisków dostają tę samą część klatki, najwyżej jeden
+  dodatkowy tick. Usunięcie przez serwer jest natychmiastowe; pauza zeruje ten czas.
+- Współgracz zatrzymuje pocisk i otrzymuje blokadę ruchu/obrotu bez utraty życia,
+  z zachowanym strzelaniem. Czas to średnie 200 / 0,75 klatek NES (około 4,44 s)
+  w obecnym modelu timerów, nie emulacja fazy każdej klatki NES. Kolejne trafienia nie
+  przedłużają blokady; hełm chroni, a pojawiający się czołg nie jest celem.
+  Istniejąca flaga frozen przenosi blokadę do predykcji i sygnalizuje ją miganiem.
+
 ## Global Constraints
 
 - Transport multiplayer to wyłącznie WebTransport (QUIC); nie dodajemy fallbacku WebSocket/WebRTC. Starsze Safari bez WebTransport zachowuje działające solo i pokazuje czytelny brak obsługi multiplayer.
 - Serwer pozostaje autorytatywny: klient nigdy nie rozstrzyga trafienia, wyniku, życia, bonusu, zniszczenia terenu ani końca planszy.
 - Tick wejścia klienta: stałe 60 Hz (`TICK_MS = 1000 / 60`); migawki serwera: 30 Hz; render: `requestAnimationFrame`.
 - Datagram wejścia musi mieć **≤ 16 bajtów**, typowa migawka po rozszerzeniu tego planu musi mieć **≤ 120 bajtów**; oba limity mają pozostać testami Rust.
-- Interpolacja obcego świata używa opóźnienia `INTERPOLATION_MS = 100`; przy RTT do 150 ms surowa korekta własnej pozycji ma pozostać poniżej `MAX_RAW_CORRECTION_PX = 4`, a pojedynczy krok wygładzania poniżej `MAX_VISUAL_STEP_PX = 1`.
+- Interpolacja obcego świata używa opóźnienia `INTERPOLATION_MS = 1000 / 30`; przy RTT do 150 ms surowa korekta własnej pozycji ma pozostać poniżej `MAX_RAW_CORRECTION_PX = 4`, a pojedynczy krok wygładzania poniżej `MAX_VISUAL_STEP_PX = 1`.
 - Historia predykcji przechowuje `HISTORY_TICKS = 64`; starsza migawka jest ignorowana, a luka większa niż bufor kończy się twardym przyjęciem stanu serwera.
 - Protokół pozostaje binarny i ręcznie pakowany; serde nie koduje danych sieciowych. Serde-wasm-bindgen może mapować już odkodowane struktury Rust na obiekty JS na granicy WASM.
 - Maksymalnie 2 graczy, slot 0 to założyciel/żółty czołg, slot 1 to dołączający/zielony czołg.
@@ -139,7 +155,7 @@ crates/tank-core/src/
 js/net/
   codec.js                   NOWY — cienki adapter funkcji WASM protokołu
   transport.js               NOWY — jedna sesja WebTransport i jeden strumień bi
-  interpolation.js           NOWY — bufor migawek i próbkowanie t-100 ms
+  interpolation.js           NOWY — bufor migawek i próbkowanie t-33 ms
   prediction.js              NOWY — historia wejść, uzgadnianie i smoothing korekty
   state.js                   NOWY — autorytatywny model klienta i view dla renderera
   session.js                 NOWY — orkiestracja pokoju, wejść, zdarzeń i reconnect
@@ -2192,7 +2208,7 @@ git commit -m "test(client): netcode przy RTT 150 ms i instrukcja co-opu"
 | Natychmiastowa predykcja własnego czołgu i pocisku | T3 |
 | Reconciliation i replay wejść | T3, T5 |
 | Wygładzanie korekty | T3, T8 |
-| Interpolacja obcego świata około 100 ms | T5 |
+| Interpolacja obcego świata około 33 ms | T5 |
 | Trafienia/teren/bonusy/FX wyłącznie z serwera | T5 |
 | Multiplayer, załóż/dołącz, kod 4 znaki, stage 1–35 | T6–T7 |
 | Żółty/zielony gracz, osobny HUD i tally | T7–T8 |

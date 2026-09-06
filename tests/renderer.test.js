@@ -8,6 +8,22 @@ import { createRenderer } from '../js/renderer.js';
 import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
 import { ink } from '../js/sprites/palette.js';
 
+test('trafiony partner miga, ale zegar nie ukrywa zamrożonych wrogów', () => {
+  const sheet = new RecordingSheet();
+  const renderer = createRenderer(new RecordingContext(), sheet);
+  const player = { side: 'player', slot: 1, tier: 0, frozenMs: 1000, treadPhase: 0,
+    rect: { x: 10, y: 20 }, dir: 0 };
+  const enemy = { ...player, side: 'enemy', kind: 'basic' };
+  renderer.drawTanks([player, enemy], 0);
+  assert.deepEqual(sheet.drawCalls.map(c => c.name), ['player-green-0-a', 'enemy-basic-a']);
+  sheet.drawCalls.length = 0;
+  renderer.drawTanks([player, enemy], 150);
+  assert.deepEqual(sheet.drawCalls.map(c => c.name), ['enemy-basic-a']);
+  sheet.drawCalls.length = 0;
+  renderer.drawTanks([{ ...player, frozenMs: 0 }], 150);
+  assert.deepEqual(sheet.drawCalls.map(c => c.name), ['player-green-0-a']);
+});
+
 // Snapshot-shaped level with optional single-cell overrides.
 function levelWith(overrides = {}) {
   const cells = new Uint8Array(GRID * GRID);

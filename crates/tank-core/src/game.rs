@@ -1,8 +1,9 @@
 use crate::bullet::{spawn_bullet_for, update_bullet, Bullet, BulletEvent};
 use crate::collision::rects_overlap;
 use crate::constants::{
-    CELL, KILL_POINTS_ARMOR, KILL_POINTS_BASIC, KILL_POINTS_FAST, KILL_POINTS_POWER, PLAYER_LIVES,
-    PLAYER_SPAWNS, RESPAWN_DELAY_MS, SCORE_POPUP_MS, SPAWN_SHIELD_MS, STAGE_COUNT, TANK_PX,
+    CELL, FRIENDLY_STUN_MS, KILL_POINTS_ARMOR, KILL_POINTS_BASIC, KILL_POINTS_FAST,
+    KILL_POINTS_POWER, PLAYER_LIVES, PLAYER_SPAWNS, RESPAWN_DELAY_MS, SCORE_POPUP_MS,
+    SPAWN_SHIELD_MS, STAGE_COUNT, TANK_PX,
 };
 use crate::enemy_ai::{create_spawner, remaining_enemies, try_spawn, update_enemy_ai, Spawner};
 use crate::geom::{Dir, Rect};
@@ -458,6 +459,25 @@ fn apply_bullet_event(
             y: bullet_rect.y - 6.0,
             ms_left: 150.0,
         }),
+        BulletEvent::FriendlyTank { tank_id } => {
+            if let Some(tank) = state.tanks.iter_mut().find(|tank| tank.id == tank_id) {
+                if tank.dead || tank.spawn_blink_ms > 0.0 || is_shielded(tank) {
+                    return;
+                }
+                // NES $E8A0: kolejne trafienia nie przedłużają blokady.
+                if tank.frozen_ms <= 0.0 {
+                    tank.frozen_ms = FRIENDLY_STUN_MS;
+                }
+                tank.moving = false;
+                state.effects.push(Effect {
+                    kind: EffectKind::Boom,
+                    value: 0,
+                    x: bullet_rect.x - 6.0,
+                    y: bullet_rect.y - 6.0,
+                    ms_left: 150.0,
+                });
+            }
+        }
         BulletEvent::Tank { tank_id } => {
             let credit = slot_of_tank(state, bullet_owner_id);
             if let Some(idx) = state.tanks.iter().position(|tank| tank.id == tank_id) {

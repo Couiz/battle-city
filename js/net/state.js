@@ -1,4 +1,4 @@
-import { TREAD_MS } from '../constants.js';
+import { TREAD_MS, TICK_MS, BULLET_SPEED, BULLET_SPEED_FAST } from '../constants.js';
 import { createSnapshotBuffer } from './interpolation.js';
 
 const TANK_KINDS = Object.freeze(['player', 'basic', 'fast', 'power', 'armor']);
@@ -8,6 +8,12 @@ const MAX_PENDING_SHOT_SOUNDS = 64;
 const shotKey = (ownerId, tick) => `${ownerId}:${tick}`;
 const emptyDynamic = () => ({ tanks: [], bullets: [], powerups: [] });
 const rect = (item, size) => ({ x: item.x, y: item.y, w: size, h: size });
+function projectBullet(bullet, ms) {
+  const distance = ms * (bullet.power >= 1 ? BULLET_SPEED_FAST : BULLET_SPEED);
+  return { ...bullet,
+    x: bullet.x + (bullet.dir === 1 ? distance : bullet.dir === 3 ? -distance : 0),
+    y: bullet.y + (bullet.dir === 2 ? distance : bullet.dir === 0 ? -distance : 0) };
+}
 const tankView = (tank, statsByTank, nowMs) => ({
   id: tank.id, slot: statsByTank.get(tank.id)?.slot ?? null,
   side: tank.kind === 0 ? 'player' : 'enemy', kind: TANK_KINDS[tank.kind],
@@ -36,6 +42,7 @@ export function createNetworkState({ slot, prediction }) {
   let paused = false;
   let tally = [];
   let lastSnapshotTick = null;
+  let lastPredictionAt = null;
   let disposed = false;
   let resolvedShotTick = null;
   const pendingShotSounds = new Map();
@@ -49,6 +56,7 @@ export function createNetworkState({ slot, prediction }) {
   function ownBullets() { return dynamic.bullets.filter(bullet => bullet.ownerId === localId() && !bullet.enemy); }
 
   function resetMotion() {
+    lastPredictionAt = null;
     snapshots.clear();
     prediction.start(lastSnapshotTick ?? 0, localTank(), ownBullets());
   }
@@ -173,14 +181,17 @@ export function createNetworkState({ slot, prediction }) {
     dynamic = structuredClone(snapshot.dynamic);
     lastSnapshotTick = snapshot.tick;
     remainingEnemies = snapshot.remainingEnemies;
-    prediction.reconcile({ tick: snapshot.tick, localTank: localTank(), authoritativeBullets: ownBullets() });
+    const caughtUp = ((snapshot.tick - prediction.view().tick) | 0) >= 0;
+    const result = prediction.reconcile({ tick: snapshot.tick, localTank: localTank(), authoritativeBullets: ownBullets() });
+    if (result.hard || caughtUp) lastPredictionAt = nowMs;
     return true;
   }
 
-  function tick({ tick, frame }, _nowMs) {
+  function tick({ tick, frame }, nowMs) {
     requireOpen();
     if (!level || phase !== 'playing') return null;
     const result = prediction.tick(tick, frame, dynamic.tanks.filter(tank => tank.id !== localId()));
+    lastPredictionAt = nowMs;
     for (const { ownerId, tick } of result.events) {
       const key = shotKey(ownerId, tick);
       if (resolvedShotTick !== null && ((tick - resolvedShotTick) | 0) <= 0) continue;
@@ -198,6 +209,15 @@ export function createNetworkState({ slot, prediction }) {
   function view(nowMs) {
     const sampled = snapshots.sample(nowMs) ?? dynamic;
     const predicted = prediction.view();
+    // Własny potwierdzony pocisk musi trafić na ten sam checkpoint co predykcja.
+    // Inaczej potwierdzenie cofa go o lead wejścia, a dalszy lot schodkuje w 30Hz.
+    // Dodatkowa część klatki jest wspólna dla obu list, ograniczona do jednego ticka.
+    // Nie rozstrzyga trafień ani nie utrzymuje pocisku usuniętego przez serwer.
+    const active = phase === 'playing' && !paused;
+    const fractionalMs = active && lastPredictionAt !== null
+      ? Math.min(TICK_MS, Math.max(0, nowMs - lastPredictionAt)) : 0;
+    const leadMs = active && lastSnapshotTick !== null
+      ? Math.min(64, Math.max(0, (predicted.tick - lastSnapshotTick) | 0)) * TICK_MS : 0;
     const statsByTank = new Map(stats.map(item => [item.tankId, item]));
     const own = predicted.tank ? [{ ...predicted.tank,
       renderOffsetX: predicted.visualCorrection.x, renderOffsetY: predicted.visualCorrection.y }] : [];
@@ -206,7 +226,8 @@ export function createNetworkState({ slot, prediction }) {
       eagleAlive, elapsedMs: nowMs, phase, paused, stats: structuredClone(stats), tally: structuredClone(tally),
       stageNumber: stageIndex + 1, remainingEnemies,
       tanks: [...own, ...sampled.tanks.filter(tank => tank.id !== localId())].map(tank => tankView(tank, statsByTank, nowMs)),
-      bullets: [...ownBullets(), ...predicted.bullets,
+      bullets: [...ownBullets().map(bullet => projectBullet(bullet, leadMs + fractionalMs)),
+        ...predicted.bullets.map(bullet => projectBullet(bullet, fractionalMs)),
         ...sampled.bullets.filter(bullet => bullet.ownerId !== localId() || bullet.enemy)]
         .map(bullet => ({ ...bullet, rect: rect(bullet, 4), dead: false })),
       // Reliable jest jedynym źródłem zmian bonusów pomiędzy pełnymi stanami.

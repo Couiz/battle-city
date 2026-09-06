@@ -99,6 +99,11 @@ odświeżeniu rozpoczyna handshake przywracania. Zamknięcie karty może usuną�
 Po utracie drugiego gracza pozostały uczestnik aktywnej gry może wrócić do menu lub
 kontynuować sam na serwerze. Restart serwera usuwa pokoje — nie ma ich persystencji.
 
+Trafienie współgracza zatrzymuje pocisk i na około 4,44 s blokuje jego ruch oraz obrót,
+bez utraty życia lub ulepszeń. Czołg miga, ale nadal może strzelać. Kolejne trafienia
+nie przedłużają blokady; hełm przed nią chroni. Czas odpowiada średniemu przeliczeniu
+licznika oryginału na obecny model 60 Hz; nie jest emulacją jego faz klatkowych.
+
 ## Sterowanie
 
 | Klawisze | Działanie |
@@ -244,7 +249,9 @@ Przed grą w każdym oknie naciśnij `M` na title, żeby test pozostał cichy.
 - `js/net/codec.js` deleguje binarny protokół do Rust/WASM; `transport.js` zarządza
   strumieniami i ich czasem życia, `session.js` handshake, RTT, wejściami i reconnectem.
   `prediction.js` uzgadnia własny ruch/pociski z historią 64 ticków, `interpolation.js`
-  opóźnia pozostały świat o 100 ms, a `state.js` składa widok z autorytatywnych zdarzeń.
+  buforuje pozostały świat o jedną migawkę 30 Hz (około 33 ms), a `state.js` składa widok
+  z autorytatywnych zdarzeń. Własne potwierdzone pociski są przesuwane do czasu predykcji
+  i płynnie rysowane pomiędzy krokami; autorytatywne usunięcie nadal kończy ich lot.
   Brak migawki przez ponad 250 ms wstrzymuje nowe wejścia do czasu świeżej kotwicy.
 - `js/multiplayer.js` ładuje konfigurację leniwie; `client-runtime.js` łączy stałe kroki
   solo/online z jednym przesunięciem wygładzania na klatkę. Dźwięki online są opróżniane
