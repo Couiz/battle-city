@@ -52,7 +52,8 @@ export function createSnapshotBuffer({ delayMs = INTERPOLATION_MS, maxSnapshots 
       } else if (recovering) {
         // Zaległe pakiety mogą nadejść razem. Nie odkładaj ich w przyszłość,
         // bo przesunięcie po zastoju zostałoby na stałe. Starsze próbki zostają.
-        recovering = timeMs > receivedAtMs + 1e-6;
+        // Po zastoju koryguj tylko nowe próbki aż do clear(). Jedna terminowa
+        // paczka nie dowodzi, że cała kolejka dotarła; może przyjść partiami.
         timeMs = Math.min(timeMs, receivedAtMs);
       }
       items.push({ snapshot: structuredClone(snapshot),
