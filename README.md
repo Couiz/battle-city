@@ -252,6 +252,11 @@ Przed grą w każdym oknie naciśnij `M` na title, żeby test pozostał cichy.
   buforuje pozostały świat o jedną migawkę 30 Hz (około 33 ms), a `state.js` składa widok
   z autorytatywnych zdarzeń. Własne potwierdzone pociski są przesuwane do czasu predykcji
   i płynnie rysowane pomiędzy krokami; autorytatywne usunięcie nadal kończy ich lot.
+  Odstępy interpolacji wynikają z ticków serwera, aby nierówne czasy odbioru nie
+  zmieniały prędkości animacji. Nie ekstrapolujemy obcego świata: przy braku danych
+  pozycja zatrzymuje się na ostatniej migawce. Po przerwie dłuższej niż zapas bufora
+  nowa próbka ponownie kotwiczy jego zegar. Margines wejść ponad oszacowany RTT wynosi
+  jeden tick (około 17 ms); częstotliwości symulacji i migawek pozostają bez zmian.
   Brak migawki przez ponad 250 ms wstrzymuje nowe wejścia do czasu świeżej kotwicy.
 - `js/multiplayer.js` ładuje konfigurację leniwie; `client-runtime.js` łączy stałe kroki
   solo/online z jednym przesunięciem wygładzania na klatkę. Dźwięki online są opróżniane

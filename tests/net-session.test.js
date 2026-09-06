@@ -152,7 +152,7 @@ test('fazy przed Full oraz StageStart przed nowym Full nie wysyłają starego ś
   tr.emit('reliable', full()); tr.emit('reliable', { type: 'stageStart', tick: 500, stageIndex: 1 });
   f.session.tick({ shoot: true }, 0); assert.equal(tr.inputs.length, 0);
   tr.emit('reliable', full(500)); f.session.tick({ dir: 1 }, 0);
-  assert.equal(tr.inputs[0].tick, 502);
+  assert.equal(tr.inputs[0].tick, 501);
 });
 
 test('Gone jest dostępne tylko w pauzie; continueSolo ma jawny wynik zapisu', async t => {
@@ -173,31 +173,45 @@ for (const [code, message] of [[1, 'POKOJ NIE ISTNIEJE'], [2, 'POKOJ JEST PELNY'
 test('60Hz niezależne od renderu, rzeczywiste ticki redundantne i natychmiastowe audio WASM', async t => {
   const f = fixture(t); const tr = await f.playing(40);
   f.session.tick({ dir: 1, shoot: true }, 0);
-  assert.equal(tr.inputs[0].tick, 42);
+  assert.equal(tr.inputs[0].tick, 41);
   assert.deepEqual(f.session.drainSounds(), ['shoot']); assert.deepEqual(f.session.drainSounds(), []);
   for (let n = 1; n <= 120; n++) f.session.tick({ dir: 1 }, n * TICK_MS / 2);
   // Cisza migawek ogranicza ekstrapolację po 250ms.
   assert.ok(tr.inputs.length <= 17);
-  assert.deepEqual(tr.inputs[1], { tick: 43, dirs: [1, 1, -1], shoots: [0, 1, 0] });
+  assert.deepEqual(tr.inputs[1], { tick: 42, dirs: [1, 1, -1], shoots: [0, 1, 0] });
   assert.equal(f.session.view(0).tanks[0].rect.x > 64, true); f.session.advanceRender(0);
 });
+
+for (const [rtt, expectedTick] of [[0, 101], [1, 102], [25, 103], [150, 110]]) {
+  test(`RTT ${rtt}ms: strzał ma tylko jeden tick marginesu ponad czas transmisji`, async t => {
+    const f = fixture(t); const tr = await f.connected();
+    const ping = tr.writes.find(value => value.type === 'ping');
+    await f.clock.advance(rtt);
+    tr.emit('reliable', { type: 'pong', nonce: ping.value });
+    tr.emit('reliable', full(100));
+    f.session.tick({ dir: 1, shoot: true }, f.clock.now());
+    assert.equal(tr.inputs[0].tick, expectedTick);
+    assert.equal(tr.inputs[0].shoots[0], 1);
+    assert.deepEqual(f.session.drainSounds(), ['shoot']);
+  });
+}
 
 test('stall klienta wypełnia luki neutralnie, bez powtórzenia strzału', async t => {
   const f = fixture(t); const tr = await f.playing(0);
   f.session.tick({ dir: 1, shoot: true }, 0); f.session.drainSounds();
   f.session.tick({ dir: 2 }, 100);
-  assert.deepEqual(tr.inputs.at(-1), { tick: 8, dirs: [2, -1, -1], shoots: [0, 0, 0] });
+  assert.deepEqual(tr.inputs.at(-1), { tick: 7, dirs: [2, -1, -1], shoots: [0, 0, 0] });
   assert.deepEqual(f.session.drainSounds(), []);
 });
 
 test('ticki u32, pause i nowa migawka po długim stallu zachowują ciągłość WASM', async t => {
-  const f = fixture(t); const tr = await f.playing(0xfffffffe);
+  const f = fixture(t); const tr = await f.playing(0xffffffff);
   f.session.tick({ dir: 1 }, 0); assert.equal(tr.inputs[0].tick, 0);
   tr.emit('reliable', { type: 'pause', paused: true, bySlot: 0 });
   f.session.tick({ dir: 1, shoot: true }, 100); assert.equal(tr.inputs.length, 1);
   await f.clock.advance(3000); tr.emit('reliable', { type: 'pause', paused: false, bySlot: 0 });
   tr.emit('snapshot', { tick: 1000, remainingEnemies: 1, dynamic: full().dynamic });
-  f.session.tick({ dir: 1 }, 3000); assert.equal(tr.inputs.at(-1).tick, 1002);
+  f.session.tick({ dir: 1 }, 3000); assert.equal(tr.inputs.at(-1).tick, 1001);
   assert.deepEqual(tr.inputs.at(-1).shoots, [0, 0, 0]);
 });
 
@@ -277,7 +291,7 @@ test('250ms to granica ciszy: nowa kotwica kasuje zaległy shoot i wznawia zegar
   await f.clock.advance(1000);
   tr.emit('snapshot', { tick: 60, dynamic: full().dynamic, remainingEnemies: 1 });
   f.session.tick({ dir: 1 }, 1000);
-  assert.equal(tr.inputs.at(-1).tick, 62); assert.deepEqual(tr.inputs.at(-1).shoots, [0, 0, 0]);
+  assert.equal(tr.inputs.at(-1).tick, 61); assert.deepEqual(tr.inputs.at(-1).shoots, [0, 0, 0]);
 });
 
 test('powtórzony tick odświeża kotwicę bez cofania świata; starsza migawka nie odświeża', async t => {

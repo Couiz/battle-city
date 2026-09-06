@@ -65,6 +65,10 @@ class InputBufferModel {
 }
 
 class SimulatedLink {
+  constructor({ oneWayMs = 75, jitterMs = 0 } = {}) {
+    this.oneWayMs = oneWayMs;
+    this.jitterMs = jitterMs;
+  }
   time = 0;
   nextId = 0;
   timers = new Map();
@@ -83,10 +87,11 @@ class SimulatedLink {
       this.counts[`${kind}Dropped`]++;
       return;
     }
+    const jitter = kind === 'reliable' ? 0 : [-1, 0.5, 1, -0.5][ordinal % 4] * this.jitterMs;
     this.setTimer(() => {
       this.counts[kind === 'snapshot' ? 'snapshotsDelivered' : `${kind}Delivered`]++;
       fn();
-    }, 75);
+    }, Math.max(0, this.oneWayMs + jitter));
   }
   async advanceTo(end) {
     for (;;) {
@@ -103,8 +108,8 @@ class SimulatedLink {
   }
 }
 
-async function runLatency(t) {
-  const link = new SimulatedLink();
+async function runLatency(t, options) {
+  const link = new SimulatedLink(options);
   const server = new wasm.PredictionCore(new Uint8Array(676), 1);
   server.reset(0, tank, false);
   const buffer = new InputBufferModel();
@@ -174,8 +179,8 @@ async function runLatency(t) {
   t.after(async () => { await session.leave(); server.free(); });
   const connected = session.connect();
   link.send('reliable', () => emit('reliable', { type: 'welcome', token: Array(16).fill(7), slot: 0, version: 1 }));
-  await link.advanceTo(75); await connected;
-  await link.advanceTo(225); // Rzeczywisty Ping/Pong ustala RTT150 przed startem.
+  await link.advanceTo(link.oneWayMs); await connected;
+  await link.advanceTo(3 * link.oneWayMs); // Ping/Pong ustala RTT przed startem.
   const origin = link.now();
   link.send('reliable', () => emit('reliable', { type: 'room', code: 'ABCD', stageIndex: 0, slot: 0, peers: 2 }));
   link.send('reliable', () => emit('reliable', { type: 'full', tick: 0, cells: new Uint8Array(676), stageIndex: 0,
@@ -226,6 +231,20 @@ async function runLatency(t) {
   assert.equal(server.view().tick, 600);
   assert.equal(link.counts.reliableSent, link.counts.reliableDelivered);
   return { ...metrics, ...link.counts };
+}
+
+for (const oneWayMs of [2, 75]) {
+  test(`jeden tick marginesu: RTT${oneWayMs * 2}, jitter8ms i 10% strat nie spóźniają głównych wejść`, async t => {
+    const metrics = await runLatency(t, { oneWayMs, jitterMs: 8 });
+    t.diagnostic(JSON.stringify(metrics));
+    assert.equal(metrics.primaryAccepted, metrics.inputDelivered);
+    assert.equal(metrics.inputDelivered, metrics.inputSent - Math.floor(metrics.inputSent / 10));
+    assert.ok(metrics.consumedInputs > 580);
+    assert.equal(metrics.hardResets, 0);
+    assert.ok(metrics.maxRawCorrection <= 4);
+    assert.ok(metrics.maxVisualStep <= 1 + 1e-9);
+    assert.equal(metrics.immediateShot, true);
+  });
 }
 
 test('znana korekta diagonalna WASM rzeczywiście wygasa krokiem euklidesowym ≤1px', t => {

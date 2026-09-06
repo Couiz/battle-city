@@ -254,7 +254,7 @@ export function createMultiplayerSession({ endpoint, transportFactory, codecFact
     nextInputAt = nextInputAt === null ? time + TICK_MS
       : nextInputAt + (Math.floor((time - nextInputAt + 1e-6) / TICK_MS) + 1) * TICK_MS;
     const ageTicks = Math.floor(Math.max(0, time - anchor.time) / TICK_MS + 1e-6);
-    const lead = Math.ceil(rttMs / TICK_MS) + 2;
+    const lead = Math.ceil(rttMs / TICK_MS) + 1;
     const target = (anchor.tick + ageTicks + lead) >>> 0;
     if (lastInputTick !== null && delta(target, lastInputTick) === 0) return;
     if (lastInputTick !== null && delta(target, lastInputTick) < 0) {
