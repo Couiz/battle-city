@@ -24,6 +24,7 @@ pub const C_START: u8 = 0x14;
 pub const C_TOGGLE_PAUSE: u8 = 0x15;
 pub const C_CONTINUE_SOLO: u8 = 0x16;
 pub const C_LEAVE: u8 = 0x17;
+pub const C_PING: u8 = 0x18;
 
 pub const S_WELCOME: u8 = 0x80;
 pub const S_ROOM: u8 = 0x81;
@@ -39,6 +40,7 @@ pub const S_STAGE_CLEARED: u8 = 0x8A;
 pub const S_GAME_OVER: u8 = 0x8B;
 pub const S_PAUSE: u8 = 0x8C;
 pub const S_ERROR: u8 = 0x8D;
+pub const S_PONG: u8 = 0x8E;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProtoError {

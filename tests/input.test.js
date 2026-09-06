@@ -62,6 +62,47 @@ test('akcje jednorazowe konsumują się przy odczycie', () => {
   assert.equal(input.consumeAction('mute'), false);
 });
 
+test('kod pokoju przyjmuje cztery dozwolone znaki i normalizuje litery', () => {
+  const input = createInput(fakeTarget());
+  for (const code of ['KeyA', 'KeyB', 'Digit2', 'KeyX']) input.press(code);
+  assert.equal(input.consumeText(), 'AB2X');
+  assert.equal(input.consumeText(), '', 'tekst jest kolejką jednorazową');
+});
+
+test('kolejka kodu pokoju nie rośnie ponad cztery znaki między krokami', () => {
+  const input = createInput(fakeTarget());
+  for (const code of ['KeyA', 'KeyB', 'Digit2', 'KeyX', 'KeyY']) input.press(code);
+  assert.equal(input.consumeText(), 'AB2X');
+});
+
+test('Backspace i Escape są akcjami jednorazowymi', () => {
+  const input = createInput(fakeTarget());
+  input.press('Backspace');
+  input.press('Escape');
+  assert.equal(input.consumeAction('erase'), true);
+  assert.equal(input.consumeAction('back'), true);
+  assert.equal(input.consumeAction('erase'), false);
+  assert.equal(input.consumeAction('back'), false);
+});
+
+test('strzałki lewo i prawo wybierają tryb, a A i D zostają sterowaniem', () => {
+  const input = createInput(fakeTarget());
+  input.press('ArrowLeft');
+  input.press('ArrowRight');
+  input.press('KeyA');
+  input.press('KeyD');
+  assert.equal(input.consumeAction('left'), true);
+  assert.equal(input.consumeAction('right'), true);
+  assert.equal(input.consumeAction('left'), false, 'KeyA nie kolejkuje nawigacji ekranu');
+  assert.equal(input.consumeAction('right'), false, 'KeyD nie kolejkuje nawigacji ekranu');
+});
+
+test('mylące znaki nie trafiają do kodu pokoju', () => {
+  const input = createInput(fakeTarget());
+  for (const code of ['Digit0', 'KeyO', 'Digit1', 'KeyI']) input.press(code);
+  assert.equal(input.consumeText(), '');
+});
+
 test('powtórzone zdarzenie wciśnięcia nie kolejkuje akcji dwukrotnie', () => {
   const input = createInput(fakeTarget());
   input.press('Enter');
@@ -122,6 +163,7 @@ test('detach czyści stan trzymanych klawiszy, stosu i akcji', () => {
   // Stan powinien być czysty.
   assert.equal(input.direction(), null);
   assert.equal(input.consumeAction('start'), false);
+  assert.equal(input.consumeText(), '', 'tekst też znika przy odłączeniu');
   // Po ponownym podłączeniu, akcja nie powinna wrócić.
   input.attach();
   assert.equal(input.consumeAction('start'), false);
@@ -198,4 +240,18 @@ test('maszyna ekranów zna cały słownik akcji poza globalnym mute', () => {
   for (const action of SCREEN_ACTIONS) {
     assert.ok(vocabulary.has(action), `SCREEN_ACTIONS wymienia nieistniejącą akcję ${action}`);
   }
+});
+
+test('kolejka edycji zachowuje kolejność i skończony limit przy szybkich zdarzeniach', () => {
+  const input = createInput(fakeTarget());
+  for (let i = 0; i < 1000; i++) {
+    for (const code of ['KeyA', 'Backspace']) { input.press(code); input.release(code); }
+  }
+  assert.equal(typeof input.consumeTextEdits, 'function');
+  const edits = input.consumeTextEdits();
+  assert.ok(edits.length > 0 && edits.length <= 32);
+  assert.deepEqual(edits.slice(0, 4), ['A', 'Backspace', 'A', 'Backspace']);
+  assert.deepEqual(input.consumeTextEdits(), []);
+  input.press('KeyB'); input.clear();
+  assert.deepEqual(input.consumeTextEdits(), []);
 });

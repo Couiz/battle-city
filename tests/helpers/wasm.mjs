@@ -1,10 +1,12 @@
-// The web target needs the .wasm bytes passed explicitly when initialized in Node.
 import { readFileSync } from 'node:fs';
-import { initCore } from '../../js/core.js';
+import init from '../../pkg/tank_core.js';
 
 let ready;
 
 export function loadCore() {
-  ready ??= initCore(readFileSync(new URL('../../pkg/tank_core_bg.wasm', import.meta.url)));
+  // Target web wymaga w Node jawnego przekazania bajtów modułu WASM.
+  ready ??= init({
+    module_or_path: readFileSync(new URL('../../pkg/tank_core_bg.wasm', import.meta.url)),
+  });
   return ready;
 }

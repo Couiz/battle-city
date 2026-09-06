@@ -1,8 +1,9 @@
 use crate::bullet::{spawn_bullet_for, update_bullet, Bullet, BulletEvent};
 use crate::collision::rects_overlap;
 use crate::constants::{
-    CELL, KILL_POINTS_ARMOR, KILL_POINTS_BASIC, KILL_POINTS_FAST, KILL_POINTS_POWER, PLAYER_LIVES,
-    PLAYER_SPAWNS, RESPAWN_DELAY_MS, SCORE_POPUP_MS, SPAWN_SHIELD_MS, STAGE_COUNT, TANK_PX,
+    CELL, FRIENDLY_STUN_MS, KILL_POINTS_ARMOR, KILL_POINTS_BASIC, KILL_POINTS_FAST,
+    KILL_POINTS_POWER, PLAYER_LIVES, PLAYER_SPAWNS, RESPAWN_DELAY_MS, SCORE_POPUP_MS,
+    SPAWN_SHIELD_MS, STAGE_COUNT, TANK_PX,
 };
 use crate::enemy_ai::{create_spawner, remaining_enemies, try_spawn, update_enemy_ai, Spawner};
 use crate::geom::{Dir, Rect};
@@ -87,6 +88,8 @@ pub struct GameState {
     pub powerups: Vec<Powerup>,
     pub effects: Vec<Effect>,
     pub sounds: Vec<&'static str>,
+    /// Właściciele strzałów zaakceptowanych w tym kroku; metadane sieci, poza hashem gry.
+    pub accepted_shots: Vec<u32>,
     pub eagle_alive: bool,
     pub freeze_ms: f64,
     pub shovel_ms: f64,
@@ -194,6 +197,7 @@ pub fn create_coop_game_state(stage_index: u32, seed: u32, player_count: usize) 
         powerups: Vec::new(),
         effects: Vec::new(),
         sounds: Vec::new(),
+        accepted_shots: Vec::new(),
         eagle_alive: true,
         freeze_ms: 0.0,
         shovel_ms: 0.0,
@@ -335,6 +339,7 @@ pub fn shoot(state: &mut GameState, idx: usize) -> Option<Bullet> {
     let bullet = spawn_bullet_for(&state.tanks[idx]);
     state.bullets.push(bullet.clone());
     state.sounds.push("shoot");
+    state.accepted_shots.push(state.tanks[idx].id);
     Some(bullet)
 }
 
@@ -389,6 +394,7 @@ pub fn start_stage(state: &mut GameState, stage_index: u32) {
     state.phase = Phase::Playing;
     state.phase_ms = 0.0;
     state.sounds.clear();
+    state.accepted_shots.clear();
     state.sounds.push("stage-start");
     for slot in 0..state.players.len() {
         let (spawn_x, spawn_y) = (state.players[slot].spawn_x, state.players[slot].spawn_y);
@@ -453,6 +459,25 @@ fn apply_bullet_event(
             y: bullet_rect.y - 6.0,
             ms_left: 150.0,
         }),
+        BulletEvent::FriendlyTank { tank_id } => {
+            if let Some(tank) = state.tanks.iter_mut().find(|tank| tank.id == tank_id) {
+                if tank.dead || tank.spawn_blink_ms > 0.0 || is_shielded(tank) {
+                    return;
+                }
+                // NES $E8A0: kolejne trafienia nie przedłużają blokady.
+                if tank.frozen_ms <= 0.0 {
+                    tank.frozen_ms = FRIENDLY_STUN_MS;
+                }
+                tank.moving = false;
+                state.effects.push(Effect {
+                    kind: EffectKind::Boom,
+                    value: 0,
+                    x: bullet_rect.x - 6.0,
+                    y: bullet_rect.y - 6.0,
+                    ms_left: 150.0,
+                });
+            }
+        }
         BulletEvent::Tank { tank_id } => {
             let credit = slot_of_tank(state, bullet_owner_id);
             if let Some(idx) = state.tanks.iter().position(|tank| tank.id == tank_id) {
@@ -475,6 +500,7 @@ pub fn tick(state: &mut GameState, dt_ms: f64) {
     // Kolejność faz tego kroku jest częścią formatu replayu. Każda mutacja
     // poniżej pozostaje w tej samej pozycji co jej odpowiednik w `js/game.js`.
     state.sounds.clear();
+    state.accepted_shots.clear();
     state.phase_ms += dt_ms;
     if state.phase != Phase::Playing {
         return;

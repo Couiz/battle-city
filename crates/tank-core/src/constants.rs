@@ -44,6 +44,10 @@ pub const SPAWN_SHIELD_MS: f64 = 192.0 * TICK_MS;
 pub const RESPAWN_DELAY_MS: f64 = 1000.0;
 pub const ARMOR_HITS: i32 = 4;
 pub const CLOCK_FREEZE_MS: f64 = 640.0 * TICK_MS;
+// NES bank_FF.asm $E8AA/$DB75–DB8F: 200 odliczeń w 3 z 4 klatek ruchu.
+// Średni czas w naszym modelu timerów (w NES zależy od fazy klatki).
+// https://github.com/cyneprepou4uk/NES-Games-Disassembly/blob/57972cd64f18e3a718fbd3b0babe55e688599e8f/Battle%20City/bank_FF.asm
+pub const FRIENDLY_STUN_MS: f64 = 200.0 / 0.75 * TICK_MS;
 pub const SHOVEL_MS: f64 = 1280.0 * TICK_MS;
 
 pub const FLASHING_INDEXES: [usize; 3] = [4, 11, 18];

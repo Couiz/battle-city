@@ -7,18 +7,35 @@ const DIRECTION_KEYS = {
   ArrowLeft: DIR.LEFT, KeyA: DIR.LEFT,
 };
 
+const ROOM_ALPHABET = new Set('ABCDEFGHJKLMNPQRSTUVWXYZ23456789');
+const TEXT_KEYS = Object.fromEntries([
+  ...Array.from({ length: 26 }, (_, index) => {
+    const char = String.fromCharCode(65 + index);
+    return [`Key${char}`, char];
+  }),
+  ...Array.from({ length: 8 }, (_, index) => [`Digit${index + 2}`, String(index + 2)]),
+].filter(([, char]) => ROOM_ALPHABET.has(char)));
+const TEXT_LIMIT = 4;
+const EDIT_LIMIT = 32;
+
 // Eksportowane, żeby test mógł sprawdzić, czy maszyna ekranów zna cały słownik
 // akcji — nowa pozycja tutaj nie może po cichu ominąć czyszczenia na granicy ekranu.
 export const ACTION_KEYS = {
   Enter: 'start',
+  Escape: 'back',
+  Backspace: 'erase',
   KeyM: 'mute',
   ArrowUp: 'up',
   ArrowDown: 'down',
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
   KeyW: 'up',
   KeyS: 'down',
 };
 
-const HANDLED = new Set([...Object.keys(DIRECTION_KEYS), ...Object.keys(ACTION_KEYS), 'Space']);
+const HANDLED = new Set([
+  ...Object.keys(DIRECTION_KEYS), ...Object.keys(ACTION_KEYS), ...Object.keys(TEXT_KEYS), 'Space',
+]);
 
 export function createInput(target) {
   // Stos wciśniętych kierunków: ostatni element wygrywa, co daje regułę
@@ -26,6 +43,7 @@ export function createInput(target) {
   const stack = [];
   const held = new Set();
   const pending = new Set();
+  const text = [];
 
   const input = {
     press(code) {
@@ -46,6 +64,8 @@ export function createInput(target) {
       if (!wasHeld) {
         const action = ACTION_KEYS[code];
         if (action) pending.add(action);
+        const edit = code === 'Backspace' ? code : TEXT_KEYS[code];
+        if (edit && text.length < EDIT_LIMIT) text.push(edit);
         // Strzał celowo poza ACTION_KEYS: to akcja rozgrywki, nie menu —
         // maszyna ekranów nie musi go znać ani czyścić.
         if (code === 'Space') pending.add('shoot');
@@ -69,12 +89,21 @@ export function createInput(target) {
       return true;
     },
 
+    consumeText() {
+      const value = text.filter(edit => edit !== 'Backspace').slice(0, TEXT_LIMIT).join('');
+      text.length = 0;
+      return value;
+    },
+
+    consumeTextEdits() { return text.splice(0); },
+
     // Zapomina wszystko, co jest akurat trzymane. Wołane przy utracie focusu
     // i przy odłączeniu — w obu wypadkach keyup już nie dotrze.
     clear() {
       held.clear();
       stack.length = 0;
       pending.clear();
+      text.length = 0;
     },
 
     attach() {

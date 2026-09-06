@@ -11,12 +11,40 @@ import { ink } from './sprites/palette.js';
 // z rozgrywki przesuwałyby wybór planszy po powrocie na ekran tytułowy.
 // `mute` celowo poza listą — wyciszenie jest globalne i nie należy do żadnego
 // ekranu, więc wciśnięte w trakcie przejścia musi dojść do warstwy audio.
-export const SCREEN_ACTIONS = ['start', 'up', 'down'];
+export const SCREEN_ACTIONS = ['start', 'up', 'down', 'left', 'right', 'back', 'erase'];
 
-export function createApp({ storage, rng = Math.random }) {
+const ONLINE_SCREEN = Object.freeze({
+  lobby: 'lobby', playing: 'coop-playing', paused: 'coop-paused',
+  reconnecting: 'reconnecting', 'peer-gone': 'peer-gone',
+  cleared: 'coop-cleared', gameover: 'coop-gameover', error: 'multiplayer-error',
+});
+
+const unavailableMultiplayer = () => ({
+  available: false,
+  status: () => ({ kind: 'idle' }),
+  subscribe: () => () => {},
+  view: () => null,
+  leave: () => Promise.resolve(),
+});
+
+export function createApp({ storage, rng = Math.random, multiplayer = unavailableMultiplayer() }) {
+  let operationGeneration = 0;
+  let networkActive = false;
+  let onlineStatus = multiplayer.status?.() ?? { kind: 'idle' };
+  let roomCode = null;
+  let roomStageIndex = 0;
+  let peers = 0;
+  let localSlot = null;
+  let coopTally = [];
+  const pendingOnlineStatuses = [];
+  let pendingError = null;
+
   const app = {
     screen: 'title',
+    menuIndex: 0,
     startStageIndex: 0,
+    roomInput: '',
+    errorMessage: '',
     screenMs: 0,
     hiScore: storage.get(),
     state: null,
@@ -25,11 +53,21 @@ export function createApp({ storage, rng = Math.random }) {
     step(dtMs, input) {
       app.screenMs += dtMs;
       const from = app.screen;
+      // Tekst ma ważność jednego kroku. Każdy ekran go odbiera, a tylko ekran
+      // kodu wykorzystuje, więc litery nie mogą przeciec z wcześniejszego menu.
+      const typed = input.consumeTextEdits();
       const handlers = {
         title: stepTitle, curtain: stepCurtain, playing: stepPlaying,
         paused: stepPaused, cleared: stepCleared, gameover: stepGameOver,
+        multiplayer: stepMultiplayer, 'room-code': stepRoomCode,
+        connecting: stepConnecting, lobby: stepLobby,
+        reconnecting: stepReconnecting, 'peer-gone': stepPeerGone,
+        'multiplayer-error': stepMultiplayerError,
+        'coop-playing': stepCoopPlaying, 'coop-paused': stepCoopPaused,
+        'coop-cleared': stepCoopCleared, 'coop-gameover': stepCoopGameOver,
       };
-      handlers[app.screen](dtMs, input);
+      handlers[app.screen](dtMs, input, typed);
+      flushOnlineUpdates();
       // Rekord musi nadążać za bieżącym wynikiem. `storage.set` zapisuje go
       // dopiero na koniec gry, a ekran podsumowania gracz ogląda po każdej
       // planszy — bez tego pokazywałby HI-SCORE, który dawno pobił.
@@ -42,23 +80,138 @@ export function createApp({ storage, rng = Math.random }) {
       }
     },
 
-    view() {
+    view(now) {
+      const coop = multiplayer.view?.(now) ?? null;
+      const networkStage = coop?.stageNumber ?? roomStageIndex + 1;
       return {
         screen: app.screen,
         screenMs: app.screenMs,
         hiScore: app.hiScore,
-        startStageNumber: app.startStageIndex + 1,
-        stageNumber: app.state ? stageNumber(app.state) : app.startStageIndex + 1,
+        menuIndex: app.menuIndex,
+        startStageNumber: app.screen === 'lobby' ? roomStageIndex + 1 : app.startStageIndex + 1,
+        stageNumber: app.state ? stageNumber(app.state)
+          : (networkActive ? networkStage : app.startStageIndex + 1),
         tally: app.state ? stageTally(app.state) : [],
         totalPoints: app.state ? totalPoints(app.state) : 0,
         score: app.state ? app.state.score : 0,
+        roomCode,
+        roomInput: app.roomInput,
+        peers,
+        localSlot,
+        paused: onlineStatus.kind === 'cleared' ? onlineStatus.paused === true
+          : onlineStatus.kind === 'paused',
+        pausedBySlot: onlineStatus.bySlot,
+        errorMessage: app.errorMessage,
+        coopTally,
+        coop,
       };
+    },
+
+    // Task 8 sprawdza ten predykat przed globalnym consumeAction('mute').
+    // Na ekranie kodu app.step sam opróżnia mute, aby KeyM pozostał wyłącznie literą.
+    consumesTextInput() {
+      return app.screen === 'room-code';
     },
   };
 
+  multiplayer.subscribe?.(handleOnlineStatus);
+
   function goTo(screen) {
+    if (app.screen === screen) return;
     app.screen = screen;
     app.screenMs = 0;
+  }
+
+  function showMultiplayerError(error, fallback = 'NIE UDALO SIE WYKONAC POLECENIA') {
+    app.errorMessage = error?.message || fallback;
+    goTo('multiplayer-error');
+  }
+
+  function handleOnlineStatus(status) {
+    if (!networkActive) return;
+    pendingOnlineStatuses.push(status);
+  }
+
+  function applyOnlineStatus(status) {
+    onlineStatus = status;
+    if (status.kind === 'lobby' && status.code != null) {
+      roomCode = status.code;
+      roomStageIndex = status.stageIndex;
+      peers = status.peers;
+      localSlot = status.slot;
+    }
+    if (status.kind === 'cleared') coopTally = status.rows;
+    if (status.kind === 'error') app.errorMessage = status.message || 'BLAD POLACZENIA';
+    // Fresh Welcome publikuje lobby bez kodu, zanim create/join zostanie zapisane.
+    // Nadal pokazujemy LACZENIE aż do autorytatywnego Room.
+    if (status.kind === 'lobby' && status.code == null) return;
+    const screen = ONLINE_SCREEN[status.kind];
+    if (screen) goTo(screen);
+  }
+
+  function queueMultiplayerError(error, fallback) {
+    pendingError = { error, fallback };
+  }
+
+  function flushOnlineUpdates() {
+    while (networkActive && pendingOnlineStatuses.length) {
+      applyOnlineStatus(pendingOnlineStatuses.shift());
+    }
+    pendingOnlineStatuses.length = 0;
+    if (networkActive && pendingError) showMultiplayerError(pendingError.error, pendingError.fallback);
+    pendingError = null;
+  }
+
+  function cancelNetwork() {
+    operationGeneration += 1;
+    networkActive = false;
+    roomCode = null;
+    peers = 0;
+    localSlot = null;
+    coopTally = [];
+    pendingOnlineStatuses.length = 0;
+    pendingError = null;
+    onlineStatus = { kind: 'idle' };
+    try { void Promise.resolve(multiplayer.leave?.()).catch(() => {}); } catch {}
+    app.menuIndex = 0;
+    app.roomInput = '';
+    goTo('title');
+  }
+
+  function runCommand(command, fallback) {
+    const generation = operationGeneration;
+    try {
+      void Promise.resolve(command()).then(ok => {
+        if (networkActive && generation === operationGeneration && ok !== true) {
+          queueMultiplayerError(null, fallback);
+        }
+      }, error => {
+        if (networkActive && generation === operationGeneration) queueMultiplayerError(error, fallback);
+      });
+    } catch (error) {
+      if (networkActive && generation === operationGeneration) showMultiplayerError(error, fallback);
+    }
+  }
+
+  function connectThen(action) {
+    const generation = ++operationGeneration;
+    networkActive = true;
+    app.errorMessage = '';
+    goTo('connecting');
+    let connection;
+    try { connection = multiplayer.connect(); }
+    catch (error) { showMultiplayerError(error, 'BLAD POLACZENIA'); return; }
+    void Promise.resolve(connection).then(result => {
+      if (!networkActive || generation !== operationGeneration) return null;
+      if (result?.restored === true) return null;
+      return Promise.resolve(action()).then(ok => {
+        if (networkActive && generation === operationGeneration && ok !== true) {
+          queueMultiplayerError(null, 'NIE UDALO SIE OTWORZYC POKOJU');
+        }
+      });
+    }).catch(error => {
+      if (networkActive && generation === operationGeneration) queueMultiplayerError(error, 'BLAD POLACZENIA');
+    });
   }
 
   function stepTitle(dtMs, input) {
@@ -68,7 +221,14 @@ export function createApp({ storage, rng = Math.random }) {
     if (input.consumeAction('down')) {
       app.startStageIndex = Math.min(STAGE_COUNT - 1, app.startStageIndex + 1);
     }
+    if (input.consumeAction('left')) app.menuIndex = 0;
+    if (input.consumeAction('right')) app.menuIndex = 1;
     if (input.consumeAction('start')) {
+      if (app.menuIndex === 1) {
+        app.menuIndex = 0;
+        goTo('multiplayer');
+        return;
+      }
       app.state = createGameState({
         stageIndex: app.startStageIndex,
         seed: (app.rng() * 2 ** 32) >>> 0,
@@ -118,6 +278,109 @@ export function createApp({ storage, rng = Math.random }) {
     goTo('title');
   }
 
+  function stepMultiplayer(dtMs, input) {
+    if (input.consumeAction('up')) app.menuIndex = Math.max(0, app.menuIndex - 1);
+    if (input.consumeAction('down')) app.menuIndex = Math.min(2, app.menuIndex + 1);
+    if (input.consumeAction('back')) {
+      app.menuIndex = 0;
+      goTo('title');
+      return;
+    }
+    if (!input.consumeAction('start')) return;
+    if (app.menuIndex === 2) {
+      app.menuIndex = 0;
+      goTo('title');
+    } else if (!multiplayer.available) {
+      showMultiplayerError(null, 'MULTIPLAYER WYMAGA NOWSZEJ PRZEGLADARKI');
+    } else if (app.menuIndex === 0) {
+      connectThen(() => multiplayer.createRoom(app.startStageIndex));
+    } else {
+      app.roomInput = '';
+      goTo('room-code');
+    }
+  }
+
+  function stepRoomCode(dtMs, input, typed) {
+    // W/S/M są jednocześnie literami i akcjami. W trybie kodu akcje są celowo
+    // opróżniane, aby nie nawigowały i nie czekały na następny ekran.
+    for (const action of ['up', 'down', 'left', 'right', 'mute']) input.consumeAction(action);
+    for (const edit of typed) {
+      app.roomInput = edit === 'Backspace'
+        ? app.roomInput.slice(0, -1)
+        : (app.roomInput + edit).slice(0, 4);
+    }
+    input.consumeAction('erase');
+    if (input.consumeAction('back')) {
+      app.roomInput = '';
+      app.menuIndex = 1;
+      goTo('multiplayer');
+      return;
+    }
+    if (input.consumeAction('start') && app.roomInput.length === 4) {
+      const code = app.roomInput;
+      connectThen(() => multiplayer.joinRoom(code));
+    }
+  }
+
+  function stepConnecting(dtMs, input) {
+    if (input.consumeAction('back')) cancelNetwork();
+  }
+
+  function stepLobby(dtMs, input) {
+    if (input.consumeAction('back')) { cancelNetwork(); return; }
+    const up = input.consumeAction('up');
+    const down = input.consumeAction('down');
+    const start = input.consumeAction('start');
+    if (localSlot !== 0) return;
+    if (up) {
+      const stage = Math.max(0, roomStageIndex - 1);
+      if (stage !== roomStageIndex) runCommand(() => multiplayer.setStage(stage), 'NIE UDALO SIE ZMIENIC PLANSZY');
+    }
+    if (down) {
+      const stage = Math.min(STAGE_COUNT - 1, roomStageIndex + 1);
+      if (stage !== roomStageIndex) runCommand(() => multiplayer.setStage(stage), 'NIE UDALO SIE ZMIENIC PLANSZY');
+    }
+    if (peers === 2 && start) {
+      runCommand(() => multiplayer.start(), 'NIE UDALO SIE URUCHOMIC GRY');
+    }
+  }
+
+  function stepReconnecting() {}
+
+  function stepPeerGone(dtMs, input) {
+    if (input.consumeAction('back')) { cancelNetwork(); return; }
+    if (input.consumeAction('start')) {
+      runCommand(() => multiplayer.continueSolo(), 'NIE UDALO SIE KONTYNUOWAC GRY');
+    }
+  }
+
+  function stepMultiplayerError(dtMs, input) {
+    if (input.consumeAction('back')) cancelNetwork();
+  }
+
+  function stepCoopPlaying(dtMs, input) {
+    if (input.consumeAction('start')) {
+      runCommand(() => multiplayer.togglePause(), 'NIE UDALO SIE WLACZYC PAUZY');
+    }
+  }
+
+  function stepCoopPaused(dtMs, input) {
+    if (input.consumeAction('start')) {
+      runCommand(() => multiplayer.togglePause(), 'NIE UDALO SIE WZNOWIC GRY');
+    }
+  }
+
+  function stepCoopCleared(dtMs, input) {
+    const start = input.consumeAction('start');
+    if (onlineStatus.paused === true && start) {
+      runCommand(() => multiplayer.togglePause(), 'NIE UDALO SIE WZNOWIC POKOJU');
+    }
+  }
+
+  function stepCoopGameOver(dtMs, input) {
+    if (input.consumeAction('back')) cancelNetwork();
+  }
+
   return app;
 }
 
@@ -138,10 +401,12 @@ export function createApp({ storage, rng = Math.random }) {
 const TITLE_TOP_Y = 16;
 const TITLE_ROMAN_X = 16;
 const TITLE_LOGO = { x: 28, y: 40 };
+const TITLE_MODE_X = [56, 112];
+const TITLE_CURSOR_X = [32, 88];
 const TITLE_MENU_X = 88;
 const TITLE_MENU_Y = 128;
 const TITLE_MENU_STEP = 16;
-const TITLE_CURSOR = { x: 64, y: 124 };
+const TITLE_CURSOR_Y = 124;
 
 // --- układ ekranu podsumowania planszy --------------------------------------
 // Zdjęty z $REF/score-tally-frame.png (klatka wideo 154×144 — służy WYŁĄCZNIE za
@@ -176,6 +441,8 @@ function tallyIcon(kind) {
   return kind === 'armor' ? 'enemy-armor-4-a' : `enemy-${kind}-a`;
 }
 
+const COOP_TANK_KINDS = Object.freeze(['BASIC', 'FAST', 'POWER', 'ARMOR']);
+
 export function createScreenRenderer(ctx, sheet) {
   // Glify to sąsiadujące kafle 8×8, więc szerokość napisu to liczba znaków razy
   // krok kursora — bez odejmowania odstępu na końcu. `spacing` z opcji też się
@@ -201,6 +468,43 @@ export function createScreenRenderer(ctx, sheet) {
     sheet.text(ctx, text, right - textWidth(text, options), y, options);
   }
 
+  function drawMenu(title, items, selected = -1) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    centeredText(title, 40, { color: 'red' });
+    items.forEach((item, index) => {
+      const y = 88 + index * 16;
+      sheet.text(ctx, item, 72, y);
+      if (index === selected) sheet.draw(ctx, 'player-0-a', 48, y - 4, DIR.RIGHT);
+    });
+  }
+
+  function asciiText(value) {
+    const text = String(value || 'BLAD POLACZENIA').toUpperCase()
+      .replaceAll('Ł', 'L').replaceAll('Ż', 'Z').replaceAll('Ź', 'Z')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Z0-9 -]/g, ' ').replace(/\s+/g, ' ').trim();
+    return text || 'BLAD POLACZENIA';
+  }
+
+  function wrappedText(value, limit = Math.floor(CANVAS_W / GLYPH_PX)) {
+    const words = asciiText(value).split(' ');
+    const lines = [];
+    let line = '';
+    for (let word of words) {
+      while (word.length > limit) {
+        if (line) { lines.push(line); line = ''; }
+        lines.push(word.slice(0, limit));
+        word = word.slice(limit);
+      }
+      const candidate = line ? `${line} ${word}` : word;
+      if (candidate.length <= limit) line = candidate;
+      else { lines.push(line); line = word; }
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+
   return {
     drawTitle(view) {
       ctx.fillStyle = '#000';
@@ -213,11 +517,65 @@ export function createScreenRenderer(ctx, sheet) {
 
       sheet.draw(ctx, 'title-logo', TITLE_LOGO.x, TITLE_LOGO.y);
 
-      sheet.text(ctx, 'START', TITLE_MENU_X, TITLE_MENU_Y);
+      sheet.text(ctx, 'SOLO', TITLE_MODE_X[0], TITLE_MENU_Y);
+      sheet.text(ctx, 'MULTIPLAYER', TITLE_MODE_X[1], TITLE_MENU_Y);
       sheet.text(ctx, `STAGE ${view.startStageNumber}`, TITLE_MENU_X, TITLE_MENU_Y + TITLE_MENU_STEP);
       sheet.text(ctx, 'M MUTE', TITLE_MENU_X, TITLE_MENU_Y + 2 * TITLE_MENU_STEP);
-      // Kursor stoi przy pierwszej pozycji, dokładnie jak w oryginale przy „1 PLAYER".
-      sheet.draw(ctx, 'player-0-a', TITLE_CURSOR.x, TITLE_CURSOR.y, DIR.RIGHT);
+      sheet.text(ctx, 'LEFT RIGHT TRYB  UP DOWN STAGE', 8, 208);
+      sheet.draw(ctx, 'player-0-a', TITLE_CURSOR_X[view.menuIndex === 1 ? 1 : 0], TITLE_CURSOR_Y, DIR.RIGHT);
+    },
+
+    drawMultiplayer(view) {
+      drawMenu('MULTIPLAYER', ['ZALOZ POKOJ', 'DOLACZ', 'WSTECZ'], view.menuIndex);
+    },
+
+    drawRoomCode(view) {
+      drawMenu('KOD POKOJU', [view.roomInput.padEnd(4, '-')]);
+    },
+
+    drawConnecting() {
+      drawMenu('MULTIPLAYER', ['LACZENIE']);
+    },
+
+    drawLobby(view) {
+      drawMenu(`POKOJ ${view.roomCode}`, [
+        `GRACZE ${view.peers} Z 2`,
+        `STAGE ${view.startStageNumber}`,
+        view.localSlot === 0 && view.peers === 2 ? 'ENTER START' : 'CZEKANIE',
+      ]);
+    },
+
+    drawReconnecting() {
+      drawMenu('UTRACONO POLACZENIE', ['PROBA POWROTU']);
+    },
+
+    drawPeerGone() {
+      drawMenu('GRACZ ODSZEDL', ['ENTER GRAJ SOLO', 'ESC MENU']);
+    },
+
+    drawMultiplayerError(view) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      centeredText('BLAD MULTIPLAYER', 40, { color: 'red' });
+      wrappedText(view.errorMessage).slice(0, 6)
+        .forEach((line, index) => centeredText(line, 80 + index * 16));
+      centeredText('ESC MENU', 192);
+    },
+
+    drawCoopCleared(view) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      centeredText(`STAGE ${view.stageNumber}`, 16);
+      for (const column of view.coopTally ?? []) {
+        const x = column.slot === 0 ? 16 : 136;
+        sheet.text(ctx, `${column.slot + 1}P`, x, 40, { color: 'red' });
+        sheet.text(ctx, String(column.total), x, 56, { color: 'orange' });
+        column.tally.forEach((row, index) => {
+          const kind = COOP_TANK_KINDS[row.kind] ?? 'BASIC';
+          sheet.text(ctx, `${row.count} ${kind}`, x, 80 + index * 16);
+        });
+      }
+      if (view.paused) centeredText('ENTER WZNOW', 176, { color: 'red' });
     },
 
     // Kurtyna: dwie szare zasłony zjeżdżają się przez pierwszą połowę czasu
@@ -240,7 +598,8 @@ export function createScreenRenderer(ctx, sheet) {
 
     drawPause(view) {
       if (Math.floor(view.screenMs / PAUSE_BLINK_MS) % 2 === 0) return;
-      centeredFieldText('PAUSE', FIELD_PX / 2 - 4, { color: 'red' });
+      const label = view.screen === 'coop-paused' ? `PAUSE ${view.pausedBySlot + 1}P` : 'PAUSE';
+      centeredFieldText(label, FIELD_PX / 2 - 4, { color: 'red' });
     },
 
     drawCleared(view) {

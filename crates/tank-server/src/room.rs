@@ -340,11 +340,12 @@ impl Room {
                 }
                 _ => error_reply(ErrorCode::BadRequest),
             },
-            // Hello, CreateRoom, JoinRoom i Leave obsługuje hub — do pokoju nie docierają.
+            // Hello, CreateRoom, JoinRoom, Leave i Ping obsługuje hub — do pokoju nie docierają.
             ClientMessage::Hello { .. }
             | ClientMessage::CreateRoom { .. }
             | ClientMessage::JoinRoom { .. }
-            | ClientMessage::Leave => error_reply(ErrorCode::BadRequest),
+            | ClientMessage::Leave
+            | ClientMessage::Ping { .. } => error_reply(ErrorCode::BadRequest),
             ClientMessage::ContinueSolo => {
                 if self.phase != RoomPhase::Paused
                     || self.state.is_none()
@@ -731,6 +732,9 @@ impl Room {
             out.push(Outbound::reliable(
                 Target::All,
                 &ServerMessage::Fx {
+                    // Żadne wejście nowej planszy nie zostało jeszcze skonsumowane.
+                    tick: self.tick.wrapping_sub(1),
+                    shooter_ids: Vec::new(),
                     effects: Vec::new(),
                     sounds: vec![sound],
                 },
@@ -806,7 +810,7 @@ impl Room {
         game::tick(self.state.as_mut().expect("stan istnieje"), TICK_MS);
         self.tick = self.tick.wrapping_add(1);
 
-        out.extend(self.emit_diffs(core_ticked));
+        out.extend(self.emit_diffs(core_ticked, tick));
 
         // `game::tick` mógł właśnie doprowadzić licznik fazy do granicy.
         // Przejście wykonujemy w tym samym kroku pokoju, bez dodatkowego ticku.
@@ -816,9 +820,15 @@ impl Room {
         }
 
         if self.tick % SNAPSHOT_EVERY == 0 {
+            let state = self.state.as_ref().expect("stan istnieje");
             let snap = Snapshot {
                 tick: self.tick,
-                dynamic: dynamic_from_state(self.state.as_ref().expect("stan istnieje")),
+                remaining_enemies: tank_core::enemy_ai::remaining_enemies(
+                    &state.spawner,
+                    &state.tanks,
+                )
+                .min(31) as u8,
+                dynamic: dynamic_from_state(state),
             };
             out.push(Outbound {
                 target: Target::All,
@@ -861,8 +871,6 @@ impl Room {
         )];
         self.cleared_sent = false;
         self.rearm_playing(now_ms);
-        // Od `sync_shadows` nie było kroku rdzenia, więc nic się nie postarzało.
-        out.extend(self.emit_diffs(false));
         for slot in 0..MAX_SLOTS as u8 {
             out.push(Outbound {
                 target: Target::Slot(slot),
@@ -870,6 +878,9 @@ impl Room {
                 bytes: encode_server(&self.full_state_for(slot)),
             });
         }
+        // StageStart resetuje także istniejącego klienta. Fx musi przyjść po Full.
+        // Od sync_shadows nie było kroku rdzenia, więc nic się nie postarzało.
+        out.extend(self.emit_diffs(false, self.tick.wrapping_sub(1)));
         out
     }
 
@@ -879,7 +890,7 @@ impl Room {
     /// `core_ticked` mówi, czy `game::tick` naprawdę przeliczył logikę fazy
     /// Playing. Poza nią rdzeń wraca przed dekrementem `ms_left`, więc efekty
     /// stoją w miejscu i cienia nie wolno postarzać.
-    fn emit_diffs(&mut self, core_ticked: bool) -> Vec<Outbound> {
+    fn emit_diffs(&mut self, core_ticked: bool, input_tick: u32) -> Vec<Outbound> {
         let mut out = Vec::new();
         let state = self.state.as_ref().expect("stan istnieje");
 
@@ -969,12 +980,17 @@ impl Room {
         let sounds: Vec<u8> = state
             .sounds
             .iter()
+            .filter(|name| **name != "shoot")
             .filter_map(|name| tank_core::proto::sound_id(name))
             .collect();
-        if !added.is_empty() || !sounds.is_empty() {
+        // Shoot ma osobną tożsamość; sounds rdzenia pozostaje bez zmian dla solo.
+        let shooter_ids: Vec<u16> = state.accepted_shots.iter().map(|id| *id as u16).collect();
+        if !added.is_empty() || !sounds.is_empty() || !shooter_ids.is_empty() {
             out.push(Outbound::reliable(
                 Target::All,
                 &ServerMessage::Fx {
+                    tick: input_tick,
+                    shooter_ids,
                     effects: added,
                     sounds,
                 },
@@ -1007,6 +1023,7 @@ impl Room {
         (0..state.players.len())
             .map(|slot| PlayerStats {
                 slot: slot as u8,
+                tank_id: state.players[slot].tank_id as u16,
                 score: state.players[slot].score,
                 lives: state.players[slot].lives.clamp(-128, 127) as i8,
                 tier: game::player_tank(state, slot).map_or(0, |t| t.tier.min(3)),
@@ -1035,19 +1052,19 @@ impl Room {
 
     fn stage_cleared_msg(&self) -> ServerMessage {
         let state = self.state.as_ref().expect("stan istnieje");
-        let kind_id = |k: Kind| match k {
-            Kind::Player => 0,
-            Kind::Basic => 1,
-            Kind::Fast => 2,
-            Kind::Power => 3,
-            Kind::Armor => 4,
+        let tally_kind = |kind: Kind| match kind {
+            Kind::Basic => 0,
+            Kind::Fast => 1,
+            Kind::Power => 2,
+            Kind::Armor => 3,
+            Kind::Player => unreachable!("gracz nie występuje w podsumowaniu przeciwników"),
         };
         let rows = (0..state.players.len())
             .map(|slot| {
                 let tally = game::stage_tally(state, slot)
                     .iter()
                     .map(|(kind, count, points)| TallyRow {
-                        kind: kind_id(*kind),
+                        kind: tally_kind(*kind),
                         count: *count as u16,
                         points: *points,
                     })
@@ -1200,6 +1217,110 @@ mod tests {
         r
     }
 
+    fn hex_fixture(value: &str) -> Vec<u8> {
+        value
+            .trim()
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| {
+                let pair = std::str::from_utf8(pair).expect("fixture ASCII");
+                u8::from_str_radix(pair, 16).expect("fixture szesnastkowy")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stage_cleared_uzywa_indeksow_tally_zero_based_i_zgodnej_ramki() {
+        let mut r = room_in_play();
+        let state = r.state.as_mut().expect("rozgrywka rozpoczęta");
+        state.players[0].kills = game::Kills {
+            basic: 1,
+            fast: 2,
+            power: 3,
+            armor: 4,
+        };
+        state.players[1].kills = game::Kills {
+            basic: 5,
+            fast: 6,
+            power: 7,
+            armor: 8,
+        };
+        let expected = ServerMessage::StageCleared {
+            stage_index: 0,
+            rows: vec![
+                (
+                    0,
+                    vec![
+                        TallyRow {
+                            kind: 0,
+                            count: 1,
+                            points: 100,
+                        },
+                        TallyRow {
+                            kind: 1,
+                            count: 2,
+                            points: 400,
+                        },
+                        TallyRow {
+                            kind: 2,
+                            count: 3,
+                            points: 900,
+                        },
+                        TallyRow {
+                            kind: 3,
+                            count: 4,
+                            points: 1_600,
+                        },
+                    ],
+                    3_000,
+                ),
+                (
+                    1,
+                    vec![
+                        TallyRow {
+                            kind: 0,
+                            count: 5,
+                            points: 500,
+                        },
+                        TallyRow {
+                            kind: 1,
+                            count: 6,
+                            points: 1_200,
+                        },
+                        TallyRow {
+                            kind: 2,
+                            count: 7,
+                            points: 2_100,
+                        },
+                        TallyRow {
+                            kind: 3,
+                            count: 8,
+                            points: 3_200,
+                        },
+                    ],
+                    7_000,
+                ),
+            ],
+        };
+
+        let produced = r.stage_cleared_msg();
+        assert_eq!(produced, expected, "producent pokoju ma kontrakt kind 0..3");
+
+        let payload = encode_server(&produced);
+        assert_eq!(
+            decode_server(&payload).unwrap(),
+            expected,
+            "round-trip kodeka Rust"
+        );
+        assert_eq!(
+            frame(&payload),
+            hex_fixture(include_str!(
+                "../../../tests/fixtures/net/stage-cleared-all-kinds.hex"
+            )),
+            "wspólna fixture pochodzi z rzeczywistego producenta pokoju",
+        );
+    }
+
     fn input(tick: u32, dir: Option<Dir>, shoot: bool) -> InputDatagram {
         InputDatagram {
             tick,
@@ -1230,6 +1351,23 @@ mod tests {
                 .find(|stats| stats.slot == slot)
                 .map(|stats| stats.connected)
         })
+    }
+
+    #[test]
+    fn statystyki_reaguja_na_zmiane_biezacego_czolgu_slotu() {
+        let mut r = room_in_play();
+        let old_id = r.stats_now()[0].tank_id;
+        let new_id = u32::from(old_id) + 100;
+        r.sent_stats[0] = Some(r.stats_now()[0]);
+        r.state.as_mut().unwrap().players[0].tank_id = new_id;
+
+        let outbound = r
+            .emit_stats_if_changed()
+            .expect("zmiana czołgu slotu nie wyprodukowała S_STATS");
+        let ServerMessage::Stats(stats) = decode_server(&outbound.bytes).unwrap() else {
+            panic!("wysłano inną wiadomość niż S_STATS");
+        };
+        assert_eq!(stats[0].tank_id, new_id as u16);
     }
 
     #[test]
@@ -1440,7 +1578,7 @@ mod tests {
 
     /// Klient tworzy stan dopiero przy `Full`. `Fx` przed pierwszym `Full` w
     /// życiu pokoju trafiłby na pusty stan i wywrócił pierwszy dźwięk gry.
-    /// W `start_next_stage` ta kolejność jest nieszkodliwa — stan już istnieje.
+    /// Taka sama kolejność obowiązuje po StageStart kolejnych plansz, który resetuje klienta.
     #[test]
     fn dzwiek_startu_pierwszej_planszy_idzie_po_pelnym_stanie() {
         let code = crate::rooms::RoomCode::parse(b"ABCD").unwrap();
@@ -1462,6 +1600,18 @@ mod tests {
             fx > last_full,
             "Fx wyprzedził pełny stan (Fx na {fx}, ostatni Full na {last_full})"
         );
+        let ServerMessage::Fx {
+            tick, shooter_ids, ..
+        } = decode_server(&out[fx].bytes).unwrap()
+        else {
+            panic!("brak Fx")
+        };
+        assert_eq!(
+            tick,
+            u32::MAX,
+            "przed wejściem zero rozliczona granica to -1"
+        );
+        assert!(shooter_ids.is_empty());
     }
 
     #[test]
@@ -1470,12 +1620,18 @@ mod tests {
         let mut snapshots = 0;
         for _ in 0..10 {
             let out = r.step(0);
-            snapshots += out
-                .iter()
-                .filter(|o| {
-                    o.delivery == Delivery::Datagram && o.bytes[0] == tank_core::proto::DG_SNAPSHOT
-                })
-                .count();
+            for outbound in out.iter().filter(|o| {
+                o.delivery == Delivery::Datagram && o.bytes[0] == tank_core::proto::DG_SNAPSHOT
+            }) {
+                snapshots += 1;
+                let snapshot = tank_core::proto::snapshot::decode_snapshot(&outbound.bytes)
+                    .expect("poprawna migawka pokoju");
+                let state = r.state().unwrap();
+                assert_eq!(
+                    snapshot.remaining_enemies,
+                    tank_core::enemy_ai::remaining_enemies(&state.spawner, &state.tanks) as u8
+                );
+            }
         }
         assert_eq!(snapshots, 5);
     }
@@ -1495,6 +1651,46 @@ mod tests {
         // Gracz 1 nie dostał wejścia — stoi.
         let p1 = tank_core::game::player_tank(r.state().unwrap(), 1).unwrap();
         assert_eq!(p1.rect.x, tank_core::constants::PLAYER_SPAWNS[1].0);
+    }
+
+    #[test]
+    fn fx_strzalow_niesie_wlascicieli_i_tick_skonsumowanego_wejscia_takze_po_zawinieciu() {
+        for input_tick in [0, u32::MAX] {
+            let mut r = room_in_play();
+            r.tick = input_tick;
+            let state = r.state_mut().unwrap();
+            state.level.cells.fill(0);
+            state.spawner.cooldown_ms = f64::MAX;
+            r.on_input(0, input(input_tick, None, true));
+            r.on_input(1, input(input_tick, None, true));
+            let out = r.step(0);
+            let shots: Vec<_> = out
+                .iter()
+                .filter_map(|item| {
+                    let ServerMessage::Fx {
+                        tick,
+                        shooter_ids,
+                        sounds,
+                        ..
+                    } = decode_server(&item.bytes).ok()?
+                    else {
+                        return None;
+                    };
+                    assert!(!sounds.contains(&tank_core::proto::sound_id("shoot").unwrap()));
+                    (!shooter_ids.is_empty()).then_some((tick, shooter_ids))
+                })
+                .collect();
+            assert_eq!(shots, [(input_tick, vec![1, 2])]);
+            assert_eq!(r.tick, input_tick.wrapping_add(1));
+            assert_eq!(r.state().unwrap().sounds, ["shoot", "shoot"]);
+            r.on_input(0, input(r.tick, None, true));
+            r.on_input(1, input(r.tick, None, true));
+            let next = r.step(0);
+            assert!(next.iter().all(|item| match decode_server(&item.bytes) {
+                Ok(ServerMessage::Fx { shooter_ids, .. }) => shooter_ids.is_empty(),
+                _ => true,
+            }));
+        }
     }
 
     #[test]
@@ -1867,6 +2063,47 @@ mod tests {
     /// Przy przejściu planszy klient i tak dostaje `Full` z całą siatką.
     /// Różnica terenu policzona ze starej, ostrzelanej planszy wobec nowej to
     /// setki zmian wysłanych strumieniem niezawodnym tuż przed nadpisaniem.
+    #[test]
+    fn kolejna_plansza_wysyla_full_przed_fx_dla_obu_slotow() {
+        let mut r = room_in_play();
+        r.tick = 500;
+        r.state_mut().unwrap().phase = Phase::Cleared;
+        r.state_mut().unwrap().phase_ms = CLEARED_HOLD_MS;
+        let out = r.step(0);
+        let start_sound = tank_core::proto::sound_id("stage-start").unwrap();
+        for slot in 0..MAX_SLOTS as u8 {
+            let messages: Vec<_> = out
+                .iter()
+                .filter(|item| item.target == Target::All || item.target == Target::Slot(slot))
+                .filter_map(|item| decode_server(&item.bytes).ok())
+                .collect();
+            let full = messages
+                .iter()
+                .position(|message| matches!(message, ServerMessage::Full(_)))
+                .unwrap();
+            let fx = messages
+                .iter()
+                .position(|message| {
+                    matches!(message,
+                ServerMessage::Fx { sounds, .. } if sounds.contains(&start_sound))
+                })
+                .unwrap();
+            assert!(full < fx, "slot {slot}: Fx startu musi przyjść po Full");
+            let ServerMessage::Full(full) = &messages[full] else {
+                panic!("brak Full")
+            };
+            let ServerMessage::Fx {
+                tick, shooter_ids, ..
+            } = &messages[fx]
+            else {
+                panic!("brak Fx")
+            };
+            assert_eq!(*tick, full.tick.wrapping_sub(1));
+            assert!(shooter_ids.is_empty());
+        }
+        assert_eq!(sound_hits(&out, start_sound), 1);
+    }
+
     #[test]
     fn start_kolejnej_planszy_nie_wysyla_roznicy_terenu() {
         let mut r = room_in_play();

@@ -1252,6 +1252,7 @@ const ENEMY_ARMOR_B = [
 // nie zmieniają się w wariancie czerwonym, więc nie ma go w mapie.
 // Wariant „flash": czerwień migającego czołgu z bonusem (kwadrant 128,128).
 const FLASH_MAP = { 4: '6', g: '7' };            // #adadad→#b53121, #00424a→#5a007b
+const PLAYER_GREEN_MAP = { 1: '8', 2: '9', e: 'f' };
 const ARMOR_GREEN_MAP = { 4: '8', g: '9', 3: 'f' }; // →#008c31, #005200, #b5f7ce
 const ARMOR_YELLOW_MAP = { 4: '1', g: '2', 3: 'e' }; // →#e79c21, #6b6b00, #e7e794
 
@@ -1259,6 +1260,7 @@ function recolor(variants, map) {
   return variants.map((rows) => rows.map((row) => [...row]
     .map((ch) => map[ch] ?? ch).join('')));
 }
+function playerGreen(variants) { return recolor(variants, PLAYER_GREEN_MAP); }
 function toFlash(variants) { return recolor(variants, FLASH_MAP); }
 
 // Pancerny sygnalizuje wytrzymałość barwą, tak jak w oryginale: pełne 4 trafienia
@@ -1285,6 +1287,14 @@ export const TANK_DIRECTIONAL = {
   'player-2-b': PLAYER_2_B,
   'player-3-a': PLAYER_3_A,
   'player-3-b': PLAYER_3_B,
+  'player-green-0-a': playerGreen(PLAYER_0_A),
+  'player-green-0-b': playerGreen(PLAYER_0_B),
+  'player-green-1-a': playerGreen(PLAYER_1_A),
+  'player-green-1-b': playerGreen(PLAYER_1_B),
+  'player-green-2-a': playerGreen(PLAYER_2_A),
+  'player-green-2-b': playerGreen(PLAYER_2_B),
+  'player-green-3-a': playerGreen(PLAYER_3_A),
+  'player-green-3-b': playerGreen(PLAYER_3_B),
   'enemy-basic-a': ENEMY_BASIC_A,
   'enemy-basic-b': ENEMY_BASIC_B,
   'enemy-fast-a': ENEMY_FAST_A,

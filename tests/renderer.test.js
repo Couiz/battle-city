@@ -8,6 +8,22 @@ import { createRenderer } from '../js/renderer.js';
 import { BITMAPS, DIRECTIONAL } from '../js/sprites.js';
 import { ink } from '../js/sprites/palette.js';
 
+test('trafiony partner miga, ale zegar nie ukrywa zamrożonych wrogów', () => {
+  const sheet = new RecordingSheet();
+  const renderer = createRenderer(new RecordingContext(), sheet);
+  const player = { side: 'player', slot: 1, tier: 0, frozenMs: 1000, treadPhase: 0,
+    rect: { x: 10, y: 20 }, dir: 0 };
+  const enemy = { ...player, side: 'enemy', kind: 'basic' };
+  renderer.drawTanks([player, enemy], 0);
+  assert.deepEqual(sheet.drawCalls.map(c => c.name), ['player-green-0-a', 'enemy-basic-a']);
+  sheet.drawCalls.length = 0;
+  renderer.drawTanks([player, enemy], 150);
+  assert.deepEqual(sheet.drawCalls.map(c => c.name), ['enemy-basic-a']);
+  sheet.drawCalls.length = 0;
+  renderer.drawTanks([{ ...player, frozenMs: 0 }], 150);
+  assert.deepEqual(sheet.drawCalls.map(c => c.name), ['player-green-0-a']);
+});
+
 // Snapshot-shaped level with optional single-cell overrides.
 function levelWith(overrides = {}) {
   const cells = new Uint8Array(GRID * GRID);
@@ -557,6 +573,30 @@ test('drawTanks wybiera sprite gracza po tierze i klatce gąsienic', () => {
   );
 });
 
+test('slot gracza wybiera kolor, a korekta zmienia wyłącznie pozycję renderu', () => {
+  const yellow = tankStub({ side: 'player', slot: 0, rect: { x: 10, y: 20 } });
+  const green = tankStub({
+    side: 'player', slot: 1, rect: { x: 30, y: 40 },
+    renderOffsetX: -2.4, renderOffsetY: 1.6,
+  });
+
+  assert.deepEqual(drawnNames([yellow, green]), [
+    { name: 'player-0-a', dx: 10, dy: 20, quarterTurns: 0 },
+    { name: 'player-green-0-a', dx: 28, dy: 42, quarterTurns: 0 },
+  ]);
+  assert.deepEqual(green.rect, { x: 30, y: 40 }, 'smoothing nie zmienia stanu symulacji');
+});
+
+test('zielony gracz ma komplet tierów i klatek gąsienic w arkuszu', () => {
+  for (const tier of [0, 1, 2, 3]) {
+    for (const [treadPhase, frame] of [[0, 'a'], [1, 'b']]) {
+      const name = drawnNames([tankStub({ side: 'player', slot: 1, tier, treadPhase })])[0].name;
+      assert.equal(name, `player-green-${tier}-${frame}`);
+      assert.ok(DIRECTIONAL[name], `brak sprite'a ${name}`);
+    }
+  }
+});
+
 test('drawTanks przekazuje kierunek czołgu jako quarterTurns i zaokrągla pozycję', () => {
   const call = drawnNames([tankStub({ dir: 3, rect: { x: 12.7, y: 40.2 } })])[0];
   assert.deepEqual(call, {
@@ -613,6 +653,22 @@ test('drawTanks animuje pojawianie się czterema klatkami gwiazdki, nie eksplozj
   }
 });
 
+test('gwiazdka spawnu i tarcza używają tego samego offsetu co czołg', () => {
+  const tank = tankStub({
+    side: 'player', slot: 1, spawnBlinkMs: 100, shieldMs: 1,
+    rect: { x: 24, y: 48 }, renderOffsetX: 0.6, renderOffsetY: -1.6,
+  });
+  assert.deepEqual(drawnNames([tank]), [
+    { name: 'star-1', dx: 25, dy: 46, quarterTurns: 0 },
+  ]);
+
+  const sheet = new RecordingSheet();
+  createRenderer(new RecordingContext(), sheet).drawShields([{ ...tank, spawnBlinkMs: 0 }], 0);
+  assert.deepEqual(sheet.drawCalls, [
+    { name: 'shield-0', dx: 25, dy: 46, quarterTurns: 0 },
+  ]);
+});
+
 test('każda nazwa, jaką drawTanks potrafi wygenerować, istnieje w arkuszu', () => {
   const tanks = [];
   for (const treadPhase of [0, 1]) {
@@ -625,6 +681,19 @@ test('każda nazwa, jaką drawTanks potrafi wygenerować, istnieje w arkuszu', (
   for (const elapsedMs of [0, 150]) {
     for (const { name } of drawnNames(tanks, elapsedMs)) {
       assert.ok(DIRECTIONAL[name], `drawTanks rysuje nieznany sprite: ${name}`);
+    }
+  }
+});
+
+test('renderer ogranicza indeks eksplozji także dla czasu spoza kontraktu stanu', () => {
+  const sheet = new RecordingSheet();
+  const renderer = createRenderer(new RecordingContext(), sheet);
+  for (const [kind, duration, last] of [['boom', 150, 2], ['bigboom', 400, 1]]) {
+    for (const msLeft of [duration + 0.5, duration * 2, -1]) {
+      renderer.drawEffects([{ kind, msLeft, x: 0, y: 0 }]);
+      const name = sheet.drawCalls.at(-1).name;
+      assert.equal(name, `${kind}-${msLeft < 0 ? last : 0}`);
+      assert.ok(BITMAPS[name]);
     }
   }
 });

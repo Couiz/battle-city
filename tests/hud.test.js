@@ -126,10 +126,10 @@ function textWidth(string, spacing = 0) {
   return string.length * (GLYPH_W + spacing);
 }
 
-function renderHud(state) {
+function renderHud(state, options) {
   const sheet = new RecordingSheet();
   const ctx = new RecordingContext();
-  createHud(ctx, sheet).draw(state);
+  createHud(ctx, sheet).draw(state, options);
   return { sheet, ctx };
 }
 
@@ -155,6 +155,49 @@ test('draw rysuje po jednej ikonie wroga na każdego pozostałego wroga', () => 
     enemyIconLayout(ENEMIES_PER_STAGE),
     'draw rysuje ikony gdzie indziej niż enemyIconLayout',
   );
+});
+
+test('HUD online pokazuje osobne życia i sześciocyfrowe wyniki obu slotów', () => {
+  const state = {
+    remainingEnemies: 4,
+    stageNumber: 35,
+    stats: [
+      { slot: 1, lives: 2, score: 800 },
+      { slot: 0, lives: 3, score: 1200 },
+    ],
+  };
+  const { sheet } = renderHud(state, { multiplayer: true });
+
+  assert.deepEqual(sheet.textCalls.filter(call => call.string.includes('P ')).map(call => call.string), [
+    '1P 1200', '2P 800',
+  ]);
+  assert.deepEqual(drawnAt(sheet, 'hud-player'), { x: 232, y: 128 });
+  assert.deepEqual(drawnAt(sheet, 'hud-player-green'), { x: 232, y: 152 });
+  assert.deepEqual(textAt(sheet, '3'), { x: 240, y: 128, color: 'black' });
+  assert.deepEqual(textAt(sheet, '2'), { x: 240, y: 152, color: 'black' });
+});
+
+test('HUD online mieści maksymalne liczniki protokołu i ogranicza je do układu', () => {
+  const { sheet } = renderHud({
+    remainingEnemies: 255,
+    stageNumber: 255,
+    stats: [
+      { slot: 0, lives: 255, score: 0xffffffff },
+      { slot: 1, lives: 255, score: 0xffffffff },
+    ],
+  }, { multiplayer: true });
+
+  assert.ok(sheet.textCalls.some(call => call.string === '1P 967295'));
+  assert.ok(sheet.textCalls.some(call => call.string === '2P 967295'));
+  assert.equal(sheet.textCalls.filter(call => call.string === '255'
+    && (call.dy === 128 || call.dy === 152)).length, 2,
+    'licznik życia zachowuje pełną wartość u8');
+  assert.equal(sheet.drawCalls.filter(call => call.name.startsWith('hud-player')).length, 0,
+    'przy wielocyfrowym życiu ikona ustępuje miejsca prawdziwej wartości');
+  for (const { string, dx, dy, spacing } of sheet.textCalls) {
+    assert.ok(dx >= 0 && dx + textWidth(string, spacing) <= CANVAS_W, `${string}: napis w kadrze`);
+    assert.ok(dy >= 0 && dy + GLYPH_H <= CANVAS_H, `${string}: napis w pionie`);
+  }
 });
 
 test('liczba ikon maleje razem z liczbą pozostałych wrogów', () => {
