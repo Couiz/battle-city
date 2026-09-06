@@ -43,6 +43,19 @@ test('po długiej przerwie odbudowuje bufor bez cofania wcześniejszych próbek'
   assert.equal(b.sample(400).tanks[0].x, first, 'nowa próbka nie przepisuje przeszłości');
   assert.ok(Math.abs(b.sample(450).tanks[0].x - 2.25) < 1e-8, 'znów interpoluje, nie przeskakuje od razu do najnowszej');
 });
+test('pakiety odebrane razem po zastoju nie zostawiają dodatkowego opóźnienia', () => {
+  const b = createSnapshotBuffer();
+  const push = (tick, time) => b.push(snap(tick, [{ id: 2, x: tick, y: 0 }]), time);
+  push(0, 0);
+  push(2, 8 * 1000 / 60);
+  const beforeBatch = b.sample(8 * 1000 / 60).tanks[0].x;
+  for (const tick of [4, 6, 8]) push(tick, 8 * 1000 / 60);
+  assert.equal(b.sample(8 * 1000 / 60).tanks[0].x, beforeBatch,
+    'pakiety nie przepisują już pokazanej pozycji');
+  for (let tick = 10; tick <= 60; tick += 2) push(tick, tick * 1000 / 60);
+  assert.ok(Math.abs(b.sample(1000).tanks[0].x - 58) < 1e-8,
+    'po powrocie pozostaje tylko jedna migawka opóźnienia');
+});
 test('opóźnienie 100 ms interpoluje po ID mimo zmiany kolejności', () => {
   const b = createSnapshotBuffer({ delayMs: 100 });
   b.push(snap(10, [{ id: 2, x: 0, y: 10 }, { id: 3, x: 30, y: 0 }]), 1000);

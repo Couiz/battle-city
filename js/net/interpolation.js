@@ -36,6 +36,7 @@ export function createSnapshotBuffer({ delayMs = INTERPOLATION_MS, maxSnapshots 
     throw new RangeError('invalid interpolation limits');
   }
   const items = [];
+  let recovering = false;
   return {
     push(snapshot, receivedAtMs) {
       const previous = items.at(-1);
@@ -45,7 +46,15 @@ export function createSnapshotBuffer({ delayMs = INTERPOLATION_MS, maxSnapshots 
         : receivedAtMs;
       // Gdy przerwa przekroczyła cały zapas bufora, odbuduj go od nowej próbki.
       // Nie przesuwaj poprzednich próbek: zmieniłoby to już pokazaną pozycję.
-      if (receivedAtMs - timeMs > delayMs + 1e-6) timeMs = receivedAtMs;
+      if (receivedAtMs - timeMs > delayMs + 1e-6) {
+        timeMs = receivedAtMs;
+        recovering = true;
+      } else if (recovering) {
+        // Zaległe pakiety mogą nadejść razem. Nie odkładaj ich w przyszłość,
+        // bo przesunięcie po zastoju zostałoby na stałe. Starsze próbki zostają.
+        recovering = timeMs > receivedAtMs + 1e-6;
+        timeMs = Math.min(timeMs, receivedAtMs);
+      }
       items.push({ snapshot: structuredClone(snapshot),
         timeMs });
       if (items.length > maxSnapshots) items.shift();
@@ -70,6 +79,6 @@ export function createSnapshotBuffer({ delayMs = INTERPOLATION_MS, maxSnapshots 
         powerups: structuredClone(left.snapshot.dynamic.powerups),
       };
     },
-    clear() { items.length = 0; },
+    clear() { items.length = 0; recovering = false; },
   };
 }
